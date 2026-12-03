@@ -1050,6 +1050,14 @@ impl<'source> CaptureCache<'source> {
             .is_some_and(|root| root.kind() == "module")
     }
 
+    fn direct_untyped_module_initializer(assignment: Node<'_>) -> bool {
+        Self::direct_module_assignment(assignment)
+            && assignment.child_by_field_name("type").is_none()
+            && assignment
+                .child_by_field_name("right")
+                .is_some_and(|right| right.kind() != "assignment")
+    }
+
     fn conditional_module_assignment(
         &mut self,
         mut node: Node<'_>,
@@ -1117,7 +1125,16 @@ impl<'source> CaptureCache<'source> {
 
     fn evaluation_scope<'tree>(
         &mut self,
+        node: Node<'tree>,
+        cancel: &Cancellation,
+    ) -> Result<Option<EvaluationScope<'tree>>, AdapterError> {
+        self.evaluation_scope_with_headers(node, false, cancel)
+    }
+
+    fn evaluation_scope_with_headers<'tree>(
+        &mut self,
         mut node: Node<'tree>,
+        include_headers: bool,
         cancel: &Cancellation,
     ) -> Result<Option<EvaluationScope<'tree>>, AdapterError> {
         let mut in_for_iterable = false;
@@ -1127,6 +1144,18 @@ impl<'source> CaptureCache<'source> {
             }
             match parent.kind() {
                 "module" => return Ok(Some(EvaluationScope::Module)),
+                "function_definition" | "lambda"
+                    if include_headers
+                        && parent.child_by_field_name("parameters") == Some(node) => {}
+                "class_definition"
+                    if include_headers
+                        && parent.child_by_field_name("type_parameters").is_none()
+                        && parent.child_by_field_name("superclasses") == Some(node) => {}
+                "default_parameter" | "typed_default_parameter"
+                    if include_headers && parent.child_by_field_name("value") != Some(node) =>
+                {
+                    return Ok(None);
+                }
                 "function_definition" => {
                     return Ok((parent.child_by_field_name("body") == Some(node))
                         .then_some(EvaluationScope::Function(parent)));
@@ -1477,7 +1506,8 @@ impl<'source> CaptureCache<'source> {
         let Some(name) = Self::lexical_identifier_at(capture, candidate) else {
             return Ok(());
         };
-        let module = matches!(capture.kind(), "with_item" | "named_expression")
+        let direct = capture.kind() == "assignment" && Self::direct_module_assignment(capture);
+        let module = (direct || matches!(capture.kind(), "with_item" | "named_expression"))
             && matches!(
                 self.evaluation_scope(name, cancel)?,
                 Some(EvaluationScope::Module)
@@ -1488,6 +1518,10 @@ impl<'source> CaptureCache<'source> {
                 .map(|(start, _)| start)
                 != Some(name.start_byte())
             {
+                return Ok(());
+            }
+            if direct {
+                candidate.syntax = "python.module_context_write";
                 return Ok(());
             }
             (
@@ -2001,9 +2035,7 @@ impl<'source> CaptureCache<'source> {
             cancel.check()?;
             let end = start.saturating_add(4096 + 3).min(self.source.len());
             let part = &self.source[start..end];
-            if part.windows(4).any(|word| word == b"with")
-                || part.windows(2).any(|word| word == b":=")
-            {
+            if part.contains(&b'=') || part.windows(4).any(|word| word == b"with") {
                 self.possible_module_contexts = Some(true);
                 return Ok(true);
             }
@@ -2022,7 +2054,7 @@ impl<'source> CaptureCache<'source> {
             || name.kind() != "identifier"
             || !self.possible_module_contexts(cancel)?
             || !matches!(
-                self.evaluation_scope(name, cancel)?,
+                self.evaluation_scope_with_headers(name, true, cancel)?,
                 Some(EvaluationScope::Module)
             )
         {
@@ -2077,7 +2109,11 @@ impl<'source> CaptureCache<'source> {
         } else if role == StructuralRole::Scope {
             Self::mark_scope_target(candidate, node, start);
         } else {
-            candidate.syntax = "python.module_context_read";
+            candidate.syntax = if self.read_target(root, node, cancel)?.is_some() {
+                "python.module_read"
+            } else {
+                "python.module_context_read"
+            };
         }
         Ok(Some(true))
     }
@@ -2113,12 +2149,14 @@ impl<'source> CaptureCache<'source> {
             && let Some(syntax) = match witness.syntax {
                 "python.local_read" => Some("python.local_value_read"),
                 "python.local_iteration_read" => Some("python.local_iteration_value_read"),
-                "python.module_context_read" => Some("python.module_context_value_read"),
+                "python.module_context_read" | "python.module_read" => {
+                    Some("python.module_context_value_read")
+                }
                 _ => None,
             }
         {
             candidate.syntax = syntax;
-            candidate.required = true;
+            candidate.required |= syntax != "python.module_context_value_read";
         }
         Ok(())
     }
@@ -2319,13 +2357,20 @@ impl<'source> CaptureCache<'source> {
         } else {
             None
         };
-        let admitted = self.available
-            && !self.ambiguous
-            && assignment.child_by_field_name("type").is_none()
-            && assignment
-                .child_by_field_name("right")
-                .is_some_and(|right| right.kind() != "assignment")
-            && key.is_some_and(|key| self.admitted_assignment(assignment, key));
+        let certified = if let Some(name) = name {
+            self.module_context_slot(root, name, cancel)?
+                .is_some_and(|(start, _)| start == name.start_byte())
+        } else {
+            false
+        };
+        let admitted = certified
+            || self.available
+                && !self.ambiguous
+                && assignment.child_by_field_name("type").is_none()
+                && assignment
+                    .child_by_field_name("right")
+                    .is_some_and(|right| right.kind() != "assignment")
+                && key.is_some_and(|key| self.admitted_assignment(assignment, key));
         if admitted {
             candidate.syntax = if role == StructuralRole::Declaration {
                 "python.module_variable"

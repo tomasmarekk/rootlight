@@ -727,12 +727,10 @@ impl ModuleBindings {
         let Some(owner) = Self::owner(cache, node, target, cancel)? else {
             return Ok(());
         };
-        let site = node
-            .parent()
-            .filter(|parent| {
-                parent.kind() == "assignment" && parent.child_by_field_name("left") == Some(node)
-            })
-            .map(|assignment| (assignment.id(), node.start_byte()));
+        let assignment = node.parent().filter(|parent| {
+            parent.kind() == "assignment" && parent.child_by_field_name("left") == Some(node)
+        });
+        let site = assignment.map(|assignment| (assignment.id(), node.start_byte()));
         self.record_directive_slot(cache, owner, node, site, cancel)?;
         let (global, local) = match owner {
             Owner::Module => (None, None),
@@ -766,7 +764,15 @@ impl ModuleBindings {
             return Ok(());
         }
         if matches!(owner, Owner::Module)
-            && let Target::ContextAssignment(end) | Target::Walrus(end) = target
+            && let Some(end) = match target {
+                Target::ContextAssignment(end) | Target::Walrus(end) => Some(end),
+                Target::PlainAssignment(end)
+                    if assignment.is_some_and(CaptureCache::direct_untyped_module_initializer) =>
+                {
+                    Some(end)
+                }
+                _ => None,
+            }
             && matches!(
                 cache.evaluation_scope(node, cancel)?,
                 Some(super::EvaluationScope::Module)

@@ -5066,10 +5066,21 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         // executable owner; call graphs must retain the callable scope.
                         // Parser recovery can leave the parent-first cache incomplete,
                         // so the bounded ancestry walk provides the same exact fallback.
-                        let python_written_owner = python_effect.is_some()
+                        let scoped_module_binding =
+                            matches!(
+                                fact.syntax_kind().as_str(),
+                                "python.module_context_read.reference"
+                                    | "python.module_read.reference"
+                                    | "python.module_context_value_read.reference"
+                                    | "python.module_context_write.reference"
+                            ) && self.python_scope_targets.contains_key(&(fact.span(), role));
+                        let python_written_owner = scoped_module_binding
+                            || python_effect.is_some()
                             || fact.syntax_kind().as_str()
                                 == "python.module_context_read.reference";
-                        let enclosing_declaration = if python_written_owner {
+                        let enclosing_declaration = if scoped_module_binding {
+                            None
+                        } else if python_written_owner {
                             enclosing_declaration_matching(
                                 fact,
                                 &facts_by_id,
@@ -7875,6 +7886,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
             && rootlight_adapter_sdk::python_scope_binding_role(&occurrence.syntax_kind).is_some()
+            && (occurrence.syntax_kind != "python.module_read.reference"
+                || self
+                    .python_scope_targets
+                    .contains_key(&(occurrence.source.span(), occurrence.role)))
         {
             let target = self
                 .python_scope_targets

@@ -450,7 +450,19 @@ fn compatible_effect(
     match effects.get(&fact.span()) {
         None => true,
         Some(Some(effect)) => {
-            effect.syntax_kind().as_str() == expected && effect.parent() == fact.parent()
+            let actual = effect.syntax_kind().as_str();
+            (actual == expected
+                || matches!(
+                    (actual, expected),
+                    (
+                        "python.module_context_write.reference",
+                        "python.written_store.reference"
+                    ) | (
+                        "python.module_context_value_read.reference",
+                        "python.written_name_load.reference"
+                    )
+                ))
+                && effect.parent() == fact.parent()
         }
         Some(None) => false,
     }
@@ -531,7 +543,10 @@ impl ModuleTargets {
             if fact.kind() == SyntaxFactKind::Occurrence
                 && matches!(
                     fact.syntax_kind().as_str(),
-                    "python.written_store.reference" | "python.written_name_load.reference"
+                    "python.written_store.reference"
+                        | "python.written_name_load.reference"
+                        | "python.module_context_write.reference"
+                        | "python.module_context_value_read.reference"
                 )
             {
                 effects

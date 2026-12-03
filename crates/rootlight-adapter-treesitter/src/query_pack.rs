@@ -1347,7 +1347,9 @@ impl QueryPack {
                         && candidate.role == StructuralRole::Reference
                         && matches!(
                             candidate.syntax,
-                            "python.module_read" | "python.module_function"
+                            "python.module_read"
+                                | "python.module_context_read"
+                                | "python.module_function"
                         ))
                     || (family == GrammarFamily::Python
                         && candidate.required

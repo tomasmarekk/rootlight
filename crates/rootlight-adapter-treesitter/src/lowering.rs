@@ -6730,6 +6730,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             | "python.rebound_local_initial_write.reference"
                             | "python.rebound_local_write.reference"
                             | "python.module_context_read.reference"
+                            | "python.module_read.reference"
                             | "python.module_context_value_read.reference"
                             | "python.module_context_write.reference"
                     ) && let ContainerRef::Entity(owner) = target.direct_parent

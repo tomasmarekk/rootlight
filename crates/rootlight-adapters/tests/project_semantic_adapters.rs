@@ -3535,7 +3535,7 @@ fn python_context_targets_and_named_expressions_bind_their_written_local_slots()
 
 #[test]
 fn python_module_context_targets_and_named_expressions_bind_to_the_module_slot() {
-    let authored = "def previous(handle, token):\n    return handle, token\n\nwith open_cache() as (handle, key):\n    carry(handle, key)\nif (token := take()):\n    send(token)\n";
+    let authored = "items = (1, 2)\ndef previous(handle, token, seed=items):\n    return handle, token, seed\n\nwith open_cache() as (handle, key):\n    carry(handle, key)\nif (token := take()):\n    send(token)\ncopied = [entry for entry in items]\n";
     let fixture = ProjectFixture::new(["source.py"], [authored], SemanticProjectLanguage::Python);
     let output = analyze_with_real_parser(&fixture);
     let document = output.document();
@@ -3559,6 +3559,38 @@ fn python_module_context_targets_and_named_expressions_bind_to_the_module_slot()
         .expect("written source module");
     let alias = authored.find("as (handle, key)").unwrap() + "as (".len();
     let use_alias = authored.find("carry(handle, key)").unwrap() + "carry(".len();
+    let items = at(0, "items", OccurrenceRole::Definition);
+    let OccurrenceTarget::Resolved { symbol: slot } = items.target else {
+        panic!("written module slot for items");
+    };
+    let initial = at(0, "items", OccurrenceRole::Write);
+    assert_eq!(initial.target, items.target);
+    assert_eq!(initial.enclosing, Some(module.id));
+    for before in ["seed=", "entry in "] {
+        let start = authored.find(before).unwrap() + before.len();
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let site = at(start, "items", role);
+            assert_eq!(site.target, items.target);
+            assert_eq!(site.enclosing, Some(module.id));
+            let (predicate, subject) = if role == OccurrenceRole::Read {
+                (
+                    RelationPredicate::Reads,
+                    RelationEndpoint::Entity(module.id),
+                )
+            } else {
+                (
+                    RelationPredicate::RefersTo,
+                    RelationEndpoint::Occurrence(site.id),
+                )
+            };
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == predicate
+                    && edge.subject == subject
+                    && edge.object == RelationEndpoint::Entity(slot)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+    }
     for (name, binder, load) in [
         ("handle", alias, use_alias),
         (
@@ -7674,7 +7706,7 @@ fn python_function_context_gap_does_not_relabel_other_native_languages() {
 }
 
 #[test]
-fn python_written_module_variables_do_not_license_name_only_project_use_or_call_targets() {
+fn python_written_module_variables_bind_operand_reads_without_qualifying_invocation() {
     let source = "value = 1\nvalue()\n";
     let fixture = ProjectFixture::new(["written.py"], [source], SemanticProjectLanguage::Python);
     let output = analyze_with_real_parser(&fixture);
@@ -7685,7 +7717,11 @@ fn python_written_module_variables_do_not_license_name_only_project_use_or_call_
         .find(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == "value")
         .unwrap();
     let start = u64::try_from(source.rfind("value").unwrap()).unwrap();
-    for role in [OccurrenceRole::Reference, OccurrenceRole::CallSite] {
+    for role in [
+        OccurrenceRole::Reference,
+        OccurrenceRole::Read,
+        OccurrenceRole::CallSite,
+    ] {
         let sites: Vec<_> = document
             .occurrences
             .iter()
@@ -7695,12 +7731,19 @@ fn python_written_module_variables_do_not_license_name_only_project_use_or_call_
                     && site.source.span().end_byte() == start + 5
             })
             .collect();
-        assert!(!sites.is_empty());
-        assert!(
-            sites
-                .iter()
-                .all(|site| matches!(site.target, OccurrenceTarget::Unresolved { .. }))
-        );
+        let [site] = sites.as_slice() else {
+            panic!("expected exactly one {role:?} at the written callee");
+        };
+        if role == OccurrenceRole::CallSite {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        } else {
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved {
+                    symbol: variable.id
+                }
+            );
+        }
     }
     assert!(
         !document

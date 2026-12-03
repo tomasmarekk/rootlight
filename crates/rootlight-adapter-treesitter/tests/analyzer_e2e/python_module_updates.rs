@@ -710,6 +710,77 @@ fn module_context_bindings_keep_the_file_owner_and_refuse_a_read_before_the_writ
 }
 
 #[test]
+fn direct_module_assignments_bind_writes_and_subsequent_loads() {
+    for (name, value) in [("limit", "compute()"), ("length", "range(3)")] {
+        let source = format!(
+            "check({name})\ntry:\n    execute()\nexcept LookupError:\n    pass\n{name} = {value}\nverify({name})\ndef snapshot(value={name}):\n    return value\ncaptured = [entry for entry in {name}]\nlast = object.{name}\n"
+        );
+        let result = output(source.as_bytes());
+        let document = result.document();
+        let module = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Module)
+            .expect("written file module");
+        let binding = source.find(&format!("{name} = ")).unwrap() as u64;
+        let width = name.len() as u64;
+        let target = definition(document, name, binding, binding + width);
+        let later = (source.find("verify(").unwrap() + "verify(".len()) as u64;
+        let default = (source.find("snapshot(value=").unwrap() + "snapshot(value=".len()) as u64;
+        let iterable = (source.find("entry in ").unwrap() + "entry in ".len()) as u64;
+        for start in [later, default, iterable] {
+            certified_reference(
+                document,
+                target,
+                start,
+                start + width,
+                "python.module_context_read.reference",
+            );
+        }
+        for (start, role, predicate) in [
+            (binding, OccurrenceRole::Write, RelationPredicate::Writes),
+            (later, OccurrenceRole::Read, RelationPredicate::Reads),
+            (default, OccurrenceRole::Read, RelationPredicate::Reads),
+            (iterable, OccurrenceRole::Read, RelationPredicate::Reads),
+        ] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + width
+                        && site.role == role
+                })
+                .collect();
+            assert_eq!(sites.len(), 1);
+            let site = sites[0];
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+            assert_eq!(site.enclosing, Some(module.id));
+            let subject = if role == OccurrenceRole::Write {
+                RelationEndpoint::Occurrence(site.id)
+            } else {
+                RelationEndpoint::Entity(module.id)
+            };
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == predicate
+                    && edge.subject == subject
+                    && edge.object == RelationEndpoint::Entity(target)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+        let early = "check(".len() as u64;
+        let member = (source.find("object.").unwrap() + "object.".len()) as u64;
+        for start in [early, member] {
+            assert!(!document.occurrences.iter().any(|site| {
+                site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + width
+                    && site.target == (OccurrenceTarget::Resolved { symbol: target })
+            }));
+        }
+    }
+}
+
+#[test]
 fn function_local_call_targets_remain_unavailable() {
     let result = output(
         b"def value():\n    pass\n\ndef owned(seed):\n    value = seed\n    return value()\n",
@@ -1111,8 +1182,6 @@ fn ordinary_rebinding_shadow_and_dynamic_namespaces_still_refuse_binding() {
         "value = 1\nvalue += 2\nvalue = 3\n",
         "value += 2\nvalue = 1\n",
         "value = 1\nfor value in []:\n    value += 2\n",
-        "value = 1\ndef owned():\n    value += 2\n",
-        "value = 1\nclass Owned:\n    value += 2\n",
         "value = 1\nimport other as value\nvalue += 2\n",
         "value = 1\nif (value := 2):\n    value += 3\n",
         "value = 1\ndel value\nvalue += 2\n",
@@ -1128,6 +1197,23 @@ fn ordinary_rebinding_shadow_and_dynamic_namespaces_still_refuse_binding() {
                     && entity.canonical_name == "value"),
             "{source}"
         );
+    }
+    for source in [
+        "value = 1\ndef owned():\n    value += 2\n",
+        "value = 1\nclass Owned:\n    value += 2\n",
+    ] {
+        let output = output(source.as_bytes());
+        let document = output.document();
+        let global = definition(document, "value", 0, 5);
+        let nested = source.find("value +=").unwrap() as u64;
+        let mut writes = document.occurrences.iter().filter(|site| {
+            site.source.span().start_byte() == nested
+                && site.source.span().end_byte() == nested + 5
+                && site.role == OccurrenceRole::Write
+        });
+        let write = writes.next().expect("authored nested augmented write");
+        assert!(writes.next().is_none());
+        assert_ne!(write.target, OccurrenceTarget::Resolved { symbol: global });
     }
 }
 

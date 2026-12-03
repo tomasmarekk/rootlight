@@ -29,6 +29,8 @@ const ENCLOSING_ASSIGNMENT_REFERENCE: &str = "python.enclosing_assignment_read.r
 const ENCLOSING_ASSIGNMENT_READ: &str = "python.enclosing_assignment_value_read.reference";
 const MODULE_CONTEXT_DECLARATION: &str = "python.module_context_variable.declaration";
 const MODULE_CONTEXT_NAME: &str = "python.module_context_variable_name.definition";
+const MODULE_ASSIGNMENT_DECLARATION: &str = "python.module_variable.declaration";
+const MODULE_ASSIGNMENT_NAME: &str = "python.module_variable_name.definition";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -54,7 +56,9 @@ pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
 
 fn module_context_binding_role(label: &str) -> Option<OccurrenceRole> {
     match label {
-        "python.module_context_read.reference" => Some(OccurrenceRole::Reference),
+        "python.module_context_read.reference" | "python.module_read.reference" => {
+            Some(OccurrenceRole::Reference)
+        }
         "python.module_context_value_read.reference" => Some(OccurrenceRole::Read),
         "python.module_context_write.reference" => Some(OccurrenceRole::Write),
         _ => None,
@@ -175,6 +179,34 @@ fn definition_span(marker: &SyntaxFact, use_span: SourceSpan) -> Option<SourceSp
     None
 }
 
+fn module_evaluation_owner<'fact>(
+    ids: &HashMap<u64, &'fact SyntaxFact>,
+    scopes: &HashMap<u64, Option<SourceSpan>>,
+    mut current: Option<&'fact SyntaxFact>,
+    site: SourceSpan,
+    cancel: &Cancellation,
+) -> Result<Option<u64>, AdapterError> {
+    while let Some(scope) = current {
+        if scope.kind() == SyntaxFactKind::Module {
+            return Ok(Some(scope.local_id()));
+        }
+        let Some(Some(boundary)) = scopes.get(&scope.local_id()) else {
+            return Ok(None);
+        };
+        let inside = boundary.file() == site.file()
+            && boundary.start_byte() <= site.start_byte()
+            && site.end_byte() <= boundary.end_byte();
+        let comprehension = crate::is_python_anonymous_scope(scope.syntax_kind().as_str())
+            && scope.syntax_kind().as_str() != "python.lambda.declaration";
+        // A comprehension's outer iterable, like a function's default, runs outside its scope.
+        if inside != comprehension {
+            return Ok(None);
+        }
+        current = owner(ids, scope, true, cancel)?;
+    }
+    Ok(None)
+}
+
 /// Pair exact references with the declaration and its written name.
 ///
 /// The caller supplies the current source for the preserved syntax facts. A
@@ -236,7 +268,7 @@ fn scope_targets<'src>(
     let mut ids = HashMap::new();
     let mut markers = HashMap::<(FileId, u64, bool), Option<&SyntaxFact>>::new();
     let mut definitions = HashMap::new();
-    let mut function_bodies = Vec::new();
+    let mut evaluation_boundaries = Vec::new();
     ids.try_reserve(facts.len())
         .map_err(|_| SinkError::AllocationFailed)?;
     for fact in facts {
@@ -263,26 +295,45 @@ fn scope_targets<'src>(
                             | FUNCTION_ITERATION_NAME
                             | "python.local_variable_name.definition"
                             | MODULE_CONTEXT_NAME
+                            | MODULE_ASSIGNMENT_NAME
                     )))
         {
             unique(&mut definitions, span, fact)?;
-        } else if has_function_bindings
-            && fact.kind() == SyntaxFactKind::Signature
-            && fact.syntax_kind().as_str() == "python.function_body.scope_type"
+        } else if fact.kind() == SyntaxFactKind::Signature
+            && ((has_function_bindings || has_module_bindings)
+                && fact.syntax_kind().as_str() == "python.function_body.scope_type"
+                || has_module_bindings
+                    && matches!(
+                        fact.syntax_kind().as_str(),
+                        "python.class_body.scope_type"
+                            | "python.lambda_body.scope_type"
+                            | "python.first_comprehension_iterable.scope_type"
+                    ))
         {
-            function_bodies
+            evaluation_boundaries
                 .try_reserve(1)
                 .map_err(|_| SinkError::AllocationFailed)?;
-            function_bodies.push(fact);
+            evaluation_boundaries.push(fact);
         }
     }
-    let mut bodies_by_function = HashMap::new();
-    for body in function_bodies {
+    let mut boundaries_by_scope = HashMap::new();
+    for boundary in evaluation_boundaries {
         cancel.check()?;
-        if let Some(function) = owner(&ids, body, true, cancel)?
-            && function.syntax_kind().as_str() == "python.function.declaration"
+        if let Some(scope) = owner(&ids, boundary, true, cancel)?
+            && match (
+                boundary.syntax_kind().as_str(),
+                scope.syntax_kind().as_str(),
+            ) {
+                ("python.function_body.scope_type", "python.function.declaration")
+                | ("python.class_body.scope_type", "python.class.declaration")
+                | ("python.lambda_body.scope_type", "python.lambda.declaration") => true,
+                ("python.first_comprehension_iterable.scope_type", label) => {
+                    crate::is_python_anonymous_scope(label) && label != "python.lambda.declaration"
+                }
+                _ => false,
+            }
         {
-            unique(&mut bodies_by_function, function.local_id(), body.span())?;
+            unique(&mut boundaries_by_scope, scope.local_id(), boundary.span())?;
         }
     }
     let mut targets = HashMap::new();
@@ -364,7 +415,11 @@ fn scope_targets<'src>(
         } else if function_binding.is_some() {
             (FUNCTION_ITERATION_VARIABLE, FUNCTION_ITERATION_NAME)
         } else if module_binding.is_some() {
-            (MODULE_CONTEXT_DECLARATION, MODULE_CONTEXT_NAME)
+            if name.syntax_kind().as_str() == MODULE_ASSIGNMENT_NAME {
+                (MODULE_ASSIGNMENT_DECLARATION, MODULE_ASSIGNMENT_NAME)
+            } else {
+                (MODULE_CONTEXT_DECLARATION, MODULE_CONTEXT_NAME)
+            }
         } else {
             (VARIABLE, NAME)
         };
@@ -396,7 +451,8 @@ fn scope_targets<'src>(
         let mut current = owner(&ids, fact, anonymous, cancel)?;
         if module_binding.is_some() {
             if destination.kind() == SyntaxFactKind::Module
-                && current.is_some_and(|scope| scope.local_id() == destination.local_id())
+                && module_evaluation_owner(&ids, &boundaries_by_scope, current, span, cancel)?
+                    == Some(destination.local_id())
             {
                 unique(
                     &mut targets,
@@ -426,7 +482,7 @@ fn scope_targets<'src>(
                     && scopes.evaluation_owner(Some(destination_id), binding)
                         == Some(destination_id)
             } else {
-                bodies_by_function
+                boundaries_by_scope
                     .get(&destination_id)
                     .and_then(Option::as_ref)
                     .is_some_and(|body| {

@@ -439,7 +439,7 @@ fn python_reassignment_complex_targets_and_class_locals_are_explicitly_unavailab
 }
 
 #[test]
-fn python_function_locals_keep_exact_owners_without_qualifying_competing_module_binders() {
+fn python_function_locals_and_same_spelling_module_variables_keep_distinct_owners() {
     for (source, name) in [
         ("value = 1\ndef owned():\n    value = 2\n", "value"),
         ("def owned():\n    localonly = 1\n", "localonly"),
@@ -464,15 +464,17 @@ fn python_function_locals_keep_exact_owners_without_qualifying_competing_module_
                 .iter()
                 .filter(|entity| entity.kind == EntityKind::Variable)
                 .count(),
-            1
+            1 + usize::from(source.starts_with("value ="))
         );
         if source.starts_with("value =") {
-            assert!(document.skipped_regions.iter().any(|gap| {
-                gap.domain == FactDomain::Entities
-                    && gap.source.span().start_byte() == 0
-                    && gap.source.span().end_byte() == 9
-                    && gap.detail == "python-module-assignment-name-uniqueness-syntax-or-complete-native-proof-unavailable"
-            }));
+            let module = document
+                .entities
+                .iter()
+                .find(|entity| entity.kind == EntityKind::Module)
+                .expect("written source module");
+            let global = definition(document, name, EntityKind::Variable, 0, name.len() as u64);
+            assert_ne!(global, local);
+            contains(document, module.id, global, 0, name.len() as u64);
         }
     }
 }
@@ -786,7 +788,16 @@ fn python_comments_strings_and_module_uses_do_not_create_runtime_binding_claims(
         .windows(7)
         .position(|part| part == b"value()")
         .unwrap();
-    for role in [OccurrenceRole::Reference, OccurrenceRole::CallSite] {
+    let binder = source
+        .windows(9)
+        .position(|bytes| bytes == b"value = 1")
+        .unwrap() as u64;
+    let variable = definition(document, "value", EntityKind::Variable, binder, binder + 5);
+    for role in [
+        OccurrenceRole::Reference,
+        OccurrenceRole::Read,
+        OccurrenceRole::CallSite,
+    ] {
         let sites: Vec<_> = document
             .occurrences
             .iter()
@@ -796,12 +807,14 @@ fn python_comments_strings_and_module_uses_do_not_create_runtime_binding_claims(
                     && site.source.span().end_byte() == u64::try_from(start + 5).unwrap()
             })
             .collect();
-        assert!(!sites.is_empty());
-        assert!(
-            sites
-                .iter()
-                .all(|site| !matches!(site.target, OccurrenceTarget::Resolved { .. }))
-        );
+        let [site] = sites.as_slice() else {
+            panic!("expected exactly one {role:?} at the written callee");
+        };
+        if role == OccurrenceRole::CallSite {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        } else {
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: variable });
+        }
     }
     let start = source
         .windows(5)
