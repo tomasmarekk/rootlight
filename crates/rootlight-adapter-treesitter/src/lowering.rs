@@ -6181,11 +6181,25 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     .or(go_call_owner)
                     .or(glsl_owner)
                     .or_else(|| {
-                        let owner = entity_plan
-                            .nearest_entity_ancestor
-                            .get(&fact.local_id())
-                            .copied()
-                            .flatten();
+                        let owner = if fact.syntax_kind().as_str()
+                            == "python.enclosing_assignment_write.reference"
+                        {
+                            // The written slot and its source expression have different owners.
+                            python_scope_targets
+                                .get(&(fact.span(), role))
+                                .and_then(|(declaration, _)| facts_by_id.get(declaration))
+                                .and_then(|declaration| declaration.parent())
+                                .and_then(|parent| entity_plan.nearest_entity_ancestor.get(&parent))
+                                .copied()
+                                .flatten()
+                                .filter(|id| entity_plan.python_scopes.is_comprehension(*id))
+                        } else {
+                            entity_plan
+                                .nearest_entity_ancestor
+                                .get(&fact.local_id())
+                                .copied()
+                                .flatten()
+                        };
                         let owner = if role == OccurrenceRole::Definition {
                             owner
                         } else {
@@ -10228,15 +10242,32 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 .parent()
                 .and_then(|parent| nearest_scope_ancestor.get(&parent).cloned().flatten());
             let python_scope = python_scopes.get(fact.local_id());
-            if is_python_anonymous_scope(fact.syntax_kind().as_str()) {
-                if let Some(scope) = python_scope
-                    && scope
-                        .parent
-                        .is_none_or(|parent| drafts.contains_key(&parent))
+            let enclosing_assignment =
+                fact.syntax_kind().as_str() == "python.enclosing_assignment_variable.declaration";
+            if enclosing_assignment || is_python_anonymous_scope(fact.syntax_kind().as_str()) {
+                let owner = if enclosing_assignment {
+                    parent_entity
+                        .and_then(|author| {
+                            python_scopes.comprehension_binding_owner(author, fact.span())
+                        })
+                        .filter(|owner| {
+                            drafts.get(owner).is_some_and(|draft| {
+                                draft.language == "python"
+                                    && matches!(
+                                        draft.kind,
+                                        EntityKind::Function | EntityKind::Method
+                                    )
+                            })
+                        })
+                        .map(Some)
+                } else {
+                    python_scope.map(|scope| scope.parent)
+                };
+                if let Some(owner) = owner
+                    && owner.is_none_or(|parent| drafts.contains_key(&parent))
                 {
-                    parent_entity = scope
-                        .parent
-                        .or(python_file_module.filter(|id| drafts.contains_key(id)));
+                    parent_entity =
+                        owner.or(python_file_module.filter(|id| drafts.contains_key(id)));
                 } else {
                     unsupported_scope_entities.insert(fact.local_id());
                     parent_scope

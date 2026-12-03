@@ -3349,13 +3349,31 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         })
                 });
                 let python_scope = python_scopes.get(declaration.local_id());
-                if is_python_anonymous_scope(declaration.syntax_kind().as_str()) {
-                    if let Some(scope) = python_scope
-                        && scope
-                            .parent
-                            .is_none_or(|parent| materialized_declarations.contains(&parent))
+                let enclosing_assignment = declaration.syntax_kind().as_str()
+                    == "python.enclosing_assignment_variable.declaration";
+                if enclosing_assignment
+                    || is_python_anonymous_scope(declaration.syntax_kind().as_str())
+                {
+                    let owner = if enclosing_assignment {
+                        parent_declaration
+                            .and_then(|author| {
+                                python_scopes
+                                    .comprehension_binding_owner(author, declaration.span())
+                            })
+                            .filter(|owner| {
+                                matches!(
+                                    declaration_kinds.get(owner),
+                                    Some(EntityKind::Function | EntityKind::Method)
+                                )
+                            })
+                            .map(Some)
+                    } else {
+                        python_scope.map(|scope| scope.parent)
+                    };
+                    if let Some(owner) = owner
+                        && owner.is_none_or(|parent| materialized_declarations.contains(&parent))
                     {
-                        parent_declaration = scope.parent;
+                        parent_declaration = owner;
                     } else {
                         unavailable_identity_ancestors.insert(declaration.local_id());
                         nearest_materialized_declaration.insert(declaration.local_id(), None);
@@ -3461,6 +3479,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     "python.local_variable.declaration"
                         | "python.directive_variable.declaration"
                         | "python.local_iteration_variable.declaration"
+                        | "python.enclosing_assignment_variable.declaration"
                 );
                 let anonymous =
                     declaration.syntax_kind().as_str() == "rust.anonymous_function.declaration";

@@ -151,7 +151,9 @@ impl<'a> LocalTargets<'a> {
             if fact.kind() != SyntaxFactKind::Declaration
                 || !matches!(
                     fact.syntax_kind().as_str(),
-                    "python.local_variable.declaration" | "python.directive_variable.declaration"
+                    "python.local_variable.declaration"
+                        | "python.directive_variable.declaration"
+                        | "python.enclosing_assignment_variable.declaration"
                 )
             {
                 continue;

@@ -3436,6 +3436,104 @@ fn python_unique_assignment_slots_survive_blocks_and_shared_rhs() {
 }
 
 #[test]
+fn python_context_targets_and_named_expressions_bind_their_written_local_slots() {
+    let authored = "from peer import resource\n\ndef select(factory, items):\n    with factory() as (resource, label):\n        if (selected := take(label)):\n            resource()\n    values = [found for item in items if (found := item) > 2]\n    return resource, label, selected, found\n";
+    let fixture = ProjectFixture::new(
+        ["source.py", "peer.py"],
+        [authored, "def resource():\n    return 17\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.sources[0].span().file();
+    let at = |start, width, role| {
+        let range = span(file, start, start + width);
+        let mut sites = document
+            .occurrences
+            .iter()
+            .filter(|site| site.source.span() == range && site.role == role);
+        let site = sites
+            .next()
+            .unwrap_or_else(|| panic!("missing {role:?} at {range:?}"));
+        assert!(sites.next().is_none(), "duplicate {role:?} at {range:?}");
+        site
+    };
+    let function = at(
+        authored.find("select(").unwrap(),
+        "select".len(),
+        OccurrenceRole::Definition,
+    );
+    let OccurrenceTarget::Resolved { symbol: function } = function.target else {
+        panic!("written function scope");
+    };
+    let comprehension = at(
+        authored.find("for item").unwrap(),
+        3,
+        OccurrenceRole::Definition,
+    );
+    let OccurrenceTarget::Resolved {
+        symbol: comprehension,
+    } = comprehension.target
+    else {
+        panic!("written comprehension scope");
+    };
+    let body = authored.find("return resource").unwrap() + "return ".len();
+    for (name, binder, write_owner) in [
+        (
+            "resource",
+            authored.find("(resource,").unwrap() + 1,
+            function,
+        ),
+        ("label", authored.find("label):").unwrap(), function),
+        ("selected", authored.find("selected :=").unwrap(), function),
+        ("found", authored.find("found :=").unwrap(), comprehension),
+    ] {
+        let definition = at(binder, name.len(), OccurrenceRole::Definition);
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("written variable for {name}");
+        };
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == symbol
+                && entity.kind == EntityKind::Variable
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(function))
+        }));
+        let write = at(binder, name.len(), OccurrenceRole::Write);
+        assert_eq!(write.target, definition.target, "{name}");
+        assert_eq!(write.enclosing, Some(write_owner), "{name}");
+        let use_start = body + authored[body..].find(name).unwrap();
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let use_site = at(use_start, name.len(), role);
+            assert_eq!(use_site.target, definition.target, "{name}");
+            assert_eq!(use_site.enclosing, Some(function), "{name}");
+        }
+    }
+    let invocation = at(
+        authored.find("resource()").unwrap(),
+        "resource".len(),
+        OccurrenceRole::CallSite,
+    );
+    assert!(matches!(
+        invocation.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert!(document.relations.iter().all(|edge| {
+        edge.predicate != RelationPredicate::Calls
+            || edge.evidence.source.as_ref() != Some(&invocation.source)
+    }));
+    let assignment = at(
+        authored.find("found :=").unwrap(),
+        "found".len(),
+        OccurrenceRole::Definition,
+    );
+    let projection = authored.find("[found").unwrap() + 1;
+    for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+        let occurrence = at(projection, "found".len(), role);
+        assert_eq!(occurrence.target, assignment.target);
+        assert_eq!(occurrence.enclosing, Some(comprehension));
+    }
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(

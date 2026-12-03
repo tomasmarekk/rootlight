@@ -1166,6 +1166,50 @@ impl<'source> CaptureCache<'source> {
         })
     }
 
+    fn named_assignment_owner<'tree>(
+        &mut self,
+        root: Node<'_>,
+        mut node: Node<'tree>,
+        key: NameKey,
+        cancel: &Cancellation,
+    ) -> Result<Option<(Node<'tree>, bool)>, AdapterError> {
+        let mut in_comprehension = false;
+        while let Some(parent) = node.parent() {
+            if !self.step(cancel)? {
+                return Ok(None);
+            }
+            match parent.kind() {
+                "function_definition" => {
+                    return Ok((parent.child_by_field_name("body") == Some(node))
+                        .then_some((parent, in_comprehension)));
+                }
+                "class_definition" | "lambda" | "type_alias_statement" => return Ok(None),
+                "for_in_clause" if parent.child_by_field_name("right") == Some(node) => {
+                    return Ok(None);
+                }
+                "list_comprehension"
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression" => {
+                    self.cache_comprehension(root, parent, cancel)?;
+                    if self
+                        .comprehensions
+                        .get(&parent.id())
+                        .and_then(Option::as_ref)
+                        .is_none_or(|names| names.contains_key(&key))
+                    {
+                        // A named expression cannot rebind a comprehension's iteration name.
+                        return Ok(None);
+                    }
+                    in_comprehension = true;
+                }
+                _ => {}
+            }
+            node = parent;
+        }
+        Ok(None)
+    }
+
     fn identifier_at<'tree>(
         capture: Node<'tree>,
         candidate: &QueryCandidate,
@@ -1245,6 +1289,22 @@ impl<'source> CaptureCache<'source> {
         Ok(Some(binders))
     }
 
+    fn cache_comprehension(
+        &mut self,
+        root: Node<'_>,
+        scope: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        if !self.comprehensions.contains_key(&scope.id()) {
+            let bindings = self.inspect_comprehension(root, scope, cancel)?;
+            self.comprehensions
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.comprehensions.insert(scope.id(), bindings);
+        }
+        Ok(())
+    }
+
     fn comprehension_binding(
         &mut self,
         root: Node<'_>,
@@ -1258,13 +1318,7 @@ impl<'source> CaptureCache<'source> {
         else {
             return Ok(None);
         };
-        if !self.comprehensions.contains_key(&scope.id()) {
-            let bindings = self.inspect_comprehension(root, scope, cancel)?;
-            self.comprehensions
-                .try_reserve(1)
-                .map_err(|_| SinkError::AllocationFailed)?;
-            self.comprehensions.insert(scope.id(), bindings);
-        }
+        self.cache_comprehension(root, scope, cancel)?;
         let Some(key) = self.key(name, cancel)? else {
             return Ok(None);
         };
@@ -1274,6 +1328,54 @@ impl<'source> CaptureCache<'source> {
             .and_then(Option::as_ref)
             .and_then(|names| names.get(&key))
             .copied())
+    }
+
+    fn enclosing_assignment_in_comprehension(
+        &mut self,
+        root: Node<'_>,
+        name: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<usize>, AdapterError> {
+        if name.kind() != "identifier" {
+            return Ok(None);
+        }
+        let Some(EvaluationScope::Comprehension(author)) = self.evaluation_scope(name, cancel)?
+        else {
+            return Ok(None);
+        };
+        let Some(key) = self.key(name, cancel)? else {
+            return Ok(None);
+        };
+        let Some((function, true)) = self.named_assignment_owner(root, name, key, cancel)? else {
+            return Ok(None);
+        };
+        self.cache_locals(root, function, cancel)?;
+        let Some((start, _)) = self
+            .local_functions
+            .get(&function.id())
+            .and_then(Option::as_ref)
+            .and_then(|locals| locals.proof.unique_written_assignment(key))
+        else {
+            return Ok(None);
+        };
+        let Some(end) = start.checked_add(name.end_byte() - name.start_byte()) else {
+            return Ok(None);
+        };
+        let Some(binder) = root.descendant_for_byte_range(start, end).filter(|binder| {
+            binder.kind() == "identifier"
+                && binder.byte_range() == (start..end)
+                && binder.parent().is_some_and(|parent| {
+                    parent.kind() == "named_expression"
+                        && parent.child_by_field_name("name") == Some(*binder)
+                })
+        }) else {
+            return Ok(None);
+        };
+        Ok(matches!(
+            self.evaluation_scope(binder, cancel)?,
+            Some(EvaluationScope::Comprehension(scope)) if scope == author
+        )
+        .then_some(start))
     }
 
     pub(super) fn refine_comprehension(
@@ -1290,9 +1392,16 @@ impl<'source> CaptureCache<'source> {
         ) {
             return Ok(None);
         }
-        let Some(binding) = self.comprehension_binding(root, name, cancel)? else {
-            return Ok(None);
-        };
+        let (binding, reference) =
+            if let Some(binding) = self.comprehension_binding(root, name, cancel)? {
+                (binding, "python.comprehension_read")
+            } else if let Some(binding) =
+                self.enclosing_assignment_in_comprehension(root, name, cancel)?
+            {
+                (Some(binding), "python.enclosing_assignment_read")
+            } else {
+                return Ok(None);
+            };
         if role == StructuralRole::Call {
             candidate.syntax = "python.local_call_unavailable";
             candidate.required = true;
@@ -1306,7 +1415,7 @@ impl<'source> CaptureCache<'source> {
         }
         candidate.required = true;
         match (role, binding) {
-            (StructuralRole::Reference, Some(_)) => candidate.syntax = "python.comprehension_read",
+            (StructuralRole::Reference, Some(_)) => candidate.syntax = reference,
             (StructuralRole::Reference, None) => {
                 candidate.syntax = "python.local_binding_unavailable"
             }
@@ -1324,6 +1433,14 @@ impl<'source> CaptureCache<'source> {
         cancel: &Cancellation,
     ) -> Result<bool, AdapterError> {
         match self.comprehension_binding(root, name, cancel)? {
+            None if self
+                .enclosing_assignment_in_comprehension(root, name, cancel)?
+                .is_some() =>
+            {
+                candidate.syntax = "python.enclosing_assignment_value_read";
+                candidate.required = true;
+                Ok(true)
+            }
             None => Ok(false),
             Some(None) => Ok(true),
             Some(Some(_)) => {
@@ -1343,7 +1460,7 @@ impl<'source> CaptureCache<'source> {
     ) -> Result<Option<[QueryCandidate; 2]>, AdapterError> {
         if !matches!(
             capture.kind(),
-            "for_in_clause" | "for_statement" | "assignment"
+            "for_in_clause" | "for_statement" | "assignment" | "with_item" | "named_expression"
         ) {
             return Ok(None);
         }
@@ -1360,10 +1477,16 @@ impl<'source> CaptureCache<'source> {
                 "python.comprehension_write",
             )
         } else {
-            let Some(function) = self.local_owner(name, cancel)? else {
+            let Some(key) = self.key(name, cancel)? else {
                 return Ok(None);
             };
-            let Some(key) = self.key(name, cancel)? else {
+            let owner = if capture.kind() == "named_expression" {
+                self.named_assignment_owner(root, name, key, cancel)?
+            } else {
+                self.local_owner(name, cancel)?
+                    .map(|function| (function, false))
+            };
+            let Some((function, in_comprehension)) = owner else {
                 return Ok(None);
             };
             self.cache_locals(root, function, cancel)?;
@@ -1404,11 +1527,19 @@ impl<'source> CaptureCache<'source> {
                 {
                     return Ok(None);
                 }
-                (
-                    "python.local_variable",
-                    "python.local_variable_name",
-                    "python.local_assignment_write",
-                )
+                if in_comprehension {
+                    (
+                        "python.enclosing_assignment_variable",
+                        "python.local_variable_name",
+                        "python.enclosing_assignment_write",
+                    )
+                } else {
+                    (
+                        "python.local_variable",
+                        "python.local_variable_name",
+                        "python.local_assignment_write",
+                    )
+                }
             }
         };
         candidate.syntax = write;

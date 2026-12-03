@@ -58,7 +58,7 @@ enum Target {
     Assignment,
     InitializedAssignment(usize),
     Iteration,
-    Walrus,
+    Walrus(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -315,7 +315,7 @@ impl ModuleBindings {
                 | "set_comprehension"
                 | "dictionary_comprehension"
                 | "generator_expression"
-                    if !matches!(target, Target::Walrus) =>
+                    if !matches!(target, Target::Walrus(_)) =>
                 {
                     return Ok(Some(Owner::Comprehension));
                 }
@@ -566,7 +566,7 @@ impl ModuleBindings {
         let target_mode = if name.parent().is_some_and(|parent| {
             parent.kind() == "named_expression" && parent.child_by_field_name("name") == Some(name)
         }) {
-            Target::Walrus
+            Target::Walrus(name.end_byte())
         } else {
             Target::Ordinary
         };
@@ -627,7 +627,7 @@ impl ModuleBindings {
                             .map_err(|_| SinkError::AllocationFailed)?;
                         local.iterations.insert(key, node.start_byte());
                     }
-                    if let Target::InitializedAssignment(end) = target {
+                    if let Target::InitializedAssignment(end) | Target::Walrus(end) = target {
                         local
                             .assignment_targets
                             .try_reserve(1)
@@ -641,7 +641,7 @@ impl ModuleBindings {
                         Target::Assignment
                             | Target::InitializedAssignment(_)
                             | Target::Iteration
-                            | Target::Walrus
+                            | Target::Walrus(_)
                     ) {
                         local
                             .written
@@ -947,6 +947,7 @@ impl ModuleBindings {
                     | "tuple"
                     | "list"
                     | "parenthesized_expression"
+                    | "list_splat"
                     | "list_splat_pattern"
                     | "dictionary_splat_pattern"
                     | "as_pattern_target" => false,
@@ -1171,7 +1172,7 @@ impl ModuleBindings {
             }
             "named_expression" => {
                 if let Some(name) = node.child_by_field_name("name") {
-                    self.name(cache, name, Target::Walrus, cancel)?;
+                    self.name(cache, name, Target::Walrus(node.end_byte()), cancel)?;
                 } else {
                     self.unknown = true;
                 }
@@ -1197,7 +1198,15 @@ impl ModuleBindings {
             }
             "as_pattern" => {
                 if let Some(alias) = node.child_by_field_name("alias") {
-                    self.target(cache, alias, Target::Assignment, cancel)?;
+                    let target = if node.parent().is_some_and(|parent| {
+                        parent.kind() == "with_item"
+                            && parent.child_by_field_name("value") == Some(node)
+                    }) {
+                        Target::InitializedAssignment(node.end_byte())
+                    } else {
+                        Target::Assignment
+                    };
+                    self.target(cache, alias, target, cancel)?;
                 }
             }
             "except_clause" => {

@@ -210,6 +210,119 @@ fn python_local_census_refuses_possible_class_private_spelling_collisions() {
 }
 
 #[test]
+fn context_targets_and_nested_named_assignments_keep_their_distinct_owners() {
+    let source = "class Reader:\n    async def scan(self, manager, rows):\n        async with manager as (pool, *extras):\n            history = [[last for entry in row if (last := entry)] for row in rows]\n        return pool, extras, last\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let function = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "scan")
+        .expect("written method");
+    let inner_start = source.find("[last for").unwrap() as u64;
+    let inner = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Closure
+                && entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span().start_byte() == inner_start)
+        })
+        .expect("authored inner comprehension");
+    for (name, author) in [
+        ("pool", function.id),
+        ("extras", function.id),
+        ("last", inner.id),
+    ] {
+        let binding = if name == "last" {
+            source.find("last :=").unwrap()
+        } else {
+            source.find(name).unwrap()
+        } as u64;
+        let end = binding + name.len() as u64;
+        let target = definition(document, name, binding, end);
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == target
+                && entity.kind == EntityKind::Variable
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(function.id))
+        }));
+        let mut writes = document.occurrences.iter().filter(|site| {
+            site.role == OccurrenceRole::Write
+                && site.source.span().start_byte() == binding
+                && site.source.span().end_byte() == end
+        });
+        let write = writes.next().expect("authored write");
+        assert!(writes.next().is_none());
+        assert_eq!(write.target, OccurrenceTarget::Resolved { symbol: target });
+        assert_eq!(write.enclosing, Some(author));
+        assert!(document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Writes
+                && edge.subject == RelationEndpoint::Occurrence(write.id)
+                && edge.object == RelationEndpoint::Entity(target)
+                && edge.evidence.source.as_ref() == Some(&write.source)
+        }));
+        let read = source.rfind(name).unwrap() as u64;
+        certified_reference(
+            document,
+            target,
+            read,
+            read + name.len() as u64,
+            "python.local_read.reference",
+        );
+        if name == "last" {
+            let projection = inner_start + 1;
+            certified_reference(
+                document,
+                target,
+                projection,
+                projection + name.len() as u64,
+                "python.enclosing_assignment_read.reference",
+            );
+            let read = document
+                .occurrences
+                .iter()
+                .find(|site| {
+                    site.source.span().start_byte() == projection
+                        && site.role == OccurrenceRole::Read
+                })
+                .expect("written comprehension result load");
+            assert_eq!(read.target, OccurrenceTarget::Resolved { symbol: target });
+            assert_eq!(read.enclosing, Some(inner.id));
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::Reads
+                    && edge.subject == RelationEndpoint::Entity(inner.id)
+                    && edge.object == RelationEndpoint::Entity(target)
+                    && edge.evidence.source.as_ref() == Some(&read.source)
+            }));
+        }
+    }
+}
+
+#[test]
+fn named_expressions_in_invalid_comprehension_scopes_do_not_certify_an_outer_slot() {
+    for source in [
+        "def scan(rows):\n    return [(value := 1) for value in rows]\n",
+        "def scan(rows):\n    return [entry for entry in (value := rows)]\n",
+        "class Reader:\n    names = [(value := entry) for entry in []]\n",
+    ] {
+        let result = output(source.as_bytes());
+        let position = source.find("value :=").unwrap() as u64;
+        assert!(!result.document().occurrences.iter().any(|site| {
+            site.source.span().start_byte() == position
+                && site.source.span().end_byte() == position + 5
+                && matches!(
+                    site.role,
+                    OccurrenceRole::Definition | OccurrenceRole::Write
+                )
+                && matches!(site.target, OccurrenceTarget::Resolved { .. })
+        }));
+    }
+}
+
+#[test]
 fn function_local_call_targets_remain_unavailable() {
     let result = output(
         b"def value():\n    pass\n\ndef owned(seed):\n    value = seed\n    return value()\n",

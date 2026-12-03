@@ -37,6 +37,21 @@ impl PythonExpressionScopes {
         self.get(id).is_some_and(|scope| scope.comprehension)
     }
 
+    /// Find a named-expression binding owner outside its comprehension scopes.
+    pub fn comprehension_binding_owner(&self, author: u64, site: SourceSpan) -> Option<u64> {
+        let mut scope = self.get(author).filter(|scope| scope.comprehension)?;
+        loop {
+            if !inside_evaluation_scope(true, &scope.bounds, site) {
+                return None;
+            }
+            let parent = scope.parent?;
+            match self.get(parent) {
+                Some(outer) if outer.comprehension => scope = outer,
+                _ => return Some(parent),
+            }
+        }
+    }
+
     /// Step outside expression owners whose body excludes this authored use.
     pub fn evaluation_owner(&self, mut owner: Option<u64>, site: SourceSpan) -> Option<u64> {
         while let Some(scope) = owner.and_then(|id| self.get(id)) {

@@ -22,6 +22,9 @@ const ITERATION_NAME: &str = "python.comprehension_variable_name.definition";
 const FUNCTION_ITERATION_VARIABLE: &str = "python.local_iteration_variable.declaration";
 const FUNCTION_ITERATION_NAME: &str = "python.local_iteration_variable_name.definition";
 const LOCAL_ASSIGNMENT_WRITE: &str = "python.local_assignment_write.reference";
+const ENCLOSING_ASSIGNMENT_WRITE: &str = "python.enclosing_assignment_write.reference";
+const ENCLOSING_ASSIGNMENT_REFERENCE: &str = "python.enclosing_assignment_read.reference";
+const ENCLOSING_ASSIGNMENT_READ: &str = "python.enclosing_assignment_value_read.reference";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -55,11 +58,15 @@ fn comprehension_binding_role(label: &str) -> Option<OccurrenceRole> {
 
 fn function_local_binding_role(label: &str) -> Option<OccurrenceRole> {
     match label {
-        "python.local_iteration_read.reference" => Some(OccurrenceRole::Reference),
-        "python.local_iteration_value_read.reference" => Some(OccurrenceRole::Read),
-        "python.local_iteration_write.reference" | LOCAL_ASSIGNMENT_WRITE => {
-            Some(OccurrenceRole::Write)
+        "python.local_iteration_read.reference" | ENCLOSING_ASSIGNMENT_REFERENCE => {
+            Some(OccurrenceRole::Reference)
         }
+        "python.local_iteration_value_read.reference" | ENCLOSING_ASSIGNMENT_READ => {
+            Some(OccurrenceRole::Read)
+        }
+        "python.local_iteration_write.reference"
+        | LOCAL_ASSIGNMENT_WRITE
+        | ENCLOSING_ASSIGNMENT_WRITE => Some(OccurrenceRole::Write),
         _ => None,
     }
 }
@@ -299,13 +306,21 @@ fn scope_targets<'src>(
             continue;
         };
         let var = declaration.span();
+        let enclosing_assignment = matches!(
+            label,
+            ENCLOSING_ASSIGNMENT_WRITE | ENCLOSING_ASSIGNMENT_REFERENCE | ENCLOSING_ASSIGNMENT_READ
+        );
         let (expected_declaration, expected_name) = if type_use.is_some() {
             (TYPE_PARAMETER, TYPE_PARAMETER_NAME)
         } else if comprehension.is_some() {
             (ITERATION_VARIABLE, ITERATION_NAME)
-        } else if label == LOCAL_ASSIGNMENT_WRITE {
+        } else if label == LOCAL_ASSIGNMENT_WRITE || enclosing_assignment {
             (
-                "python.local_variable.declaration",
+                if enclosing_assignment {
+                    "python.enclosing_assignment_variable.declaration"
+                } else {
+                    "python.local_variable.declaration"
+                },
                 "python.local_variable_name.definition",
             )
         } else if function_binding.is_some() {
@@ -339,7 +354,20 @@ fn scope_targets<'src>(
         };
         let mut current = owner(&ids, fact, anonymous, cancel)?;
         if let Some(scopes) = scopes.as_ref().filter(|_| anonymous) {
-            let destination_id = destination.local_id();
+            let authored_owner = current.map(SyntaxFact::local_id);
+            let destination_id = if enclosing_assignment {
+                let author = destination.local_id();
+                if scopes.evaluation_owner(authored_owner, span) != Some(author) {
+                    continue;
+                }
+                let Some(binding_owner) = scopes.comprehension_binding_owner(author, binding)
+                else {
+                    continue;
+                };
+                binding_owner
+            } else {
+                destination.local_id()
+            };
             let valid_destination = if comprehension.is_some() {
                 scopes.is_comprehension(destination_id)
                     && scopes.evaluation_owner(Some(destination_id), binding)
@@ -357,8 +385,8 @@ fn scope_targets<'src>(
                     })
             };
             if valid_destination
-                && scopes.evaluation_owner(current.map(SyntaxFact::local_id), span)
-                    == Some(destination_id)
+                && (enclosing_assignment
+                    || scopes.evaluation_owner(authored_owner, span) == Some(destination_id))
             {
                 unique(
                     &mut targets,
@@ -728,5 +756,103 @@ mod tests {
                 ((binder, OccurrenceRole::Write), (4, 5)),
             ])
         );
+    }
+
+    #[test]
+    fn enclosing_assignment_write_requires_the_same_authored_comprehension() {
+        use SyntaxFactKind::{Declaration, Module, Occurrence, Signature};
+
+        let source = "def run(xs):\n    return [(last := x) for x in xs]\n";
+        let full = span(0, source.len() as u64);
+        let body = span(source.find("return").unwrap() as u64, full.end_byte());
+        let expression = span(
+            source.find('[').unwrap() as u64,
+            source.rfind(']').unwrap() as u64 + 1,
+        );
+        let start = source.find("last").unwrap() as u64;
+        let name = span(start, start + 4);
+        let iterable = source.rfind("xs").unwrap() as u64;
+        let facts = [
+            fact(1, None, Module, full, "python.file.module"),
+            fact(
+                2,
+                Some((1, 0)),
+                Declaration,
+                full,
+                "python.function.declaration",
+            ),
+            fact(
+                3,
+                Some((2, 1)),
+                Signature,
+                body,
+                "python.function_body.scope_type",
+            ),
+            fact(
+                4,
+                Some((2, 1)),
+                Declaration,
+                expression,
+                "python.list_comprehension.declaration",
+            ),
+            fact(
+                5,
+                Some((4, 2)),
+                Signature,
+                span(iterable, iterable + 2),
+                "python.first_comprehension_iterable.scope_type",
+            ),
+            fact(
+                6,
+                Some((4, 2)),
+                Declaration,
+                name,
+                "python.enclosing_assignment_variable.declaration",
+            ),
+            fact(
+                7,
+                Some((6, 3)),
+                Occurrence,
+                name,
+                "python.local_variable_name.definition",
+            ),
+            fact(
+                8,
+                Some((6, 3)),
+                Occurrence,
+                name,
+                ENCLOSING_ASSIGNMENT_WRITE,
+            ),
+        ];
+        let compare = |facts: &[SyntaxFact]| {
+            python_scope_binding_targets(
+                facts,
+                |at| Ok(&source[at.start_byte() as usize..at.end_byte() as usize]),
+                &Cancellation::new(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            compare(&facts),
+            HashMap::from([((name, OccurrenceRole::Write), (6, 7))])
+        );
+        let mut wrong_author = facts.clone();
+        wrong_author[7] = fact(
+            8,
+            Some((2, 1)),
+            Occurrence,
+            name,
+            ENCLOSING_ASSIGNMENT_WRITE,
+        );
+        assert!(compare(&wrong_author).is_empty());
+        let mut moved_boundary = facts;
+        moved_boundary[4] = fact(
+            5,
+            Some((4, 2)),
+            Signature,
+            name,
+            "python.first_comprehension_iterable.scope_type",
+        );
+        assert!(compare(&moved_boundary).is_empty());
     }
 }
