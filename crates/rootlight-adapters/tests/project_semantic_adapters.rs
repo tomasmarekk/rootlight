@@ -2709,7 +2709,6 @@ fn python_written_effect_positions_distinguish_assignments_and_annotation_only()
         ("*rest]", "rest", Some(owner("update")), false),
         ("**more}", "more", Some(owner("update")), false),
         ("as full:", "full", Some(owner("update")), false),
-        ("case Record", "Record", None, false),
         ("field=captured", "field", None, false),
         ("case _:", "_", None, false),
         ("untouched: int", "untouched", None, false),
@@ -2756,18 +2755,20 @@ fn python_written_effect_positions_distinguish_assignments_and_annotation_only()
             }
         }
     }
-    let mapping_key = source.find("Meta.key:").unwrap() + "Meta.".len();
     let file = fixture.sources[0].span().file();
-    let effects = document
-        .occurrences
-        .iter()
-        .filter(|site| {
-            matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write)
-                && site.source.span() == span(file, mapping_key, mapping_key + "key".len())
-        })
-        .map(|site| (site.role, site.enclosing))
-        .collect::<Vec<_>>();
-    assert_eq!(effects, [(OccurrenceRole::Read, Some(owner("update")))]);
+    for (context, name) in [("case Record", "Record"), ("Meta.key:", "key")] {
+        let start = source.find(context).unwrap() + context.find(name).unwrap();
+        let effects = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write)
+                    && site.source.span() == span(file, start, start + name.len())
+            })
+            .map(|site| (site.role, site.enclosing))
+            .collect::<Vec<_>>();
+        assert_eq!(effects, [(OccurrenceRole::Read, Some(owner("update")))]);
+    }
 }
 
 #[test]
@@ -3203,6 +3204,65 @@ fn python_written_member_and_subscription_reads_exclude_binding_targets() {
             );
         }
     }
+}
+
+#[test]
+fn python_written_name_reads_distinguish_uses_and_binders() {
+    let source = concat!(
+        "type Answer = list[int]\n",
+        "def apply(callback, input):\n",
+        "    saved = callback(choice=input)\n",
+        "    del obsolete\n",
+        "    match saved:\n",
+        "        case marker.Option(flag=bound):\n",
+        "            return f\"found {bound}\"\n",
+        "def pure(witness):\n",
+        "    return witness + 1\n",
+    );
+    let fixture = ProjectFixture::new(["binding.py"], [source], SemanticProjectLanguage::Python);
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.sources[0].span().file();
+    let reads_at = |context: &str, name: &str| {
+        let start = source.find(context).unwrap() + context.find(name).unwrap();
+        document
+            .occurrences
+            .iter()
+            .filter(|row| {
+                row.role == OccurrenceRole::Read
+                    && row.source.span() == span(file, start, start + name.len())
+            })
+            .collect::<Vec<_>>()
+    };
+    for (context, name) in [
+        ("list[int]", "list"),
+        ("list[int]", "int"),
+        ("callback(choice", "callback"),
+        ("choice=input)", "input"),
+        ("match saved:", "saved"),
+        ("marker.Option", "marker"),
+        ("{bound}", "bound"),
+        ("return witness +", "witness"),
+    ] {
+        assert_eq!(reads_at(context, name).len(), 1, "{context}");
+    }
+    for (context, name) in [
+        ("type Answer", "Answer"),
+        ("apply(callback", "callback"),
+        ("input):", "input"),
+        ("saved =", "saved"),
+        ("choice=input", "choice"),
+        ("del obsolete", "obsolete"),
+        ("flag=bound", "flag"),
+        ("flag=bound", "bound"),
+        ("pure(witness", "witness"),
+    ] {
+        assert!(reads_at(context, name).is_empty(), "{context}");
+    }
+    assert!(matches!(
+        reads_at("return witness +", "witness")[0].target,
+        OccurrenceTarget::Resolved { .. }
+    ));
 }
 
 #[test]

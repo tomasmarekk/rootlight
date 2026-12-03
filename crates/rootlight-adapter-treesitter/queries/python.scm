@@ -117,6 +117,7 @@
   (subscript)
   (generic_type)
   (dotted_name)
+  (identifier)
 ] @expression
 
 [(import_statement) (import_from_statement) (future_import_statement)] @import

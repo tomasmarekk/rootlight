@@ -2481,7 +2481,7 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
     {
         return false;
     }
-    // A refused native formal join cannot be repaired by matching another name.
+    // These sites require a binding identity supplied by their source producer.
     if matches!(
         occurrence.syntax_kind.as_str(),
         "ruby.formal_receiver.reference"
@@ -2494,6 +2494,12 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.local_binding_unavailable.reference"
             | "python.local_call_unavailable.call"
             | "python.local_read.reference"
+            | "python.written_store.reference"
+            | "python.written_expression_load.reference"
+            | "python.written_name_load.reference"
+            | "python.augmented_target_load.reference"
+            | "python.computed_callee.call"
+            | "python.doctest_callee.call"
             | "typescript.const_value.reference"
             | "typescript.computed_unique_symbol_key.reference"
             | "typescript.computed_source_key.reference"
@@ -4476,19 +4482,31 @@ mod python_parameter_source_tests {
                 "python.local_call_unavailable.call",
                 OccurrenceRole::CallSite,
             ),
+            ("python.written_store.reference", OccurrenceRole::Write),
+            (
+                "python.written_expression_load.reference",
+                OccurrenceRole::Read,
+            ),
+            ("python.written_name_load.reference", OccurrenceRole::Read),
+            (
+                "python.augmented_target_load.reference",
+                OccurrenceRole::Read,
+            ),
+            ("python.computed_callee.call", OccurrenceRole::CallSite),
+            ("python.doctest_callee.call", OccurrenceRole::CallSite),
         ] {
             site.syntax_kind = label.to_owned();
             site.role = role;
             site.target = OccurrenceTarget::Unresolved { text_hash: hash };
-            assert!(!resolvable_occurrence(&site));
+            assert!(!resolvable_occurrence(&site), "{label}");
             site.target = OccurrenceTarget::Candidates {
                 symbols: vec![symbol],
                 total_count: 1,
                 completeness: CoverageStatus::Complete,
             };
-            assert!(!resolvable_occurrence(&site));
+            assert!(!resolvable_occurrence(&site), "{label}");
             site.target = OccurrenceTarget::Resolved { symbol };
-            assert!(resolvable_occurrence(&site));
+            assert!(resolvable_occurrence(&site), "{label}");
         }
         site.role = OccurrenceRole::Reference;
         site.target = OccurrenceTarget::Unresolved { text_hash: hash };

@@ -2098,6 +2098,7 @@ const COMPUTED_METHOD_DECLARATION: &str = "typescript.computed_source_method.dec
 const COMPUTED_METHOD_DEFINITION: &str = "typescript.computed_source_method.definition";
 const QUOTED_INTERFACE_DEFINITION: &str = "typescript.interface_property.string.definition";
 const PYTHON_FORMAL_REFERENCE: &str = "python.parameter_body.reference";
+const PYTHON_WRITTEN_NAME_LOAD: &str = "python.written_name_load.reference";
 /// A grammar-selected Python import binding or written alias.
 pub const PYTHON_IMPORT_BINDING: &str = "python.import_binding.reference";
 /// A Python directive retained at the exact span parsed by the project producer.
@@ -5879,9 +5880,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         let import_targets = self.import_target_index()?;
         let mut definition_occurrences = BTreeMap::new();
         let mut python_initializers = BTreeMap::new();
+        let mut python_bound_reads = BTreeSet::new();
         if self.analyzer.language == SemanticProjectLanguage::Python {
             for (index, definition) in self.occurrences.iter().enumerate() {
                 check_periodically(index, self.cancellation)?;
+                if definition.role == OccurrenceRole::Reference
+                    && definition.syntax_kind == PYTHON_FORMAL_REFERENCE
+                    && self.python_formal_target(definition).is_some()
+                {
+                    self.budget
+                        .expand(1, self.request.limits(), self.cancellation)?;
+                    python_bound_reads.insert(definition.source.span());
+                }
                 if definition.role != OccurrenceRole::Definition
                     || !matches!(
                         definition.syntax_kind.as_str(),
@@ -5908,6 +5918,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         for index in 0..self.occurrences.len() {
             check_periodically(index, self.cancellation)?;
             let draft = self.occurrences[index].clone();
+            if draft.syntax_kind == PYTHON_WRITTEN_NAME_LOAD
+                && python_bound_reads.contains(&draft.source.span())
+            {
+                continue;
+            }
             if draft.syntax_kind == PARAMETER_PROPERTY_DEFINITION
                 && !draft.enclosing_declaration.is_some_and(|declaration| {
                     self.symbol_by_declaration
@@ -7708,6 +7723,19 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         }
     }
 
+    fn python_formal_target(&self, occurrence: &OccurrenceDraft) -> Option<SymbolId> {
+        let owner = occurrence.enclosing_declaration?;
+        self.symbol_by_declaration.get(&(occurrence.file, owner))?;
+        let targets = self.python_formal_targets.get(&(occurrence.file, owner))?;
+        let target = targets.get(occurrence.name.as_str())?.as_ref()?;
+        if !target.admits(occurrence) {
+            return None;
+        }
+        self.symbol_by_declaration
+            .get(&(occurrence.file, target.declaration))
+            .copied()
+    }
+
     fn resolve_occurrence(
         &self,
         occurrence: &OccurrenceDraft,
@@ -7750,22 +7778,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         if self.analyzer.language == SemanticProjectLanguage::Python
             && occurrence.syntax_kind == PYTHON_FORMAL_REFERENCE
         {
-            let symbol = occurrence
-                .enclosing_declaration
-                .and_then(|owner| {
-                    self.symbol_by_declaration.get(&(occurrence.file, owner))?;
-                    self.python_formal_targets.get(&(occurrence.file, owner))
-                })
-                .and_then(|targets| targets.get(occurrence.name.as_str()))
-                .and_then(Option::as_ref)
-                .filter(|target| target.admits(occurrence))
-                .and_then(|target| {
-                    self.symbol_by_declaration
-                        .get(&(occurrence.file, target.declaration))
-                })
-                .copied();
             return Ok(ResolutionCandidates {
-                symbols: symbol.into_iter().collect(),
+                symbols: self.python_formal_target(occurrence).into_iter().collect(),
                 kind: ResolutionKind::Binding,
             });
         }
@@ -9744,9 +9758,9 @@ fn select_unique_syntax_fact<'a>(facts: &[&'a SyntaxFact]) -> Option<&'a SyntaxF
 fn python_written_effect_role(label: &str) -> Option<OccurrenceRole> {
     match label {
         "python.written_store.reference" => Some(OccurrenceRole::Write),
-        "python.augmented_target_load.reference" | "python.written_expression_load.reference" => {
-            Some(OccurrenceRole::Read)
-        }
+        "python.augmented_target_load.reference"
+        | "python.written_expression_load.reference"
+        | PYTHON_WRITTEN_NAME_LOAD => Some(OccurrenceRole::Read),
         _ => None,
     }
 }

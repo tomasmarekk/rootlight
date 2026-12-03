@@ -6220,7 +6220,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 // Preserve their fenced labels for independent source proof.
                 if resolution_text.is_none()
                     && !unproved_ecmascript_invocation(fact)
-                    && fact.syntax_kind().as_str() != "python.written_expression_load.reference"
+                    && !matches!(
+                        fact.syntax_kind().as_str(),
+                        "python.written_expression_load.reference"
+                            | "python.written_name_load.reference"
+                    )
                     && fact.syntax_kind().as_str() != bound_function_constructors::CALL
                     && fact.syntax_kind().as_str() != bash_calls::CALL
                     && fact.syntax_kind().as_str() != common_lisp_calls::CALL_HEAD
@@ -9099,6 +9103,22 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 )?;
                 insert_skipped_region(&mut skipped, gap, skipped_limit, cancellation)?;
             }
+        }
+        if python_parameters.is_some() {
+            let mut certified = HashSet::new();
+            for site in occurrences.values() {
+                cancellation.check()?;
+                if site.syntax_kind == python_parameters::READ {
+                    certified
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    certified.insert(site.source.span());
+                }
+            }
+            occurrences.retain(|_, site| {
+                site.syntax_kind != "python.written_name_load.reference"
+                    || !certified.contains(&site.source.span())
+            });
         }
         if typescript_const.is_some() {
             // A proved const read already carries the exact value binding and its
@@ -16910,7 +16930,10 @@ fn structural_resolution_text<'a>(
     terminal_call_name: Option<&'a str>,
     maximum_name_bytes: usize,
 ) -> Option<std::borrow::Cow<'a, str>> {
-    if fact.syntax_kind().as_str() == "python.written_expression_load.reference" {
+    if matches!(
+        fact.syntax_kind().as_str(),
+        "python.written_expression_load.reference" | "python.written_name_load.reference"
+    ) {
         return None;
     }
     if markdown_imports::reference(fact) {
@@ -19933,7 +19956,8 @@ fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
         match fact.syntax_kind().as_str() {
             "python.written_store.reference" => return Some(OccurrenceRole::Write),
             "python.augmented_target_load.reference"
-            | "python.written_expression_load.reference" => return Some(OccurrenceRole::Read),
+            | "python.written_expression_load.reference"
+            | "python.written_name_load.reference" => return Some(OccurrenceRole::Read),
             _ => {}
         }
     }

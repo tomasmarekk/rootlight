@@ -75,6 +75,12 @@ pub(super) fn record(
     cancellation: &Cancellation,
     emit: &mut impl FnMut(QueryCandidate) -> Result<(), AdapterError>,
 ) -> Result<(), AdapterError> {
+    if statement.kind() == "identifier" {
+        if written_identifier_load(statement, cancellation)? {
+            emit(capture(statement, "python.written_name_load"))?;
+        }
+        return Ok(());
+    }
     if matches!(
         statement.kind(),
         "attribute" | "member_type" | "subscript" | "generic_type" | "dotted_name"
@@ -119,6 +125,124 @@ pub(super) fn record(
         cancellation,
         emit,
     )
+}
+
+pub(super) fn written_identifier_load(
+    identifier: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    let Some(parent) = identifier.parent() else {
+        return Ok(false);
+    };
+    if identifier.is_missing() || identifier.has_error() {
+        return Ok(false);
+    }
+    let load = match parent.kind() {
+        "call"
+        | "argument_list"
+        | "subscript"
+        | "slice"
+        | "interpolation"
+        | "format_expression"
+        | "binary_operator"
+        | "unary_operator"
+        | "boolean_operator"
+        | "not_operator"
+        | "comparison_operator"
+        | "conditional_expression"
+        | "pair"
+        | "tuple"
+        | "list"
+        | "set"
+        | "list_splat"
+        | "dictionary_splat"
+        | "expression_list"
+        | "parenthesized_expression"
+        | "expression_statement"
+        | "return_statement"
+        | "raise_statement"
+        | "assert_statement"
+        | "yield"
+        | "await"
+        | "if_clause"
+        | "lambda"
+        | "with_item"
+        | "list_comprehension"
+        | "set_comprehension"
+        | "generator_expression"
+        | "decorator" => true,
+        "attribute" => parent.child_by_field_name("object") == Some(identifier),
+        "keyword_argument" => parent.child_by_field_name("value") == Some(identifier),
+        "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
+            parent.child_by_field_name("right") == Some(identifier)
+        }
+        "while_statement" | "if_statement" | "elif_clause" | "match_statement" => {
+            ["condition", "subject"]
+                .into_iter()
+                .any(|field| parent.child_by_field_name(field) == Some(identifier))
+        }
+        "function_definition"
+        | "class_definition"
+        | "default_parameter"
+        | "typed_default_parameter"
+        | "named_expression" => parent.child_by_field_name("name") != Some(identifier),
+        "as_pattern" => parent
+            .child_by_field_name("alias")
+            .is_some_and(|alias| alias != identifier),
+        "dotted_name" => parent.parent().is_some_and(|owner| {
+            (owner.kind() == "class_pattern"
+                || parent.named_child_count() > 1
+                    && matches!(
+                        owner.kind(),
+                        "case_pattern" | "union_pattern" | "dict_pattern" | "keyword_pattern"
+                    ))
+                && parent.named_child(0) == Some(identifier)
+        }),
+        "type" | "generic_type" | "splat_type" => {
+            return written_type_load(identifier, cancellation);
+        }
+        _ => false,
+    };
+    if load {
+        return evaluates_as_read(identifier, cancellation);
+    }
+    Ok(false)
+}
+
+fn written_type_load(
+    mut node: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    while let Some(parent) = node.parent() {
+        cancellation.check()?;
+        match parent.kind() {
+            "type" | "generic_type" | "splat_type" | "member_type" | "union_type" => {}
+            "constrained_type" if parent.named_child(0) != Some(node) => return Ok(true),
+            "constrained_type" => {}
+            "type_parameter" => {
+                if parent.parent().is_some_and(|owner| {
+                    if owner.child_by_field_name("type_parameters") == Some(parent) {
+                        return true;
+                    }
+                    owner.kind() == "generic_type"
+                        && owner.parent().is_some_and(|wrapper| {
+                            wrapper.kind() == "type"
+                                && wrapper.parent().is_some_and(|alias| {
+                                    alias.kind() == "type_alias_statement"
+                                        && alias.child_by_field_name("left") == Some(wrapper)
+                                })
+                        })
+                }) {
+                    return Ok(false);
+                }
+            }
+            "type_alias_statement" => return Ok(parent.child_by_field_name("left") != Some(node)),
+            _ => break,
+        }
+        node = parent;
+    }
+    Ok(true)
 }
 
 fn record_expression_read(
