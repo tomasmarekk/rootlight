@@ -3209,6 +3209,57 @@ fn python_comprehension_iterator_reads_keep_their_lexical_slots() {
 }
 
 #[test]
+fn python_project_unused_comprehension_binders_have_exact_writes() {
+    for (name, expression) in [
+        ("unused", "[0 for unused in items]"),
+        ("ignored", "sum(1 for ignored in items)"),
+    ] {
+        let authored =
+            format!("from peer import {name}\n\ndef count(items):\n    return {expression}\n");
+        let other = format!("{name} = 11\n");
+        let fixture = ProjectFixture::new(
+            ["iterations.py", "peer.py"],
+            [authored.as_str(), other.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[0].span().file();
+        let start = authored.find("for ").unwrap();
+        let binder = span(file, start + 4, start + 4 + name.len());
+        let scope = span(file, start, start + 3);
+        let at = |source, role| {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| site.source.span() == source && site.role == role)
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("one {role:?} in {expression}");
+            };
+            *site
+        };
+        let definition = at(binder, OccurrenceRole::Definition);
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("written variable in {expression}");
+        };
+        let owner = at(scope, OccurrenceRole::Definition);
+        let OccurrenceTarget::Resolved { symbol: owner } = owner.target else {
+            panic!("written comprehension in {expression}");
+        };
+        let write = at(binder, OccurrenceRole::Write);
+        assert_eq!(write.target, definition.target, "{expression}");
+        assert_eq!(write.enclosing, Some(owner));
+        assert!(document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Writes
+                && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(write.id)
+                && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                && edge.evidence.source.as_ref() == Some(&write.source)
+        }));
+    }
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(

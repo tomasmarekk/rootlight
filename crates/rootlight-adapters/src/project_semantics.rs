@@ -2858,9 +2858,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .map_or_else(|| source_text(bytes, span), |source| source.text(span))
             };
             if self.analyzer.language == SemanticProjectLanguage::Python
-                && facts
-                    .iter()
-                    .any(rootlight_adapter_sdk::is_python_scope_target_marker)
+                && facts.iter().any(|fact| {
+                    // A comprehension binder witnesses its own write at the definition span.
+                    rootlight_adapter_sdk::is_python_scope_target_marker(fact)
+                        || (fact.kind() == SyntaxFactKind::Occurrence
+                            && rootlight_adapter_sdk::python_scope_binding_role(
+                                fact.syntax_kind().as_str(),
+                            ) == Some(OccurrenceRole::Write))
+                })
             {
                 self.budget
                     .expand(facts.len(), self.request.limits(), self.cancellation)?;

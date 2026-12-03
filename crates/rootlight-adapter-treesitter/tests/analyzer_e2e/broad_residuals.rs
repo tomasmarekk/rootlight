@@ -617,6 +617,47 @@ fn python_native_comprehension_destructuring_owns_the_reads_and_writes() {
 }
 
 #[test]
+fn python_native_unused_comprehension_binders_have_exact_writes() {
+    for expression in ["[0 for unused in items]", "sum(0 for unused in items)"] {
+        let authored = format!("def count(items):\n    return {expression}\n");
+        let output = output("python", authored.as_bytes());
+        let document = output.document();
+        let start = authored.find("unused").unwrap() as u64;
+        let end = start + "unused".len() as u64;
+        let variable = definition(document, "unused", EntityKind::Variable, start, end);
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Closure)
+            .unwrap();
+        let writes: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Write
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == end
+            })
+            .collect();
+        let [write] = writes.as_slice() else {
+            panic!("one written binder in {expression}");
+        };
+        assert_eq!(
+            write.target,
+            OccurrenceTarget::Resolved { symbol: variable },
+            "{expression}"
+        );
+        assert_eq!(write.enclosing, Some(owner.id));
+        assert!(document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Writes
+                && edge.subject == RelationEndpoint::Occurrence(write.id)
+                && edge.object == RelationEndpoint::Entity(variable)
+                && edge.evidence.source.as_ref() == Some(&write.source)
+        }));
+    }
+}
+
+#[test]
 fn python_comments_strings_and_module_uses_do_not_create_runtime_binding_claims() {
     let source =
         b"# fake = 1\ntext = 'fake = 2'\nvalue = 1\nvalue()\ndef owned(value):\n    return value\n";
