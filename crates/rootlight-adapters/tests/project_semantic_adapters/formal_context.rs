@@ -85,7 +85,7 @@ fn refused_python_local_reads_do_not_adopt_same_named_imports() {
     for (header, body) in [
         (
             "owned()",
-            "    value = 1\n    value = 2\n    return value\n",
+            "    value = 1\n    value = 2\n    del value\n    return value\n",
         ),
         (
             "owned()",
@@ -105,11 +105,11 @@ fn refused_python_local_reads_do_not_adopt_same_named_imports() {
         ),
         (
             "owned()",
-            "    value, peer = [1, 2]\n    value = 3\n    return value\n",
+            "    value, peer = [1, 2]\n    value: int = 3\n    return value\n",
         ),
         (
             "owned()",
-            "    if True:\n        value = 1\n    else:\n        value = 2\n    return value\n",
+            "    if True:\n        value = 1\n    else:\n        for value in []:\n            pass\n    return value\n",
         ),
     ] {
         let text = format!("from peer import value\n\ndef {header}:\n{body}");

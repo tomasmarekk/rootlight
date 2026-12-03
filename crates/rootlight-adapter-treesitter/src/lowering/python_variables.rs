@@ -30,9 +30,15 @@ pub(super) fn local_value_read(fact: &SyntaxFact) -> bool {
 
 /// Current-source declarations indexed by their exact written function owner.
 pub(super) struct LocalTargets<'a> {
-    names: HashMap<(SymbolId, &'a str), Option<&'a MaterializedEntity>>,
+    names: HashMap<(SymbolId, &'a str), Option<LocalBinding<'a>>>,
     functions: HashMap<SymbolId, &'a MaterializedEntity>,
     source: &'a SourceRef,
+}
+
+#[derive(Clone, Copy)]
+struct LocalBinding<'a> {
+    entity: &'a MaterializedEntity,
+    repeated_assignment: bool,
 }
 
 fn same_source(left: &SourceRef, right: &SourceRef) -> bool {
@@ -154,6 +160,7 @@ impl<'a> LocalTargets<'a> {
                     "python.local_variable.declaration"
                         | "python.directive_variable.declaration"
                         | "python.enclosing_assignment_variable.declaration"
+                        | "python.rebound_local_variable.declaration"
                 )
             {
                 continue;
@@ -181,7 +188,11 @@ impl<'a> LocalTargets<'a> {
             names
                 .entry((owner, local.record.canonical_name.as_str()))
                 .and_modify(|entry| *entry = None)
-                .or_insert(Some(local));
+                .or_insert(Some(LocalBinding {
+                    entity: local,
+                    repeated_assignment: fact.syntax_kind().as_str()
+                        == "python.rebound_local_variable.declaration",
+                }));
         }
         Ok(Self {
             names,
@@ -254,9 +265,10 @@ impl<'a> LocalTargets<'a> {
         {
             return Ok(None);
         }
-        let Some(local) = self.names.get(&(owner.record.id, text)).copied().flatten() else {
+        let Some(binding) = self.names.get(&(owner.record.id, text)).copied().flatten() else {
             return Ok(None);
         };
+        let local = binding.entity;
         let Some(local_source) = local.record.evidence.source.as_ref() else {
             return Ok(None);
         };
@@ -265,7 +277,9 @@ impl<'a> LocalTargets<'a> {
             || local.record.generation != self.source.generation()
             || !same_source(local_source, self.source)
             || local_source.span().start_byte() < owner_source.span().start_byte()
-            || local_source.span().end_byte() > physical.start_byte()
+            || local_source.span().end_byte() > owner_source.span().end_byte()
+            || (!binding.repeated_assignment
+                && local_source.span().end_byte() > physical.start_byte())
         {
             return Ok(None);
         }

@@ -1461,15 +1461,16 @@ impl<'source> CaptureCache<'source> {
         capture: Node<'_>,
         candidate: &mut QueryCandidate,
         cancel: &Cancellation,
-    ) -> Result<Option<[QueryCandidate; 2]>, AdapterError> {
+        emit: &mut impl FnMut(QueryCandidate) -> Result<(), AdapterError>,
+    ) -> Result<(), AdapterError> {
         if !matches!(
             capture.kind(),
             "for_in_clause" | "for_statement" | "assignment" | "with_item" | "named_expression"
         ) {
-            return Ok(None);
+            return Ok(());
         }
         let Some(name) = Self::identifier_at(capture, candidate) else {
-            return Ok(None);
+            return Ok(());
         };
         let module = matches!(capture.kind(), "with_item" | "named_expression")
             && matches!(
@@ -1482,7 +1483,7 @@ impl<'source> CaptureCache<'source> {
                 .map(|(start, _)| start)
                 != Some(name.start_byte())
             {
-                return Ok(None);
+                return Ok(());
             }
             (
                 "python.module_context_variable",
@@ -1491,7 +1492,7 @@ impl<'source> CaptureCache<'source> {
             )
         } else if capture.kind() == "for_in_clause" {
             if self.comprehension_binding(root, name, cancel)? != Some(Some(name.start_byte())) {
-                return Ok(None);
+                return Ok(());
             }
             (
                 "python.comprehension_variable",
@@ -1500,7 +1501,7 @@ impl<'source> CaptureCache<'source> {
             )
         } else {
             let Some(key) = self.key(name, cancel)? else {
-                return Ok(None);
+                return Ok(());
             };
             let owner = if capture.kind() == "named_expression" {
                 self.named_assignment_owner(root, name, key, cancel)?
@@ -1509,7 +1510,7 @@ impl<'source> CaptureCache<'source> {
                     .map(|function| (function, false))
             };
             let Some((function, in_comprehension)) = owner else {
-                return Ok(None);
+                return Ok(());
             };
             self.cache_locals(root, function, cancel)?;
             let Some(locals) = self
@@ -1517,16 +1518,34 @@ impl<'source> CaptureCache<'source> {
                 .get(&function.id())
                 .and_then(Option::as_ref)
             else {
-                return Ok(None);
+                return Ok(());
             };
             if capture.kind() == "for_statement" {
                 if locals.proof.unique_local_iteration(key) != Some(name.start_byte()) {
-                    return Ok(None);
+                    return Ok(());
                 }
                 (
                     "python.local_iteration_variable",
                     "python.local_iteration_variable_name",
                     "python.local_iteration_write",
+                )
+            } else if capture.kind() == "assignment"
+                && capture.child_by_field_name("type").is_none()
+                && let Some(first) = locals.proof.repeated_plain_assignment(key)
+            {
+                if first != name.start_byte() {
+                    let mut marker = *candidate;
+                    Self::mark_scope_target(&mut marker, name, first);
+                    marker.required = true;
+                    emit(marker)?;
+                    candidate.syntax = "python.rebound_local_write";
+                    candidate.required = true;
+                    return Ok(());
+                }
+                (
+                    "python.rebound_local_variable",
+                    "python.local_variable_name",
+                    "python.rebound_local_initial_write",
                 )
             } else {
                 if locals.assignments.contains_key(&key)
@@ -1536,7 +1555,7 @@ impl<'source> CaptureCache<'source> {
                         .map(|(start, _)| start)
                         != Some(name.start_byte())
                 {
-                    return Ok(None);
+                    return Ok(());
                 }
                 if self.possible_directives(cancel)? && self.conditional_scope.is_none() {
                     self.conditional_scope =
@@ -1547,7 +1566,7 @@ impl<'source> CaptureCache<'source> {
                     .as_ref()
                     .is_some_and(|scope| scope.defines_directive_slot(capture))
                 {
-                    return Ok(None);
+                    return Ok(());
                 }
                 if in_comprehension {
                     (
@@ -1566,18 +1585,16 @@ impl<'source> CaptureCache<'source> {
         };
         candidate.syntax = write;
         candidate.required = true;
-        Ok(Some([
-            QueryCandidate {
-                syntax: declaration,
-                role: StructuralRole::Declaration,
-                ..*candidate
-            },
-            QueryCandidate {
-                syntax: definition,
-                role: StructuralRole::Definition,
-                ..*candidate
-            },
-        ]))
+        emit(QueryCandidate {
+            syntax: declaration,
+            role: StructuralRole::Declaration,
+            ..*candidate
+        })?;
+        emit(QueryCandidate {
+            syntax: definition,
+            role: StructuralRole::Definition,
+            ..*candidate
+        })
     }
 
     fn inspect_locals(
@@ -1726,6 +1743,7 @@ impl<'source> CaptureCache<'source> {
             .copied();
         let written_assignment =
             locals.and_then(|locals| locals.proof.unique_written_assignment(key));
+        let repeated = locals.and_then(|locals| locals.proof.repeated_plain_assignment(key));
         let written = locals.is_some_and(|locals| locals.proof.has_local_write(key));
         if let Some(binding) = locals.and_then(|locals| locals.proof.unique_local_iteration(key))
             && matches!(role, StructuralRole::Scope | StructuralRole::Reference)
@@ -1746,6 +1764,16 @@ impl<'source> CaptureCache<'source> {
         }
         if let Some(assignment) = assignment {
             if role == StructuralRole::Reference {
+                return Ok(Some(false));
+            }
+            if repeated.is_some()
+                && matches!(
+                    role,
+                    StructuralRole::Declaration
+                        | StructuralRole::Definition
+                        | StructuralRole::Signature
+                )
+            {
                 return Ok(Some(false));
             }
             if admitted.is_some_and(|(id, _)| id == assignment.id()) {
@@ -1774,7 +1802,12 @@ impl<'source> CaptureCache<'source> {
                 return Ok(Some(true));
             }
         }
-        if let Some((_, end)) = admitted.or(written_assignment)
+        let read_start = if repeated.is_some() {
+            Some(0)
+        } else {
+            admitted.or(written_assignment).map(|(_, end)| end)
+        };
+        if let Some(end) = read_start
             && role == StructuralRole::Reference
             && self.local_read(function, node, end, cancel)?
         {

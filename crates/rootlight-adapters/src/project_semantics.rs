@@ -2197,6 +2197,7 @@ struct PythonLocalTarget {
     declaration: u64,
     source: SourceRef,
     owner: SourceRef,
+    repeated_assignment: bool,
 }
 
 type PythonScopedTargets = BTreeMap<(FileId, u64), BTreeMap<String, Option<PythonLocalTarget>>>;
@@ -2218,8 +2219,11 @@ impl PythonLocalTarget {
             && same_frame(&self.source)
             && same_frame(&self.owner)
             && self.owner.span().start_byte() <= self.source.span().start_byte()
-            && self.source.span().end_byte() <= current.span().start_byte()
+            && self.source.span().end_byte() <= self.owner.span().end_byte()
+            && self.owner.span().start_byte() <= current.span().start_byte()
             && current.span().end_byte() <= self.owner.span().end_byte()
+            && (self.repeated_assignment
+                || self.source.span().end_byte() <= current.span().start_byte())
     }
 }
 
@@ -3480,6 +3484,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         | "python.directive_variable.declaration"
                         | "python.local_iteration_variable.declaration"
                         | "python.enclosing_assignment_variable.declaration"
+                        | "python.rebound_local_variable.declaration"
                 );
                 let anonymous =
                     declaration.syntax_kind().as_str() == "rust.anonymous_function.declaration";
@@ -4416,6 +4421,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 declaration: draft.local_id,
                                 source: draft.source.clone(),
                                 owner: source_for_span(input, owner_fact.span()),
+                                repeated_assignment: declaration.syntax_kind().as_str()
+                                    == "python.rebound_local_variable.declaration",
                             }));
                     }
                     if self.analyzer.language == SemanticProjectLanguage::Python
@@ -4441,6 +4448,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 declaration: draft.local_id,
                                 source: draft.source.clone(),
                                 owner: source_for_span(input, owner_fact.span()),
+                                repeated_assignment: false,
                             }));
                     }
                     if self.analyzer.language == SemanticProjectLanguage::TypeScript

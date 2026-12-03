@@ -3593,6 +3593,83 @@ fn python_module_context_targets_and_named_expressions_bind_to_the_module_slot()
 }
 
 #[test]
+fn python_repeated_plain_assignments_keep_one_lexical_slot() {
+    let authored = "def previous(action):\n    return action\n\ndef choose(enabled, retry, factory, fallback):\n    observe(action)\n    if enabled:\n        action = factory()\n    else:\n        action = fallback()\n    if retry:\n        action = change(action)\n    return action()\n";
+    let fixture = ProjectFixture::new(["source.py"], [authored], SemanticProjectLanguage::Python);
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.sources[0].span().file();
+    let at = |start, name: &str, role| {
+        let range = span(file, start, start + name.len());
+        document
+            .occurrences
+            .iter()
+            .filter(|site| site.source.span() == range && site.role == role)
+            .collect::<Vec<_>>()
+    };
+    let owner = at(
+        authored.find("choose(").unwrap(),
+        "choose",
+        OccurrenceRole::Definition,
+    );
+    let [owner] = owner.as_slice() else {
+        panic!("one written containing function");
+    };
+    let OccurrenceTarget::Resolved { symbol: function } = owner.target else {
+        panic!("written function scope");
+    };
+    let writes: Vec<_> = authored
+        .match_indices("action =")
+        .map(|(start, _)| start)
+        .collect();
+    let first = at(writes[0], "action", OccurrenceRole::Definition);
+    let [first] = first.as_slice() else {
+        panic!("one lexical definition at the first assignment");
+    };
+    let OccurrenceTarget::Resolved { symbol } = first.target else {
+        panic!("assignment's written local");
+    };
+    assert!(document.entities.iter().any(|entity| {
+        entity.id == symbol
+            && entity.kind == EntityKind::Variable
+            && entity.container == Some(rootlight_ir::ContainerRef::Entity(function))
+    }));
+    for (index, start) in writes.into_iter().enumerate() {
+        assert_eq!(
+            at(start, "action", OccurrenceRole::Definition).len(),
+            usize::from(index == 0)
+        );
+        let write = at(start, "action", OccurrenceRole::Write);
+        let [write] = write.as_slice() else {
+            panic!("one authored write");
+        };
+        assert_eq!(write.target, first.target);
+        assert_eq!(write.enclosing, Some(function));
+    }
+    let callee = authored.find("action()").unwrap();
+    for start in [
+        authored.find("observe(action)").unwrap() + "observe(".len(),
+        authored.find("change(action)").unwrap() + "change(".len(),
+        callee,
+    ] {
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let reads = at(start, "action", role);
+            let [read] = reads.as_slice() else {
+                panic!("one authored {role:?}");
+            };
+            assert_eq!(read.target, first.target);
+            assert_eq!(read.enclosing, Some(function));
+        }
+    }
+    let calls = at(callee, "action", OccurrenceRole::CallSite);
+    let [call] = calls.as_slice() else {
+        panic!("one authored call");
+    };
+    assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+    assert_eq!(call.enclosing, Some(function));
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(

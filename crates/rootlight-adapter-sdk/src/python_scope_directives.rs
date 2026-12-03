@@ -22,6 +22,8 @@ const ITERATION_NAME: &str = "python.comprehension_variable_name.definition";
 const FUNCTION_ITERATION_VARIABLE: &str = "python.local_iteration_variable.declaration";
 const FUNCTION_ITERATION_NAME: &str = "python.local_iteration_variable_name.definition";
 const LOCAL_ASSIGNMENT_WRITE: &str = "python.local_assignment_write.reference";
+const REPEATED_INITIAL_WRITE: &str = "python.rebound_local_initial_write.reference";
+const REPEATED_UPDATE: &str = "python.rebound_local_write.reference";
 const ENCLOSING_ASSIGNMENT_WRITE: &str = "python.enclosing_assignment_write.reference";
 const ENCLOSING_ASSIGNMENT_REFERENCE: &str = "python.enclosing_assignment_read.reference";
 const ENCLOSING_ASSIGNMENT_READ: &str = "python.enclosing_assignment_value_read.reference";
@@ -78,6 +80,8 @@ fn function_local_binding_role(label: &str) -> Option<OccurrenceRole> {
         }
         "python.local_iteration_write.reference"
         | LOCAL_ASSIGNMENT_WRITE
+        | REPEATED_INITIAL_WRITE
+        | REPEATED_UPDATE
         | ENCLOSING_ASSIGNMENT_WRITE => Some(OccurrenceRole::Write),
         _ => None,
     }
@@ -309,8 +313,8 @@ fn scope_targets<'src>(
             continue;
         }
         let span = fact.span();
-        let binding = if comprehension.or(function_binding).or(module_binding)
-            == Some(OccurrenceRole::Write)
+        let binding = if label != REPEATED_UPDATE
+            && comprehension.or(function_binding).or(module_binding) == Some(OccurrenceRole::Write)
         {
             span
         } else {
@@ -323,6 +327,9 @@ fn scope_targets<'src>(
             let Some(binding) = definition_span(marker, span) else {
                 continue;
             };
+            if label == REPEATED_UPDATE && binding.end_byte() > span.start_byte() {
+                continue;
+            }
             binding
         };
         let Some(Some(name)) = definitions.get(&binding) else {
@@ -340,6 +347,11 @@ fn scope_targets<'src>(
             (TYPE_PARAMETER, TYPE_PARAMETER_NAME)
         } else if comprehension.is_some() {
             (ITERATION_VARIABLE, ITERATION_NAME)
+        } else if matches!(label, REPEATED_INITIAL_WRITE | REPEATED_UPDATE) {
+            (
+                "python.rebound_local_variable.declaration",
+                "python.local_variable_name.definition",
+            )
         } else if label == LOCAL_ASSIGNMENT_WRITE || enclosing_assignment {
             (
                 if enclosing_assignment {

@@ -2502,6 +2502,8 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.local_iteration_value_read.reference"
             | "python.local_iteration_write.reference"
             | "python.local_assignment_write.reference"
+            | "python.rebound_local_initial_write.reference"
+            | "python.rebound_local_write.reference"
             | "python.enclosing_assignment_write.reference"
             | "python.enclosing_assignment_read.reference"
             | "python.enclosing_assignment_value_read.reference"
@@ -4519,6 +4521,14 @@ mod python_parameter_source_tests {
             ),
             (
                 "python.local_assignment_write.reference",
+                OccurrenceRole::Write,
+            ),
+            (
+                "python.rebound_local_initial_write.reference",
+                OccurrenceRole::Write,
+            ),
+            (
+                "python.rebound_local_write.reference",
                 OccurrenceRole::Write,
             ),
             (

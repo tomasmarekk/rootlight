@@ -686,6 +686,7 @@ impl ModuleTargets {
                     "python.local_iteration_variable.declaration"
                         | "python.local_variable.declaration"
                         | "python.enclosing_assignment_variable.declaration"
+                        | "python.rebound_local_variable.declaration"
                 )
                 && let ContainerRef::Entity(owner) = entity.direct_parent
                 && entity.record.container == Some(entity.direct_parent)

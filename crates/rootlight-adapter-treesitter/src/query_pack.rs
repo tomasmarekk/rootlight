@@ -2298,17 +2298,14 @@ impl QueryPack {
                         input.source,
                         input.cancellation,
                         &mut |mut candidate| {
-                            if candidate.syntax == "python.written_store"
-                                && let Some([declaration, definition]) = python_variables
-                                    .refine_binding_write(
-                                        input.tree.root_node(),
-                                        capture.node,
-                                        &mut candidate,
-                                        input.cancellation,
-                                    )?
-                            {
-                                retain(declaration)?;
-                                retain(definition)?;
+                            if candidate.syntax == "python.written_store" {
+                                python_variables.refine_binding_write(
+                                    input.tree.root_node(),
+                                    capture.node,
+                                    &mut candidate,
+                                    input.cancellation,
+                                    &mut retain,
+                                )?;
                             }
                             if candidate.syntax == "python.written_name_load"
                                 && python_variables.refine_comprehension_read(

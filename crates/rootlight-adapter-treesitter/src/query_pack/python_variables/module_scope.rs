@@ -30,8 +30,14 @@ struct LocalScopeBindings {
     class_private: bool,
     first_reads: HashMap<NameKey, usize>,
     assignment_targets: HashMap<NameKey, (usize, usize)>,
+    plain_assignments: HashMap<NameKey, Option<PlainAssignment>>,
     iterations: HashMap<NameKey, usize>,
     written: HashSet<NameKey>,
+}
+
+struct PlainAssignment {
+    first: usize,
+    repeated: bool,
 }
 
 #[derive(Default)]
@@ -58,6 +64,7 @@ enum Target {
     Ordinary,
     Assignment,
     InitializedAssignment(usize),
+    PlainAssignment(usize),
     ContextAssignment(usize),
     Iteration,
     Walrus(usize),
@@ -204,6 +211,14 @@ impl ModuleBindings {
         let binding = self.local.as_ref()?.assignment_targets.get(&key).copied()?;
         self.unique_local_initializer(key, binding.1)
             .then_some(binding)
+    }
+
+    pub(super) fn repeated_plain_assignment(&self, key: NameKey) -> Option<usize> {
+        if !self.complete || self.unknown {
+            return None;
+        }
+        let binding = self.local.as_ref()?.plain_assignments.get(&key)?.as_ref()?;
+        binding.repeated.then_some(binding.first)
     }
 
     fn record_local_read(
@@ -635,6 +650,7 @@ impl ModuleBindings {
                         local.iterations.insert(key, node.start_byte());
                     }
                     if let Target::InitializedAssignment(end)
+                    | Target::PlainAssignment(end)
                     | Target::ContextAssignment(end)
                     | Target::Walrus(end) = target
                     {
@@ -646,10 +662,34 @@ impl ModuleBindings {
                             .assignment_targets
                             .insert(key, (node.start_byte(), end));
                     }
+                    local
+                        .plain_assignments
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    if matches!(target, Target::PlainAssignment(_)) {
+                        local
+                            .plain_assignments
+                            .entry(key)
+                            .and_modify(|previous| {
+                                if let Some(binding) = previous {
+                                    binding.first = binding.first.min(node.start_byte());
+                                    binding.repeated = true;
+                                }
+                            })
+                            .or_insert(Some(PlainAssignment {
+                                first: node.start_byte(),
+                                repeated: false,
+                            }));
+                    } else {
+                        // A parameter, import, directive, deletion or a different
+                        // writing form requires its own binding proof.
+                        local.plain_assignments.insert(key, None);
+                    }
                     if matches!(
                         target,
                         Target::Assignment
                             | Target::InitializedAssignment(_)
+                            | Target::PlainAssignment(_)
                             | Target::ContextAssignment(_)
                             | Target::Iteration
                             | Target::Walrus(_)
@@ -1179,7 +1219,11 @@ impl ModuleBindings {
                     let target = match node.kind() {
                         "for_statement" => Target::Iteration,
                         "assignment" if node.child_by_field_name("right").is_some() => {
-                            Target::InitializedAssignment(node.end_byte())
+                            if node.child_by_field_name("type").is_some() {
+                                Target::InitializedAssignment(node.end_byte())
+                            } else {
+                                Target::PlainAssignment(node.end_byte())
+                            }
                         }
                         _ => Target::Assignment,
                     };

@@ -147,7 +147,7 @@ fn ordinary_function_locals_keep_distinct_function_owned_definitions() {
 #[test]
 fn function_local_proof_refuses_competing_binders_and_incomplete_scopes() {
     for source in [
-        "def owned():\n    value = 1\n    value = 2\n",
+        "def owned():\n    value = 1\n    value: int = 2\n",
         "def owned():\n    value = 1\n    value += 2\n",
         "def owned():\n    print(value)\n    value = 1\n",
         "def owned(value):\n    value = 1\n",
@@ -168,6 +168,66 @@ fn function_local_proof_refuses_competing_binders_and_incomplete_scopes() {
             }),
             "unsupported local binder must remain unavailable: {source}"
         );
+    }
+}
+
+#[test]
+fn repeated_tuple_and_plain_assignments_keep_one_lexical_owner_and_all_writes() {
+    let source = "def inspect_pair(data):\n    examine(selected)\n    selected, other = data\n    selected = other\n    return selected\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let owner = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Function && entity.canonical_name == "inspect_pair"
+        })
+        .expect("authored function owner");
+    let first = source.find("selected, other").unwrap() as u64;
+    let renamed = source.find("selected = other").unwrap() as u64;
+    let target = definition(document, "selected", first, first + 8);
+    for start in [first, renamed] {
+        let writes: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 8
+                    && site.role == OccurrenceRole::Write
+            })
+            .collect();
+        let [write] = writes.as_slice() else {
+            panic!("one authored write");
+        };
+        assert_eq!(write.target, OccurrenceTarget::Resolved { symbol: target });
+        assert_eq!(write.enclosing, Some(owner.id));
+        assert!(document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Writes
+                && edge.subject == RelationEndpoint::Occurrence(write.id)
+                && edge.object == RelationEndpoint::Entity(target)
+                && edge.evidence.source.as_ref() == Some(&write.source)
+        }));
+    }
+    for start in [
+        source.find("selected").unwrap() as u64,
+        source.rfind("selected").unwrap() as u64,
+    ] {
+        certified_reference(
+            document,
+            target,
+            start,
+            start + 8,
+            "python.local_read.reference",
+        );
+        let load = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.source.span().start_byte() == start && site.role == OccurrenceRole::Read
+            })
+            .expect("authored lexical load");
+        assert_eq!(load.target, OccurrenceTarget::Resolved { symbol: target });
+        assert_eq!(load.enclosing, Some(owner.id));
     }
 }
 
