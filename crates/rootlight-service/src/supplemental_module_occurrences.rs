@@ -1189,8 +1189,19 @@ pub(super) fn recover(
         {
             return Ok(());
         }
-        plan.admit(primary, limits, cancellation)?
-            .commit(cancellation)?;
+        // Python import repair updates the retained catalog across producer
+        // partitions. Only the individual worker payloads cross the wire.
+        let admitted = if captured
+            .document
+            .occurrences
+            .iter()
+            .all(python_import_alias)
+        {
+            plan.admit_generation(primary, limits, cancellation)?
+        } else {
+            plan.admit(primary, limits, cancellation)?
+        };
+        admitted.commit(cancellation)?;
     }
     Ok(())
 }

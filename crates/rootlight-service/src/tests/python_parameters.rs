@@ -130,39 +130,51 @@ impl FirstSliceProjectAnalyzer for SourceBackedPythonProjectAnalyzer {
             .check()
             .map_err(|error| FirstSliceProjectAnalysisError::Cancelled(error.reason()))?;
         self.calls.fetch_add(1, Ordering::Relaxed);
-        if request.language() != "python" || request.inputs().len() != 1 {
+        if request.language() != "python" || request.inputs().is_empty() {
             return Err(FirstSliceProjectAnalysisError::Analysis);
         }
-        let input = &request.inputs()[0];
-        let snapshot = SourceSnapshot::from_persisted(
-            request.repository(),
-            RelativePath::parse(Path::new(input.path()))
-                .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
-            input.file(),
-            input.content_hash(),
-            input.source().to_vec(),
-        )
-        .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
-        let source = SourceRef::new(
-            request.repository(),
-            request.generation(),
-            SourceSpan::new(
-                input.file(),
-                0,
-                u64::try_from(input.source().len()).unwrap(),
-            )
-            .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
-            input.content_hash(),
-            None,
-        );
-        let sdk_input = ProjectSourceInput::new(
-            GenerationBoundSnapshot::new(&snapshot, &source)
-                .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
-            LanguageId::new("python").map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
-            EncodingId::utf8(),
-            input.generated(),
-            input.origins().to_vec(),
-        );
+        let sources = request
+            .inputs()
+            .iter()
+            .map(|input| {
+                let path = RelativePath::parse(Path::new(input.path()))
+                    .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
+                let snapshot = SourceSnapshot::from_persisted(
+                    request.repository(),
+                    path,
+                    input.file(),
+                    input.content_hash(),
+                    input.source().to_vec(),
+                )
+                .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
+                let span = SourceSpan::new(input.file(), 0, input.source().len() as u64)
+                    .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
+                let source = SourceRef::new(
+                    request.repository(),
+                    request.generation(),
+                    span,
+                    input.content_hash(),
+                    None,
+                );
+                Ok((snapshot, source))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let sdk_inputs = sources
+            .iter()
+            .zip(request.inputs())
+            .map(|((snapshot, source), input)| {
+                let snapshot = GenerationBoundSnapshot::new(snapshot, source)
+                    .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
+                Ok(ProjectSourceInput::new(
+                    snapshot,
+                    LanguageId::new("python")
+                        .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
+                    EncodingId::utf8(),
+                    input.generated(),
+                    input.origins().to_vec(),
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let parser = TreeSitterProvider::new(
             parser_config(64 * 1024).map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
         )
@@ -173,8 +185,16 @@ impl FirstSliceProjectAnalyzer for SourceBackedPythonProjectAnalyzer {
         )
         .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?
         .with_project_limits(
-            ProjectAnalysisLimits::new(1, 256 * 1024, 64 * 1024, 16, 128 * 1024, 128, 128)
-                .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
+            ProjectAnalysisLimits::new(
+                sdk_inputs.len(),
+                256 * 1024,
+                64 * 1024,
+                16,
+                128 * 1024,
+                128,
+                128,
+            )
+            .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
         );
         let build_context = BuildContextIdentity::new(request.build_context());
         let config = content_hash(request.context_manifest());
@@ -196,7 +216,7 @@ impl FirstSliceProjectAnalyzer for SourceBackedPythonProjectAnalyzer {
             build_context,
             config,
             request.context_manifest(),
-            vec![sdk_input],
+            sdk_inputs,
             AnalysisTier::TierB,
             &limits,
         )
@@ -219,6 +239,132 @@ impl FirstSliceProjectAnalyzer for SourceBackedPythonProjectAnalyzer {
             true,
         ))
     }
+}
+
+#[test]
+fn python_supplemental_import_recovery_uses_the_retained_generation_quota() {
+    let fixture = TempDir::new().unwrap();
+    let files = [
+        (
+            "consumer.py",
+            "from provider import compute\nresult = compute()\n",
+        ),
+        ("provider.py", "def compute():\n    return 3\n"),
+    ];
+    write_language_fixture(fixture.path(), &files);
+    let mut service = FirstSliceService::new(2).unwrap();
+    let receipt = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    let native = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let inputs: Vec<_> = files
+        .iter()
+        .map(|(path, text)| {
+            let file = native
+                .document()
+                .files
+                .iter()
+                .find(|file| file.path == *path)
+                .unwrap();
+            FirstSliceProjectInput {
+                file: file.id,
+                path,
+                content_hash: file.content_hash,
+                source: text.as_bytes(),
+                generated: false,
+                origins: &[],
+            }
+        })
+        .collect();
+    let analyzer = SourceBackedPythonProjectAnalyzer {
+        calls: AtomicUsize::new(0),
+    };
+    let analyze = |inputs: &[FirstSliceProjectInput<'_>]| {
+        analyzer
+            .analyze(
+                FirstSliceProjectAnalysisRequest {
+                    repository: receipt.repository,
+                    generation: receipt.generation,
+                    language: "python",
+                    build_context: first_slice_build_context(),
+                    context_manifest: b"python-module-recovery",
+                    inputs,
+                    typescript_routes: None,
+                },
+                &deadline(),
+            )
+            .unwrap()
+    };
+    let mut primary = analyze(&inputs[..1]);
+    let provider = analyze(&inputs[1..]).into_parts().0.remove(0);
+    let target = provider
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "compute")
+        .unwrap()
+        .id;
+    primary.append_partition(provider, true).unwrap();
+    let mut retained = primary.into_parts().0.remove(0);
+    let supplemental = analyze(&inputs).into_parts().0.remove(0);
+    let retained_alias = retained
+        .occurrences
+        .iter()
+        .find(|site| site.syntax_kind == rootlight_adapters::PYTHON_IMPORT_BINDING)
+        .unwrap();
+    assert!(matches!(
+        retained_alias.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    let captured = supplemental_module_occurrences::capture(
+        &supplemental,
+        supplemental_module_occurrences::RecoveryScope::Ordinary,
+        &deadline(),
+    )
+    .unwrap();
+    let mut limits = IrLimits::default();
+    limits.max_document_bytes =
+        usize::try_from(normalized_document_serialized_bytes(&retained).unwrap()).unwrap() - 1;
+    let mut relation_limits = limits.clone();
+    relation_limits.max_relations = retained.relations.len();
+    let mut refused = retained.clone();
+    assert!(
+        supplemental_module_occurrences::recover(
+            &mut refused,
+            captured.as_ref(),
+            &relation_limits,
+            &deadline(),
+        )
+        .is_err()
+    );
+    assert_eq!(refused, retained);
+    supplemental_module_occurrences::recover(
+        &mut retained,
+        captured.as_ref(),
+        &limits,
+        &deadline(),
+    )
+    .unwrap();
+    let alias = retained
+        .occurrences
+        .iter()
+        .find(|site| site.syntax_kind == rootlight_adapters::PYTHON_IMPORT_BINDING)
+        .unwrap();
+    assert_eq!(alias.target, OccurrenceTarget::Resolved { symbol: target });
+    assert_eq!(
+        retained
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::RefersTo
+                    && edge.subject == RelationEndpoint::Occurrence(alias.id)
+                    && edge.object == RelationEndpoint::Entity(target)
+                    && edge.evidence.source.as_ref() == Some(&alias.source)
+            })
+            .count(),
+        1
+    );
 }
 
 fn assert_python_local_read_targets(
@@ -494,8 +640,27 @@ fn deep_python_parameter_reads_target_the_published_formal_and_owner() {
         }
         let outside = positions.next().unwrap();
         assert_eq!(positions.next(), None);
-        assert!(!document.occurrences.iter().any(|site| {
-            site.role == OccurrenceRole::Read && site.source.span().start_byte() == outside
+        let outside_reads: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Read && site.source.span().start_byte() == outside
+            })
+            .collect();
+        let [outside_read] = outside_reads.as_slice() else {
+            panic!("expected one module-scope read at {outside}");
+        };
+        assert_eq!(
+            outside_read.source.span().end_byte(),
+            outside + parameter.len() as u64
+        );
+        assert!(matches!(
+            outside_read.target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        assert!(!document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Reads
+                && edge.evidence.source.as_ref() == Some(&outside_read.source)
         }));
     }
 }
