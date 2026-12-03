@@ -2226,9 +2226,15 @@ impl<'source> CaptureCache<'source> {
             StructuralRole::Call | StructuralRole::Scope | StructuralRole::Reference
         ) || node.kind() != "identifier"
             || !self.complete
-            || !node.parent().is_some_and(|parent| {
-                parent.kind() == "call" && parent.child_by_field_name("function") == Some(node)
-            })
+        {
+            return Ok(None);
+        }
+        let bare_callee = node.parent().is_some_and(|parent| {
+            parent.kind() == "call" && parent.child_by_field_name("function") == Some(node)
+        });
+        if !bare_callee
+            && (role == StructuralRole::Call
+                || !super::python_written_effects::written_identifier_load(node, cancel)?)
         {
             return Ok(None);
         }

@@ -148,6 +148,72 @@ fn python_module_callable_reads_in_first_comprehension_iterables_use_the_outer_s
 }
 
 #[test]
+fn python_written_module_callable_operands_keep_their_lexical_binding() {
+    let source = concat!(
+        "def define(value):\n    return value\n",
+        "handler = define\n",
+        "def forward():\n    return consume(define)\n",
+        "def shadow(define):\n    return consume(define)\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let symbol = |kind: EntityKind, name: Option<&str>| {
+        document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == kind && name.is_none_or(|name| entity.canonical_name == name)
+            })
+            .expect("written symbol")
+            .id
+    };
+    let target = symbol(EntityKind::Function, Some("define"));
+    let formal = symbol(EntityKind::Parameter, Some("define"));
+    for (start, owner, expected) in [
+        (
+            source.find("handler = define").unwrap() + "handler = ".len(),
+            symbol(EntityKind::Module, None),
+            target,
+        ),
+        (
+            source.find("consume(define)").unwrap() + "consume(".len(),
+            symbol(EntityKind::Function, Some("forward")),
+            target,
+        ),
+        (
+            source.rfind("consume(define)").unwrap() + "consume(".len(),
+            symbol(EntityKind::Function, Some("shadow")),
+            formal,
+        ),
+    ] {
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span().start_byte() == start as u64
+                    && site.source.span().end_byte() == (start + "define".len()) as u64
+                    && matches!(
+                        site.role,
+                        OccurrenceRole::Reference
+                            | OccurrenceRole::Read
+                            | OccurrenceRole::CallSite
+                            | OccurrenceRole::Write
+                    )
+            })
+            .collect();
+        assert_eq!(sites.len(), 2);
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let site = sites
+                .iter()
+                .find(|site| site.role == role)
+                .expect("written operand effect");
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: expected });
+            assert_eq!(site.enclosing, Some(owner));
+        }
+    }
+}
+
+#[test]
 fn nested_python_functions_read_their_enclosing_assignment_slots() {
     let source = "def speed():\n    return 99\n\ndef run(value):\n    speed: int = value + 1\n    if (limit := value * 2):\n        def forward():\n            class Window:\n                speed = 42\n                def next_value(self):\n                    return speed + limit\n            return Window\n        return forward\n    return None\n\ndef wall():\n    speed = 5\n    def intermediate():\n        speed = 7\n        def reader():\n            return speed\n        return reader\n    return intermediate\n";
     let analysis = output(source.as_bytes());

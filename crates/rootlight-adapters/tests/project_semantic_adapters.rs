@@ -7881,10 +7881,12 @@ fn python_written_module_callable_reads_keep_their_executable_owner() {
         "        return transform(item - 1)\n",
         "    return item\n",
         "first = transform(1)\n",
+        "selected_callable = transform\n",
         "values = [value for value in transform(2)]\n",
         "def consumer(item):\n",
         "    selected = transform(item)\n",
         "    indexed = {value for value in transform(item + 1)}\n",
+        "    observe(transform)\n",
         "    return selected\n",
         "def shadow(transform):\n",
         "    return transform(3)\n",
@@ -7960,6 +7962,12 @@ fn check_python_module_callable_reads(source: &str) {
         ),
         ("first = transform", "first = ", module, module_callable),
         (
+            "selected_callable = transform",
+            "selected_callable = ",
+            module,
+            module_callable,
+        ),
+        (
             "for value in transform(2)",
             "for value in ",
             module,
@@ -7974,6 +7982,12 @@ fn check_python_module_callable_reads(source: &str) {
         (
             "for value in transform(item + 1)",
             "for value in ",
+            owner("consumer"),
+            module_callable,
+        ),
+        (
+            "observe(transform)",
+            "observe(",
             owner("consumer"),
             module_callable,
         ),
@@ -8025,6 +8039,12 @@ fn check_python_module_callable_reads(source: &str) {
                 edge.id,
                 rootlight_ir::derive_relation_record_id(edge).unwrap()
             );
+        }
+        if source.as_bytes()[start + "transform".len()] != b'(' {
+            assert!(!doc.occurrences.iter().any(|site| {
+                site.source.span() == byte_span && site.role == OccurrenceRole::CallSite
+            }));
+            continue;
         }
         let call = target_at(start, OccurrenceRole::CallSite);
         assert_eq!(call.enclosing, Some(expected_owner), "{marker} CallSite");
