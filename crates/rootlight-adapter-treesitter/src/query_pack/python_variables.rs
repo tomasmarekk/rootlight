@@ -1464,7 +1464,12 @@ impl<'source> CaptureCache<'source> {
     ) -> Result<(), AdapterError> {
         if !matches!(
             capture.kind(),
-            "for_in_clause" | "for_statement" | "assignment" | "with_item" | "named_expression"
+            "for_in_clause"
+                | "for_statement"
+                | "assignment"
+                | "augmented_assignment"
+                | "with_item"
+                | "named_expression"
         ) {
             return Ok(());
         }
@@ -1529,9 +1534,9 @@ impl<'source> CaptureCache<'source> {
                     "python.local_iteration_variable_name",
                     "python.local_iteration_write",
                 )
-            } else if capture.kind() == "assignment"
-                && capture.child_by_field_name("type").is_none()
-                && let Some(first) = locals.proof.repeated_plain_assignment(key)
+            } else if (capture.kind() == "augmented_assignment"
+                || capture.kind() == "assignment" && capture.child_by_field_name("type").is_none())
+                && let Some(first) = locals.proof.repeated_assignment(key)
             {
                 if first != name.start_byte() {
                     let mut marker = *candidate;
@@ -1705,6 +1710,60 @@ impl<'source> CaptureCache<'source> {
             && super::python_written_effects::written_identifier_load(node, cancel)?)
     }
 
+    fn is_lexical_augmented_target(
+        &mut self,
+        mut node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        if node.kind() != "identifier" {
+            return Ok(false);
+        }
+        while let Some(parent) = node.parent() {
+            match parent.kind() {
+                "augmented_assignment" => {
+                    return Ok(parent.child_by_field_name("left") == Some(node));
+                }
+                "tuple_pattern" | "parenthesized_expression"
+                    if self.step(cancel)? && Self::parenthesized_target(parent) == Some(node) =>
+                {
+                    node = parent;
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(false)
+    }
+
+    fn parenthesized_target(wrapper: Node<'_>) -> Option<Node<'_>> {
+        // The grammar parses a parenthesized target as a tuple pattern, even without a comma.
+        let mut cursor = wrapper.walk();
+        let mut contents = wrapper
+            .children(&mut cursor)
+            .filter(|child| !matches!(child.kind(), "(" | ")" | "comment"));
+        let inner = contents.next()?;
+        contents.next().is_none().then_some(inner)
+    }
+
+    fn augmented_assignment_name<'tree>(
+        &mut self,
+        assignment: Node<'tree>,
+        cancel: &Cancellation,
+    ) -> Result<Option<Node<'tree>>, AdapterError> {
+        let Some(mut target) = assignment.child_by_field_name("left") else {
+            return Ok(None);
+        };
+        while matches!(target.kind(), "tuple_pattern" | "parenthesized_expression") {
+            if !self.step(cancel)? {
+                return Ok(None);
+            }
+            let Some(inner) = Self::parenthesized_target(target) else {
+                return Ok(None);
+            };
+            target = inner;
+        }
+        Ok((target.kind() == "identifier").then_some(target))
+    }
+
     fn refine_local(
         &mut self,
         root: Node<'_>,
@@ -1724,10 +1783,16 @@ impl<'source> CaptureCache<'source> {
                 parent.kind() == "assignment" && parent.child_by_field_name("left") == Some(node)
             })
         };
-        let name = assignment
-            .and_then(|a| a.child_by_field_name("left"))
-            .filter(|n| n.kind() == "identifier")
-            .or_else(|| (node.kind() == "identifier").then_some(node));
+        let augmented_signature =
+            role == StructuralRole::Signature && node.kind() == "augmented_assignment";
+        let name = if augmented_signature {
+            self.augmented_assignment_name(node, cancel)?
+        } else {
+            assignment
+                .and_then(|a| a.child_by_field_name("left"))
+                .filter(|n| n.kind() == "identifier")
+                .or_else(|| (node.kind() == "identifier").then_some(node))
+        };
         let Some(name) = name else {
             return Ok(None);
         };
@@ -1743,7 +1808,10 @@ impl<'source> CaptureCache<'source> {
             .copied();
         let written_assignment =
             locals.and_then(|locals| locals.proof.unique_written_assignment(key));
-        let repeated = locals.and_then(|locals| locals.proof.repeated_plain_assignment(key));
+        let repeated = locals.and_then(|locals| locals.proof.repeated_assignment(key));
+        if augmented_signature && repeated.is_some() {
+            return Ok(Some(false));
+        }
         let written = locals.is_some_and(|locals| locals.proof.has_local_write(key));
         if let Some(binding) = locals.and_then(|locals| locals.proof.unique_local_iteration(key))
             && matches!(role, StructuralRole::Scope | StructuralRole::Reference)
@@ -1809,7 +1877,8 @@ impl<'source> CaptureCache<'source> {
         };
         if let Some(end) = read_start
             && role == StructuralRole::Reference
-            && self.local_read(function, node, end, cancel)?
+            && (repeated.is_some() && self.is_lexical_augmented_target(node, cancel)?
+                || self.local_read(function, node, end, cancel)?)
         {
             candidate.syntax = "python.local_read";
             candidate.required = true;
@@ -1928,6 +1997,14 @@ impl<'source> CaptureCache<'source> {
         candidate: &mut QueryCandidate,
         cancel: &Cancellation,
     ) -> Result<(), AdapterError> {
+        let node = if candidate.syntax == "python.augmented_target_load" {
+            let Some(name) = Self::lexical_identifier_at(node, candidate) else {
+                return Ok(());
+            };
+            name
+        } else {
+            node
+        };
         let mut witness = *candidate;
         let mut decision =
             self.refine_local(root, node, StructuralRole::Reference, &mut witness, cancel)?;

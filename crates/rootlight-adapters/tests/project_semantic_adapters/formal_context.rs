@@ -89,7 +89,7 @@ fn refused_python_local_reads_do_not_adopt_same_named_imports() {
         ),
         (
             "owned()",
-            "    value = 1\n    value += 2\n    return value\n",
+            "    value: int = 1\n    value += 2\n    return value\n",
         ),
         (
             "owned()",

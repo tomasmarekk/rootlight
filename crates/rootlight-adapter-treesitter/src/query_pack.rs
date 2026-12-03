@@ -2340,7 +2340,10 @@ impl QueryPack {
                             if let Some(marker) = marker {
                                 retain(marker)?;
                             }
-                            if candidate.syntax == "python.written_name_load" {
+                            if matches!(
+                                candidate.syntax,
+                                "python.written_name_load" | "python.augmented_target_load"
+                            ) {
                                 python_variables.refine_lexical_load(
                                     input.tree.root_node(),
                                     capture.node,

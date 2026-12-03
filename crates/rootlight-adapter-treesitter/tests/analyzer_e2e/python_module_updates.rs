@@ -148,7 +148,8 @@ fn ordinary_function_locals_keep_distinct_function_owned_definitions() {
 fn function_local_proof_refuses_competing_binders_and_incomplete_scopes() {
     for source in [
         "def owned():\n    value = 1\n    value: int = 2\n",
-        "def owned():\n    value = 1\n    value += 2\n",
+        "def owned():\n    value: int = 1\n    value += 2\n",
+        "def owned():\n    value = 1\n    (value,) += 2\n",
         "def owned():\n    print(value)\n    value = 1\n",
         "def owned(value):\n    value = 1\n",
         "def owned():\n    global value\n    value = 1\n",
@@ -249,6 +250,93 @@ fn repeated_tuple_and_plain_assignments_keep_one_lexical_owner_and_all_writes() 
         assert_eq!(load.target, OccurrenceTarget::Resolved { symbol: target });
         assert_eq!(load.enclosing, Some(owner.id));
     }
+}
+
+#[test]
+fn python_augmented_local_accesses_share_the_slot_even_before_initialization() {
+    let source = "total = 90\n\ndef measure(step, box, early):\n    if early:\n        total += step\n    total = 4\n    (total) *= step\n    box.total += 5\n    return total\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let owner = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "measure")
+        .expect("authored function owner")
+        .id;
+    let first = source.find("total += step").unwrap() as u64;
+    let slot = definition(document, "total", first, first + 5);
+    let at = |start, role, target| {
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == role
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 5
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one authored {role:?} at {start}, found {}", sites.len());
+        };
+        assert_eq!(site.enclosing, Some(owner));
+        if let Some(symbol) = target {
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol },
+                "{role:?} at {start} from {}",
+                site.syntax_kind
+            );
+            let (predicate, subject) = if role == OccurrenceRole::Read {
+                (RelationPredicate::Reads, RelationEndpoint::Entity(owner))
+            } else {
+                (
+                    RelationPredicate::Writes,
+                    RelationEndpoint::Occurrence(site.id),
+                )
+            };
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == predicate
+                    && edge.subject == subject
+                    && edge.object == RelationEndpoint::Entity(symbol)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        } else {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        }
+    };
+    let later = (source.find("(total) *= step").unwrap() + 1) as u64;
+    for start in [first, later] {
+        at(start, OccurrenceRole::Read, Some(slot));
+        at(start, OccurrenceRole::Write, Some(slot));
+        certified_reference(
+            document,
+            slot,
+            start,
+            start + 5,
+            "python.local_read.reference",
+        );
+    }
+    at(
+        source.find("total = 4").unwrap() as u64,
+        OccurrenceRole::Write,
+        Some(slot),
+    );
+    let member = (source.find(".total += 5").unwrap() + 1) as u64;
+    at(member, OccurrenceRole::Read, None);
+    at(member, OccurrenceRole::Write, None);
+    let final_read = source.rfind("total").unwrap() as u64;
+    assert!(!document.skipped_regions.iter().any(|gap| {
+        [first, later - 1].contains(&gap.source.span().start_byte())
+            && gap.detail == "python-augmented-write-value-effects-execution-and-read-target-binding-unavailable"
+    }));
+    at(final_read, OccurrenceRole::Read, Some(slot));
+    certified_reference(
+        document,
+        slot,
+        final_read,
+        final_read + 5,
+        "python.local_read.reference",
+    );
 }
 
 #[test]

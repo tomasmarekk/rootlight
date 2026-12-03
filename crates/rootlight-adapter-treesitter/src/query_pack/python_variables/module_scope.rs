@@ -30,12 +30,12 @@ struct LocalScopeBindings {
     class_private: bool,
     first_reads: HashMap<NameKey, usize>,
     assignment_targets: HashMap<NameKey, (usize, usize)>,
-    plain_assignments: HashMap<NameKey, Option<PlainAssignment>>,
+    repeated_assignments: HashMap<NameKey, Option<RepeatedAssignment>>,
     iterations: HashMap<NameKey, usize>,
     written: HashSet<NameKey>,
 }
 
-struct PlainAssignment {
+struct RepeatedAssignment {
     first: usize,
     repeated: bool,
 }
@@ -65,6 +65,7 @@ enum Target {
     Assignment,
     InitializedAssignment(usize),
     PlainAssignment(usize),
+    AugmentedAssignment,
     ContextAssignment(usize),
     Iteration,
     Walrus(usize),
@@ -213,11 +214,16 @@ impl ModuleBindings {
             .then_some(binding)
     }
 
-    pub(super) fn repeated_plain_assignment(&self, key: NameKey) -> Option<usize> {
+    pub(super) fn repeated_assignment(&self, key: NameKey) -> Option<usize> {
         if !self.complete || self.unknown {
             return None;
         }
-        let binding = self.local.as_ref()?.plain_assignments.get(&key)?.as_ref()?;
+        let binding = self
+            .local
+            .as_ref()?
+            .repeated_assignments
+            .get(&key)?
+            .as_ref()?;
         binding.repeated.then_some(binding.first)
     }
 
@@ -663,12 +669,15 @@ impl ModuleBindings {
                             .insert(key, (node.start_byte(), end));
                     }
                     local
-                        .plain_assignments
+                        .repeated_assignments
                         .try_reserve(1)
                         .map_err(|_| SinkError::AllocationFailed)?;
-                    if matches!(target, Target::PlainAssignment(_)) {
+                    if matches!(
+                        target,
+                        Target::PlainAssignment(_) | Target::AugmentedAssignment
+                    ) {
                         local
-                            .plain_assignments
+                            .repeated_assignments
                             .entry(key)
                             .and_modify(|previous| {
                                 if let Some(binding) = previous {
@@ -676,20 +685,21 @@ impl ModuleBindings {
                                     binding.repeated = true;
                                 }
                             })
-                            .or_insert(Some(PlainAssignment {
+                            .or_insert(Some(RepeatedAssignment {
                                 first: node.start_byte(),
                                 repeated: false,
                             }));
                     } else {
                         // A parameter, import, directive, deletion or a different
                         // writing form requires its own binding proof.
-                        local.plain_assignments.insert(key, None);
+                        local.repeated_assignments.insert(key, None);
                     }
                     if matches!(
                         target,
                         Target::Assignment
                             | Target::InitializedAssignment(_)
                             | Target::PlainAssignment(_)
+                            | Target::AugmentedAssignment
                             | Target::ContextAssignment(_)
                             | Target::Iteration
                             | Target::Walrus(_)
@@ -1218,6 +1228,11 @@ impl ModuleBindings {
                 if let Some(left) = node.child_by_field_name("left") {
                     let target = match node.kind() {
                         "for_statement" => Target::Iteration,
+                        "augmented_assignment"
+                            if cache.augmented_assignment_name(node, cancel)?.is_some() =>
+                        {
+                            Target::AugmentedAssignment
+                        }
                         "assignment" if node.child_by_field_name("right").is_some() => {
                             if node.child_by_field_name("type").is_some() {
                                 Target::InitializedAssignment(node.end_byte())

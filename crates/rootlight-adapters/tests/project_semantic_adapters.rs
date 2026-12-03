@@ -3678,6 +3678,74 @@ fn python_repeated_plain_assignments_keep_one_lexical_slot() {
 }
 
 #[test]
+fn python_augmented_local_read_and_write_share_the_same_project_target() {
+    let authored = "from peer import score\n\nclass Counter:\n    def move(self, seed):\n        score, step = seed, 2\n        score -= step\n        self.score += score\n        return score\n";
+    let fixture = ProjectFixture::new(
+        ["source.py", "peer.py"],
+        [authored, "score = 500\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.sources[0].span().file();
+    let at = |start, name: &str, role| {
+        let range = span(file, start, start + name.len());
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| site.source.span() == range && site.role == role)
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one authored {role:?} at {start}");
+        };
+        *site
+    };
+    let owner = at(
+        authored.find("move(").unwrap(),
+        "move",
+        OccurrenceRole::Definition,
+    );
+    let OccurrenceTarget::Resolved { symbol: method } = owner.target else {
+        panic!("written method owner");
+    };
+    let initial = authored.find("score, step").unwrap();
+    let declaration = at(initial, "score", OccurrenceRole::Definition);
+    let OccurrenceTarget::Resolved { symbol } = declaration.target else {
+        panic!("written local definition");
+    };
+    assert!(document.entities.iter().any(|entity| {
+        entity.id != symbol
+            && entity.canonical_name == "score"
+            && entity
+                .evidence
+                .source
+                .as_ref()
+                .is_some_and(|source| source.span().file() == fixture.sources[1].span().file())
+    }));
+    assert!(document.entities.iter().any(|entity| {
+        entity.id == symbol
+            && entity.kind == EntityKind::Variable
+            && entity.container == Some(rootlight_ir::ContainerRef::Entity(method))
+    }));
+    let update = authored.find("score -=").unwrap();
+    let member = authored.find(".score +=").unwrap() + 1;
+    for role in [OccurrenceRole::Read, OccurrenceRole::Write] {
+        let lexical = at(update, "score", role);
+        assert_eq!(lexical.target, declaration.target);
+        assert_eq!(lexical.enclosing, Some(method));
+        let attribute = at(member, "score", role);
+        assert!(matches!(
+            attribute.target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        assert_eq!(attribute.enclosing, Some(method));
+    }
+    let reference = at(update, "score", OccurrenceRole::Reference);
+    assert_eq!(reference.target, declaration.target);
+    assert_eq!(reference.enclosing, Some(method));
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(
