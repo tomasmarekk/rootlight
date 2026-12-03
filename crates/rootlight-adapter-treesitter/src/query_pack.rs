@@ -2293,6 +2293,14 @@ impl QueryPack {
                 }
                 let mut capture = *capture;
                 if input.family == GrammarFamily::Python && role == StructuralRole::Expression {
+                    if capture.node.kind() == "assignment" {
+                        python_variables.refine_annotation_declaration(
+                            input.tree.root_node(),
+                            capture.node,
+                            input.cancellation,
+                            &mut retain,
+                        )?;
+                    }
                     python_written_effects::record(
                         capture.node,
                         input.source,

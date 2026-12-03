@@ -3815,6 +3815,73 @@ fn python_repeated_iterator_targets_share_a_slot_with_plain_and_augmented_change
 }
 
 #[test]
+fn python_repeated_annotated_local_keeps_context_aliases_in_one_project_slot() {
+    let authored = "class Loader:\n    def read(self, first, second):\n        entry: int = 0\n        with first as (entry, tag):\n            note(entry)\n        with second as entry:\n            entry += 1\n        self.entry = entry\n        return entry\n";
+    let fixture = ProjectFixture::new(["source.py"], [authored], SemanticProjectLanguage::Python);
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.sources[0].span().file();
+    let at = |start, name: &str, role| {
+        let range = span(file, start, start + name.len());
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| site.source.span() == range && site.role == role)
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one written {role:?} at {start}");
+        };
+        *site
+    };
+    let owner = at(
+        authored.find("read(").unwrap(),
+        "read",
+        OccurrenceRole::Definition,
+    );
+    let OccurrenceTarget::Resolved { symbol: method } = owner.target else {
+        panic!("written method owner");
+    };
+    let initial = authored.find("entry: int").unwrap();
+    let definition = at(initial, "entry", OccurrenceRole::Definition);
+    let OccurrenceTarget::Resolved { symbol: slot } = definition.target else {
+        panic!("written local definition");
+    };
+    assert!(document.entities.iter().any(|entity| {
+        entity.id == slot
+            && entity.kind == EntityKind::Variable
+            && entity.container == Some(rootlight_ir::ContainerRef::Entity(method))
+    }));
+    let update = authored.find("entry +=").unwrap();
+    for start in [
+        initial,
+        authored.find("(entry, tag)").unwrap() + 1,
+        authored.find("as entry:").unwrap() + 3,
+        update,
+    ] {
+        let write = at(start, "entry", OccurrenceRole::Write);
+        assert_eq!(write.target, definition.target);
+        assert_eq!(write.enclosing, Some(method));
+    }
+    for start in [
+        authored.find("note(entry)").unwrap() + 5,
+        update,
+        authored.rfind("entry").unwrap(),
+    ] {
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let read = at(start, "entry", role);
+            assert_eq!(read.target, definition.target);
+            assert_eq!(read.enclosing, Some(method));
+        }
+    }
+    let member = at(
+        authored.find(".entry =").unwrap() + 1,
+        "entry",
+        OccurrenceRole::Write,
+    );
+    assert!(matches!(member.target, OccurrenceTarget::Unresolved { .. }));
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(

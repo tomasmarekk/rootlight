@@ -1525,9 +1525,10 @@ impl<'source> CaptureCache<'source> {
             else {
                 return Ok(());
             };
-            if (matches!(capture.kind(), "augmented_assignment" | "for_statement")
-                || capture.kind() == "assignment" && capture.child_by_field_name("type").is_none())
-                && let Some(first) = locals.proof.repeated_assignment(key)
+            if matches!(
+                capture.kind(),
+                "assignment" | "augmented_assignment" | "for_statement" | "with_item"
+            ) && let Some(first) = locals.proof.repeated_assignment(key)
             {
                 if first != name.start_byte() {
                     let mut marker = *candidate;
@@ -1599,6 +1600,55 @@ impl<'source> CaptureCache<'source> {
             syntax: definition,
             role: StructuralRole::Definition,
             ..*candidate
+        })
+    }
+
+    pub(super) fn refine_annotation_declaration(
+        &mut self,
+        root: Node<'_>,
+        assignment: Node<'_>,
+        cancel: &Cancellation,
+        emit: &mut impl FnMut(QueryCandidate) -> Result<(), AdapterError>,
+    ) -> Result<(), AdapterError> {
+        if assignment.child_by_field_name("right").is_some()
+            || assignment.child_by_field_name("type").is_none()
+        {
+            return Ok(());
+        }
+        let Some(name) = assignment
+            .child_by_field_name("left")
+            .filter(|node| node.kind() == "identifier")
+        else {
+            return Ok(());
+        };
+        let Some(owner) = self.local_owner(name, cancel)? else {
+            return Ok(());
+        };
+        let Some(key) = self.key(name, cancel)? else {
+            return Ok(());
+        };
+        self.cache_locals(root, owner, cancel)?;
+        let first = self
+            .local_functions
+            .get(&owner.id())
+            .and_then(Option::as_ref)
+            .and_then(|locals| locals.proof.repeated_assignment(key));
+        if first != Some(name.start_byte()) {
+            return Ok(());
+        }
+        let declaration = QueryCandidate {
+            start: name.start_byte(),
+            end: name.end_byte(),
+            role: StructuralRole::Declaration,
+            syntax: "python.rebound_local_variable",
+            required: true,
+            native_depth: 0,
+        };
+        emit(declaration)?;
+        emit(QueryCandidate {
+            role: StructuralRole::Definition,
+            syntax: "python.local_variable_name",
+            ..declaration
         })
     }
 
@@ -1744,6 +1794,12 @@ impl<'source> CaptureCache<'source> {
                 "assignment" | "for_statement" => {
                     return Ok(parent.child_by_field_name("left") == Some(node));
                 }
+                "as_pattern" => {
+                    return Ok(parent.child_by_field_name("alias") == Some(node)
+                        && parent
+                            .parent()
+                            .is_some_and(|owner| owner.kind() == "with_item"));
+                }
                 "tuple_pattern"
                 | "list_pattern"
                 | "pattern_list"
@@ -1751,6 +1807,7 @@ impl<'source> CaptureCache<'source> {
                 | "tuple"
                 | "list"
                 | "list_splat"
+                | "as_pattern_target"
                 | "parenthesized_expression"
                     if self.step(cancel)? =>
                 {
@@ -1842,10 +1899,8 @@ impl<'source> CaptureCache<'source> {
         }
         let written = locals.is_some_and(|locals| locals.proof.has_local_write(key));
         let iteration = locals.and_then(|locals| locals.proof.unique_local_iteration(key));
-        let writes_iteration = locals.is_some_and(|locals| locals.proof.has_local_iteration(key));
         if role == StructuralRole::Reference
             && repeated.is_some()
-            && writes_iteration
             && self.is_write_only_local_target(node, cancel)?
         {
             return Ok(Some(false));

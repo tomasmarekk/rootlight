@@ -65,6 +65,7 @@ enum Target {
     Assignment,
     InitializedAssignment(usize),
     PlainAssignment(usize),
+    AnnotationOnly,
     AugmentedAssignment,
     ContextAssignment(usize),
     Iteration,
@@ -206,12 +207,6 @@ impl ModuleBindings {
             return None;
         }
         self.local.as_ref()?.iterations.get(&key).copied()
-    }
-
-    pub(super) fn has_local_iteration(&self, key: NameKey) -> bool {
-        self.local
-            .as_ref()
-            .is_some_and(|local| local.iterations.contains_key(&key))
     }
 
     pub(super) fn unique_written_assignment(&self, key: NameKey) -> Option<(usize, usize)> {
@@ -681,8 +676,11 @@ impl ModuleBindings {
                     if matches!(
                         target,
                         Target::PlainAssignment(_)
+                            | Target::InitializedAssignment(_)
+                            | Target::AnnotationOnly
                             | Target::AugmentedAssignment
                             | Target::Iteration
+                            | Target::ContextAssignment(_)
                     ) {
                         local
                             .repeated_assignments
@@ -707,6 +705,7 @@ impl ModuleBindings {
                         Target::Assignment
                             | Target::InitializedAssignment(_)
                             | Target::PlainAssignment(_)
+                            | Target::AnnotationOnly
                             | Target::AugmentedAssignment
                             | Target::ContextAssignment(_)
                             | Target::Iteration
@@ -1234,6 +1233,9 @@ impl ModuleBindings {
             }
             "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
                 if let Some(left) = node.child_by_field_name("left") {
+                    let annotation_only = node.kind() == "assignment"
+                        && node.child_by_field_name("right").is_none()
+                        && node.child_by_field_name("type").is_some();
                     let target = match node.kind() {
                         "for_statement" => Target::Iteration,
                         "augmented_assignment"
@@ -1248,9 +1250,13 @@ impl ModuleBindings {
                                 Target::PlainAssignment(node.end_byte())
                             }
                         }
+                        "assignment" if annotation_only => Target::AnnotationOnly,
                         _ => Target::Assignment,
                     };
-                    self.target(cache, left, target, cancel)?;
+                    // A parenthesized annotation without a value does not bind the name.
+                    if !annotation_only || left.kind() == "identifier" {
+                        self.target(cache, left, target, cancel)?;
+                    }
                 } else {
                     self.unknown = true;
                 }

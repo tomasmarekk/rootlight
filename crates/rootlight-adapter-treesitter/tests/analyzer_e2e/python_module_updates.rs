@@ -147,15 +147,15 @@ fn ordinary_function_locals_keep_distinct_function_owned_definitions() {
 #[test]
 fn function_local_proof_refuses_competing_binders_and_incomplete_scopes() {
     for source in [
-        "def owned():\n    value = 1\n    value: int = 2\n",
-        "def owned():\n    value: int = 1\n    value += 2\n",
+        "def owned():\n    value: int = 1\n    import peer as value\n",
+        "def owned():\n    value: int = 1\n    value += 2\n    del value\n",
         "def owned():\n    value = 1\n    (value,) += 2\n",
         "def owned():\n    print(value)\n    value = 1\n",
         "def owned(value):\n    value = 1\n",
         "def owned():\n    global value\n    value = 1\n",
         "def owned():\n    nonlocal value\n    value = 1\n",
         "def owned():\n    other = 0\n    nonlocal value\n    value = 1\n    return other\n",
-        "def owned():\n    value: int = 1\n    for value in []:\n        pass\n",
+        "def owned():\n    value: int = 1\n    for value in []:\n        pass\n    try:\n        compute()\n    except ValueError as value:\n        pass\n",
         "def outer():\n    def inner():\n        value = 1\n        return value\n",
         "def owned():\n    value = 1\n    import peer as value\n    return value\n",
         "def owned():\n    value = 1\n    del value\n    return value\n",
@@ -394,6 +394,80 @@ fn python_repeated_iterator_targets_share_the_written_scope_slot() {
                     slot,
                     start,
                     start + 4,
+                    "python.local_read.reference",
+                );
+                (RelationPredicate::Reads, RelationEndpoint::Entity(owner))
+            } else {
+                (
+                    RelationPredicate::Writes,
+                    RelationEndpoint::Occurrence(site.id),
+                )
+            };
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == predicate
+                    && edge.subject == subject
+                    && edge.object == RelationEndpoint::Entity(slot)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+    }
+}
+
+#[test]
+fn python_repeated_annotated_local_defines_the_slot_without_an_initial_write() {
+    let source = "score = 100\n\ndef inspect(values, before):\n    try:\n        score: int\n        if before:\n            observe(score)\n    finally:\n        pass\n    for score in values:\n        score += 1\n    return score\n\ndef parenthesized():\n    (score): int\n    return score\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let first = source.find("score: int").unwrap() as u64;
+    let slot = definition(document, "score", first, first + 5);
+    let sites_at = |start, role| {
+        document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == role
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 5
+            })
+            .collect::<Vec<_>>()
+    };
+    for role in [
+        OccurrenceRole::Reference,
+        OccurrenceRole::Read,
+        OccurrenceRole::Write,
+    ] {
+        assert!(sites_at(first, role).is_empty());
+    }
+    let parens = (source.find("(score): int").unwrap() + 1) as u64;
+    for role in [OccurrenceRole::Definition, OccurrenceRole::Write] {
+        assert!(sites_at(parens, role).is_empty());
+    }
+    let owner = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "inspect")
+        .expect("authored function owner")
+        .id;
+    let update = source.find("score += 1").unwrap() as u64;
+    let iteration = (source.find("for score in").unwrap() + "for ".len()) as u64;
+    let early = (source.find("observe(score)").unwrap() + "observe(".len()) as u64;
+    for (starts, role) in [
+        ([iteration, update], OccurrenceRole::Write),
+        ([early, update], OccurrenceRole::Read),
+    ] {
+        for start in starts {
+            let sites = sites_at(start, role);
+            let [site] = sites.as_slice() else {
+                panic!("one written {role:?} at {start}");
+            };
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: slot });
+            assert_eq!(site.enclosing, Some(owner));
+            let (predicate, subject) = if role == OccurrenceRole::Read {
+                certified_reference(
+                    document,
+                    slot,
+                    start,
+                    start + 5,
                     "python.local_read.reference",
                 );
                 (RelationPredicate::Reads, RelationEndpoint::Entity(owner))
