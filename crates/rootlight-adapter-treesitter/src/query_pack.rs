@@ -2309,13 +2309,30 @@ impl QueryPack {
                         input.cancellation,
                         &mut |mut candidate| {
                             if candidate.syntax == "python.written_store" {
-                                python_variables.refine_binding_write(
-                                    input.tree.root_node(),
-                                    capture.node,
-                                    &mut candidate,
-                                    input.cancellation,
-                                    &mut retain,
-                                )?;
+                                if let Some(name) =
+                                    python_variables::CaptureCache::lexical_identifier_at(
+                                        capture.node,
+                                        &candidate,
+                                    )
+                                    && python_written_effects::lexical_assignment(
+                                        name,
+                                        input.cancellation,
+                                    )?
+                                    .is_some()
+                                    && python_parameter_reads
+                                        .certifies_lexical_formal(name, input.cancellation)?
+                                {
+                                    candidate.syntax = "python.parameter_assignment_write";
+                                    candidate.required = true;
+                                } else {
+                                    python_variables.refine_binding_write(
+                                        input.tree.root_node(),
+                                        capture.node,
+                                        &mut candidate,
+                                        input.cancellation,
+                                        &mut retain,
+                                    )?;
+                                }
                             }
                             if candidate.syntax == "python.written_name_load"
                                 && python_variables.refine_comprehension_read(
@@ -2364,6 +2381,12 @@ impl QueryPack {
                             retain(candidate)
                         },
                     )?;
+                    if python_parameter_reads.exhausted() {
+                        refusal =
+                            Some(IdentityRefusal::helper(RefusalOrigin::PythonParameterReads));
+                        limit = Some(QueryLimit::Capture);
+                        break 'query;
+                    }
                     if python_variables.exhausted() {
                         refusal = Some(IdentityRefusal::helper(
                             RefusalOrigin::PythonModuleVariables,
@@ -4932,6 +4955,29 @@ impl QueryPack {
                         )?
                     {
                         continue;
+                    }
+                    if role == StructuralRole::Reference
+                        && let Some(access) = python_written_effects::lexical_assignment(
+                            capture.node,
+                            input.cancellation,
+                        )?
+                    {
+                        let formal = python_parameter_reads
+                            .certifies_lexical_formal(capture.node, input.cancellation)?;
+                        if python_parameter_reads.exhausted() {
+                            refusal =
+                                Some(IdentityRefusal::helper(RefusalOrigin::PythonParameterReads));
+                            limit = Some(QueryLimit::Capture);
+                            break 'query;
+                        }
+                        if formal {
+                            if access == python_written_effects::AssignmentAccess::ReadWrite {
+                                candidate.syntax = "python.parameter_body";
+                                candidate.required = true;
+                                retain(candidate)?;
+                            }
+                            continue;
+                        }
                     }
                     let comprehension = python_variables.refine_comprehension(
                         input.tree.root_node(),

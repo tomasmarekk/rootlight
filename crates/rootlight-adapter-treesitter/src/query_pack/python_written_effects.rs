@@ -29,6 +29,48 @@ enum Target<'tree> {
     Ignore,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum AssignmentAccess {
+    Write,
+    ReadWrite,
+}
+
+pub(super) fn lexical_assignment(
+    mut node: Node<'_>,
+    cancel: &Cancellation,
+) -> Result<Option<AssignmentAccess>, AdapterError> {
+    if node.kind() != "identifier" {
+        return Ok(None);
+    }
+    while let Some(parent) = node.parent() {
+        cancel.check()?;
+        match parent.kind() {
+            "assignment" | "augmented_assignment" => {
+                if parent.child_by_field_name("left") != Some(node)
+                    || parent.child_by_field_name("right").is_none()
+                {
+                    return Ok(None);
+                }
+                return Ok(Some(if parent.kind() == "augmented_assignment" {
+                    AssignmentAccess::ReadWrite
+                } else {
+                    AssignmentAccess::Write
+                }));
+            }
+            "pattern_list"
+            | "tuple_pattern"
+            | "list_pattern"
+            | "list_splat_pattern"
+            | "tuple"
+            | "list"
+            | "list_splat"
+            | "parenthesized_expression" => node = parent,
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
 fn alias<'tree>(node: Node<'tree>, field: &str) -> Option<Node<'tree>> {
     node.child_by_field_name(field)
         .filter(|value| value.kind() == "as_pattern")?

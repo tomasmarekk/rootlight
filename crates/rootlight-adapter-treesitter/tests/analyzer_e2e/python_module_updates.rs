@@ -991,6 +991,71 @@ fn direct_module_initializer_keeps_the_write_for_an_explicit_global_slot() {
 }
 
 #[test]
+fn reassigned_parameters_keep_the_written_formal_for_each_lexical_effect() {
+    let source = "def scale(units, holder):\n    units = 3\n    units += 2\n    holder.units = 5\n    return units\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let owner = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "scale")
+        .expect("written function");
+    let slot = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Parameter && entity.canonical_name == "units")
+        .expect("written parameter");
+    let plain = source.find("units =").unwrap() as u64;
+    let augmented = source.find("units +=").unwrap() as u64;
+    let member = (source.find("holder.units").unwrap() + "holder.".len()) as u64;
+    let returned = (source.find("return units").unwrap() + "return ".len()) as u64;
+    for (offset, role, predicate) in [
+        (plain, OccurrenceRole::Write, RelationPredicate::Writes),
+        (augmented, OccurrenceRole::Write, RelationPredicate::Writes),
+        (augmented, OccurrenceRole::Read, RelationPredicate::Reads),
+        (
+            augmented,
+            OccurrenceRole::Reference,
+            RelationPredicate::RefersTo,
+        ),
+        (returned, OccurrenceRole::Read, RelationPredicate::Reads),
+    ] {
+        let mut matches = document.occurrences.iter().filter(|site| {
+            site.source.span().start_byte() == offset
+                && site.source.span().end_byte() == offset + 5
+                && site.role == role
+        });
+        let site = matches
+            .next()
+            .unwrap_or_else(|| panic!("missing {role:?} at {offset}"));
+        assert!(matches.next().is_none());
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: slot.id });
+        assert_eq!(site.enclosing, Some(owner.id));
+        let subject = if role == OccurrenceRole::Read {
+            RelationEndpoint::Entity(owner.id)
+        } else {
+            RelationEndpoint::Occurrence(site.id)
+        };
+        assert!(document.relations.iter().any(|edge| {
+            edge.predicate == predicate
+                && edge.subject == subject
+                && edge.object == RelationEndpoint::Entity(slot.id)
+                && edge.evidence.source.as_ref() == Some(&site.source)
+        }));
+    }
+    assert!(!document.occurrences.iter().any(|site| {
+        site.source.span().start_byte() == plain
+            && site.source.span().end_byte() == plain + 5
+            && matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Reference)
+    }));
+    assert!(!document.occurrences.iter().any(|site| {
+        site.source.span().start_byte() == member
+            && site.source.span().end_byte() == member + 5
+            && site.target == (OccurrenceTarget::Resolved { symbol: slot.id })
+    }));
+}
+
+#[test]
 fn nested_python_functions_and_generic_class_methods_own_their_written_local_slots() {
     let source = "def outer(items):\n    amount = 99\n    changed = False\n    def inner(items):\n        nonlocal changed\n        changed = True\n        amount = 0\n        for entry in items:\n            amount += entry\n        return amount\n    return inner(items)\n\nclass Box[T]:\n    def count(self, source):\n        size: int = 0\n        for value in source:\n            size += value\n        return size\n";
     let output = output(source.as_bytes());

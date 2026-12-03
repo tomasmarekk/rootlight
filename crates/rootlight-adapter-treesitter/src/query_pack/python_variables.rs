@@ -1234,7 +1234,7 @@ impl<'source> CaptureCache<'source> {
         Ok(None)
     }
 
-    fn lexical_identifier_at<'tree>(
+    pub(super) fn lexical_identifier_at<'tree>(
         capture: Node<'tree>,
         candidate: &QueryCandidate,
     ) -> Option<Node<'tree>> {

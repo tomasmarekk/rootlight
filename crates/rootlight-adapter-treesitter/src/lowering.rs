@@ -6842,16 +6842,18 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("python-parameter-occurrence-identity"))?;
-                    let relation = lexical_reference_relation(&occurrence, symbol)?;
+                    let relation = python_variables::scope_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
-                    let (read, relation) = python_parameters::read_effect(
-                        &occurrence,
-                        owner.record.id,
-                        symbol,
-                        cancellation,
-                    )?;
-                    occurrences.insert(read.id, read);
-                    relations.insert(relation.id, relation);
+                    if occurrence.role == OccurrenceRole::Reference {
+                        let (read, relation) = python_parameters::read_effect(
+                            &occurrence,
+                            owner.record.id,
+                            symbol,
+                            cancellation,
+                        )?;
+                        occurrences.insert(read.id, read);
+                        relations.insert(relation.id, relation);
+                    }
                 }
                 if let Some(parameters) = &wolfram_formals
                     && let Some(symbol) = parameters.resolve(
@@ -9256,8 +9258,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 }
             }
             occurrences.retain(|_, site| {
-                site.syntax_kind != "python.written_name_load.reference"
-                    || !certified.contains(&site.source.span())
+                !matches!(
+                    site.syntax_kind.as_str(),
+                    "python.written_name_load.reference" | "python.augmented_target_load.reference"
+                ) || !certified.contains(&site.source.span())
             });
         }
         if typescript_const.is_some() {
@@ -19768,7 +19772,7 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     if python_variables::scoped_binding(fact) {
         return Some("python-written-scope-directive-binding-unavailable");
     }
-    if python_parameters::certified(fact) {
+    if python_parameters::certified(fact) || python_parameters::assignment_write(fact) {
         return Some("python-ordinary-parameter-binding-unavailable");
     }
     if matches!(
@@ -20131,7 +20135,9 @@ fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
             return Some(role);
         }
         match fact.syntax_kind().as_str() {
-            "python.written_store.reference" => return Some(OccurrenceRole::Write),
+            "python.written_store.reference" | python_parameters::WRITE => {
+                return Some(OccurrenceRole::Write);
+            }
             "python.augmented_target_load.reference"
             | "python.written_expression_load.reference"
             | "python.written_name_load.reference"

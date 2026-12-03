@@ -1,4 +1,4 @@
-//! Join native-certified Python body reads to their own written formal entity.
+//! Join native-certified Python body effects to their own written formal entity.
 //! Other function bodies and Python environments retain explicit binding gaps.
 
 use std::collections::HashMap;
@@ -15,6 +15,7 @@ use rootlight_ir::{
 use super::{MaterializedEntity, lexical_reference_relation, provider_failure};
 
 pub(super) const READ: &str = "python.parameter_body.read";
+pub(super) const WRITE: &str = "python.parameter_assignment_write.reference";
 
 pub(super) fn available(request: &AnalysisRequest<'_>, coverage: CoverageStatus) -> bool {
     let span = request.source().source_ref().span();
@@ -28,6 +29,10 @@ pub(super) fn available(request: &AnalysisRequest<'_>, coverage: CoverageStatus)
 pub(super) fn certified(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Occurrence
         && fact.syntax_kind().as_str() == "python.parameter_body.reference"
+}
+
+pub(super) fn assignment_write(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence && fact.syntax_kind().as_str() == WRITE
 }
 
 /// Publish the typed effect only after the current-source reference has been bound.
@@ -141,9 +146,13 @@ impl<'a> ParameterTargets<'a> {
         let Some(owner_source) = owner.record.evidence.source.as_ref() else {
             return Ok(None);
         };
-        if !certified(fact)
-            || occurrence.syntax_kind != "python.parameter_body.reference"
-            || occurrence.role != OccurrenceRole::Reference
+        let authored_effect = match occurrence.role {
+            OccurrenceRole::Reference => certified(fact),
+            OccurrenceRole::Write => assignment_write(fact),
+            _ => false,
+        };
+        if !authored_effect
+            || occurrence.syntax_kind != fact.syntax_kind().as_str()
             || !matches!(occurrence.target, OccurrenceTarget::Unresolved { .. })
             || occurrence.enclosing != Some(owner.record.id)
             || owner.record.repository != self.source.repository()

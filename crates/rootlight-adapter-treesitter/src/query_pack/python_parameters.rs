@@ -441,6 +441,83 @@ impl<'source> CaptureCache<'source> {
         }
     }
 
+    fn body_function<'tree>(
+        &mut self,
+        node: Node<'tree>,
+        cancel: &Cancellation,
+    ) -> Result<Option<Node<'tree>>, AdapterError> {
+        let mut current = node;
+        let mut in_for_iterable = false;
+        let function = loop {
+            if !self.visit(cancel)? {
+                return Ok(None);
+            }
+            let Some(parent) = current.parent() else {
+                return Ok(None);
+            };
+            if matches!(parent.kind(), "class_definition" | "type_alias_statement") {
+                return Ok(None);
+            }
+            if matches!(
+                parent.kind(),
+                "list_comprehension"
+                    | "set_comprehension"
+                    | "dictionary_comprehension"
+                    | "generator_expression"
+            ) && !(in_for_iterable
+                && first_comprehension_clause(parent, current, || self.visit(cancel))?)
+            {
+                return Ok(None);
+            }
+            if matches!(parent.kind(), "function_definition" | "lambda") {
+                break parent;
+            }
+            in_for_iterable = parent.kind() == "for_in_clause"
+                && parent.child_by_field_name("right") == Some(current);
+            current = parent;
+        };
+        Ok(function
+            .child_by_field_name("body")
+            .filter(|body| {
+                node.start_byte() >= body.start_byte() && node.end_byte() <= body.end_byte()
+            })
+            .map(|_| function))
+    }
+
+    fn lexical_parameter(
+        &mut self,
+        function: Node<'_>,
+        name: &str,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        if !self.lexical_parameters.contains_key(&function.id()) {
+            let inspected = self.inspect_lexical(function, cancel)?;
+            self.lexical_parameters
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.lexical_parameters.insert(function.id(), inspected);
+        }
+        Ok(self
+            .lexical_parameters
+            .get(&function.id())
+            .and_then(Option::as_ref)
+            .is_some_and(|names| names.contains(name)))
+    }
+
+    pub(super) fn certifies_lexical_formal(
+        &mut self,
+        node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        let Some(function) = self.body_function(node, cancel)? else {
+            return Ok(false);
+        };
+        let Some(name) = self.name(node, cancel)? else {
+            return Ok(false);
+        };
+        self.lexical_parameter(function, name, cancel)
+    }
+
     /// Certify native body reads and identify calls through written formals.
     /// Work exhaustion is reported to the query loop before any candidate is kept.
     pub(super) fn refine(
@@ -474,42 +551,9 @@ impl<'source> CaptureCache<'source> {
         }) {
             return Ok(());
         }
-        let mut current = node;
-        let mut in_for_iterable = false;
-        let function = loop {
-            if !self.visit(cancel)? {
-                return Ok(());
-            }
-            let Some(parent) = current.parent() else {
-                return Ok(());
-            };
-            if matches!(parent.kind(), "class_definition" | "type_alias_statement") {
-                return Ok(());
-            }
-            if matches!(
-                parent.kind(),
-                "list_comprehension"
-                    | "set_comprehension"
-                    | "dictionary_comprehension"
-                    | "generator_expression"
-            ) && !(in_for_iterable
-                && first_comprehension_clause(parent, current, || self.visit(cancel))?)
-            {
-                return Ok(());
-            }
-            if matches!(parent.kind(), "function_definition" | "lambda") {
-                break parent;
-            }
-            in_for_iterable = parent.kind() == "for_in_clause"
-                && parent.child_by_field_name("right") == Some(current);
-            current = parent;
-        };
-        let Some(body) = function.child_by_field_name("body") else {
+        let Some(function) = self.body_function(node, cancel)? else {
             return Ok(());
         };
-        if node.start_byte() < body.start_byte() || node.end_byte() > body.end_byte() {
-            return Ok(());
-        }
         if !callee && !self.parameters.contains_key(&function.id()) {
             let inspected = self.inspect(function, cancel)?;
             self.parameters
@@ -533,19 +577,7 @@ impl<'source> CaptureCache<'source> {
         if !written_identifier_load(node, cancel)? {
             return Ok(());
         }
-        if !self.lexical_parameters.contains_key(&function.id()) {
-            let inspected = self.inspect_lexical(function, cancel)?;
-            self.lexical_parameters
-                .try_reserve(1)
-                .map_err(|_| SinkError::AllocationFailed)?;
-            self.lexical_parameters.insert(function.id(), inspected);
-        }
-        if self
-            .lexical_parameters
-            .get(&function.id())
-            .and_then(Option::as_ref)
-            .is_some_and(|names| names.contains(name))
-        {
+        if self.lexical_parameter(function, name, cancel)? {
             candidate.syntax = if callee {
                 "python.parameter_callee"
             } else {
