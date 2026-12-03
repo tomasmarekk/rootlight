@@ -6712,9 +6712,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             | "python.local_iteration_read.reference"
                             | "python.local_iteration_value_read.reference"
                             | "python.local_iteration_write.reference"
+                            | "python.local_assignment_write.reference"
                     ) && let ContainerRef::Entity(owner) = target.direct_parent
                     {
-                        // These iteration uses have a verified owner shared with their written slot.
+                        // These uses have a verified owner shared with their written slot.
                         occurrence.enclosing = Some(owner);
                     }
                     occurrence.target = OccurrenceTarget::Resolved { symbol };

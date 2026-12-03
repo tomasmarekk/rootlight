@@ -28,6 +28,7 @@ pub(super) struct ModuleBindings {
 struct LocalScopeBindings {
     class_private: bool,
     first_reads: HashMap<NameKey, usize>,
+    assignment_targets: HashMap<NameKey, (usize, usize)>,
     iterations: HashMap<NameKey, usize>,
     written: HashSet<NameKey>,
 }
@@ -55,6 +56,7 @@ enum Owner {
 enum Target {
     Ordinary,
     Assignment,
+    InitializedAssignment(usize),
     Iteration,
     Walrus,
 }
@@ -189,6 +191,12 @@ impl ModuleBindings {
             return None;
         }
         self.local.as_ref()?.iterations.get(&key).copied()
+    }
+
+    pub(super) fn unique_written_assignment(&self, key: NameKey) -> Option<(usize, usize)> {
+        let binding = self.local.as_ref()?.assignment_targets.get(&key).copied()?;
+        self.unique_local_initializer(key, binding.1)
+            .then_some(binding)
     }
 
     fn record_local_read(
@@ -619,9 +627,21 @@ impl ModuleBindings {
                             .map_err(|_| SinkError::AllocationFailed)?;
                         local.iterations.insert(key, node.start_byte());
                     }
+                    if let Target::InitializedAssignment(end) = target {
+                        local
+                            .assignment_targets
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        local
+                            .assignment_targets
+                            .insert(key, (node.start_byte(), end));
+                    }
                     if matches!(
                         target,
-                        Target::Assignment | Target::Iteration | Target::Walrus
+                        Target::Assignment
+                            | Target::InitializedAssignment(_)
+                            | Target::Iteration
+                            | Target::Walrus
                     ) {
                         local
                             .written
@@ -1132,10 +1152,12 @@ impl ModuleBindings {
             }
             "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
                 if let Some(left) = node.child_by_field_name("left") {
-                    let target = if node.kind() == "for_statement" {
-                        Target::Iteration
-                    } else {
-                        Target::Assignment
+                    let target = match node.kind() {
+                        "for_statement" => Target::Iteration,
+                        "assignment" if node.child_by_field_name("right").is_some() => {
+                            Target::InitializedAssignment(node.end_byte())
+                        }
+                        _ => Target::Assignment,
                     };
                     self.target(cache, left, target, cancel)?;
                 } else {

@@ -103,10 +103,13 @@ fn refused_python_local_reads_do_not_adopt_same_named_imports() {
             "owned()",
             "    nonlocal value\n    value = 1\n    return value\n",
         ),
-        ("owned()", "    value, peer = [1, 2]\n    return value\n"),
         (
             "owned()",
-            "    if True:\n        value = 1\n    return value\n",
+            "    value, peer = [1, 2]\n    value = 3\n    return value\n",
+        ),
+        (
+            "owned()",
+            "    if True:\n        value = 1\n    else:\n        value = 2\n    return value\n",
         ),
     ] {
         let text = format!("from peer import value\n\ndef {header}:\n{body}");

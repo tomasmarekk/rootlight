@@ -703,6 +703,74 @@ fn python_native_function_loop_owns_its_definition_write_and_reads() {
 }
 
 #[test]
+fn python_native_unique_assignments_keep_their_written_effects() {
+    let authored = "balance = 3\ndef choose(pair, enabled):\n    if enabled:\n        (value, detail) = pair\n        count: int = value\n        plain = count\n        return plain, detail\nresult = balance\n";
+    let output = output("python", authored.as_bytes());
+    let document = output.document();
+    let owner_start = authored.find("choose").unwrap() as u64;
+    let owner = definition(
+        document,
+        "choose",
+        EntityKind::Function,
+        owner_start,
+        owner_start + 6,
+    );
+    for (name, written, used) in [
+        ("value", authored.find("value, "), authored.rfind("value")),
+        ("detail", authored.find("detail)"), authored.rfind("detail")),
+        ("count", authored.find("count:"), authored.rfind("count")),
+        ("plain", authored.find("plain ="), authored.rfind("plain")),
+    ] {
+        let written = written.unwrap() as u64;
+        let used = used.unwrap() as u64;
+        let width = name.len() as u64;
+        let symbol = definition(
+            document,
+            name,
+            EntityKind::Variable,
+            written,
+            written + width,
+        );
+        for (start, role, predicate) in [
+            (written, OccurrenceRole::Write, RelationPredicate::Writes),
+            (used, OccurrenceRole::Read, RelationPredicate::Reads),
+            (used, OccurrenceRole::Reference, RelationPredicate::RefersTo),
+        ] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + width
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("one {role:?} for {name}");
+            };
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+            assert_eq!(site.enclosing, Some(owner));
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == predicate
+                    && edge.object == RelationEndpoint::Entity(symbol)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+    }
+    let module_slot = definition(document, "balance", EntityKind::Variable, 0, 7);
+    let read = authored.rfind("balance").unwrap() as u64;
+    assert!(document.occurrences.iter().any(|site| {
+        site.role == OccurrenceRole::Reference
+            && site.target
+                == OccurrenceTarget::Resolved {
+                    symbol: module_slot,
+                }
+            && site.source.span().start_byte() == read
+            && site.source.span().end_byte() == read + 7
+    }));
+}
+
+#[test]
 fn python_comments_strings_and_module_uses_do_not_create_runtime_binding_claims() {
     let source =
         b"# fake = 1\ntext = 'fake = 2'\nvalue = 1\nvalue()\ndef owned(value):\n    return value\n";

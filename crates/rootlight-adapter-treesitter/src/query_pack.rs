@@ -2300,7 +2300,7 @@ impl QueryPack {
                         &mut |mut candidate| {
                             if candidate.syntax == "python.written_store"
                                 && let Some([declaration, definition]) = python_variables
-                                    .refine_iteration_write(
+                                    .refine_binding_write(
                                         input.tree.root_node(),
                                         capture.node,
                                         &mut candidate,

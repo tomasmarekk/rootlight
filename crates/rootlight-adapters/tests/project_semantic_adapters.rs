@@ -3363,6 +3363,79 @@ fn python_function_loop_targets_follow_the_written_slot() {
 }
 
 #[test]
+fn python_unique_assignment_slots_survive_blocks_and_shared_rhs() {
+    for (name, header, indent) in [
+        ("entry", "def choose(items, enabled):\n", "    "),
+        (
+            "element",
+            "class Collector:\n    def choose(self, items, enabled):\n",
+            "        ",
+        ),
+    ] {
+        let authored = format!(
+            "from peer import {name}\n\n{header}{indent}if enabled:\n{indent}    ({name}, detail) = items\n{indent}    limit: int = size(detail)\n{indent}    result = copy = limit\n{indent}    keep({name}, detail, limit, result, copy)\n"
+        );
+        let peer = format!("{name} = 11\n");
+        let fixture = ProjectFixture::new(
+            ["source.py", "peer.py"],
+            [authored.as_str(), peer.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[0].span().file();
+        let at = |start, width, role| {
+            let range = span(file, start, start + width);
+            let mut matching = document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == role && site.source.span() == range);
+            let site = matching
+                .next()
+                .unwrap_or_else(|| panic!("missing {role:?} at {range:?}"));
+            assert!(matching.next().is_none(), "duplicate {role:?} at {range:?}");
+            site
+        };
+        let owner = at(
+            authored.find("choose(").unwrap(),
+            "choose".len(),
+            OccurrenceRole::Definition,
+        );
+        let OccurrenceTarget::Resolved { symbol: owner } = owner.target else {
+            panic!("written callable owner");
+        };
+        let reads = authored.find("keep(").unwrap() + "keep(".len();
+        for (binding, spelling) in [
+            (authored.find(&format!("({name},")).unwrap() + 1, name),
+            (authored.find("detail) = items").unwrap(), "detail"),
+            (authored.find("limit: int").unwrap(), "limit"),
+            (authored.find("result = copy").unwrap(), "result"),
+            (authored.find("copy = limit").unwrap(), "copy"),
+        ] {
+            let definition = at(binding, spelling.len(), OccurrenceRole::Definition);
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("written variable {spelling}");
+            };
+            assert!(document.entities.iter().any(|entity| {
+                entity.id == symbol
+                    && entity.kind == EntityKind::Variable
+                    && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner))
+            }));
+            let read = reads + authored[reads..].find(spelling).unwrap();
+            for (position, role) in [
+                (binding, OccurrenceRole::Write),
+                (read, OccurrenceRole::Read),
+                (read, OccurrenceRole::Reference),
+            ] {
+                let site = at(position, spelling.len(), role);
+                assert_eq!(site.target, definition.target, "{spelling}");
+                assert_eq!(site.enclosing, Some(owner), "{spelling}");
+            }
+        }
+    }
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(

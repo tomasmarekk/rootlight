@@ -1334,14 +1334,17 @@ impl<'source> CaptureCache<'source> {
         }
     }
 
-    pub(super) fn refine_iteration_write(
+    pub(super) fn refine_binding_write(
         &mut self,
         root: Node<'_>,
         capture: Node<'_>,
         candidate: &mut QueryCandidate,
         cancel: &Cancellation,
     ) -> Result<Option<[QueryCandidate; 2]>, AdapterError> {
-        if !matches!(capture.kind(), "for_in_clause" | "for_statement") {
+        if !matches!(
+            capture.kind(),
+            "for_in_clause" | "for_statement" | "assignment"
+        ) {
             return Ok(None);
         }
         let Some(name) = Self::identifier_at(capture, candidate) else {
@@ -1364,20 +1367,49 @@ impl<'source> CaptureCache<'source> {
                 return Ok(None);
             };
             self.cache_locals(root, function, cancel)?;
-            if self
+            let Some(locals) = self
                 .local_functions
                 .get(&function.id())
                 .and_then(Option::as_ref)
-                .and_then(|locals| locals.proof.unique_local_iteration(key))
-                != Some(name.start_byte())
-            {
+            else {
                 return Ok(None);
+            };
+            if capture.kind() == "for_statement" {
+                if locals.proof.unique_local_iteration(key) != Some(name.start_byte()) {
+                    return Ok(None);
+                }
+                (
+                    "python.local_iteration_variable",
+                    "python.local_iteration_variable_name",
+                    "python.local_iteration_write",
+                )
+            } else {
+                if locals.assignments.contains_key(&key)
+                    || locals
+                        .proof
+                        .unique_written_assignment(key)
+                        .map(|(start, _)| start)
+                        != Some(name.start_byte())
+                {
+                    return Ok(None);
+                }
+                if self.possible_directives(cancel)? && self.conditional_scope.is_none() {
+                    self.conditional_scope =
+                        Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+                }
+                if self
+                    .conditional_scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.defines_directive_slot(capture))
+                {
+                    return Ok(None);
+                }
+                (
+                    "python.local_variable",
+                    "python.local_variable_name",
+                    "python.local_assignment_write",
+                )
             }
-            (
-                "python.local_iteration_variable",
-                "python.local_iteration_variable_name",
-                "python.local_iteration_write",
-            )
         };
         candidate.syntax = write;
         candidate.required = true;
@@ -1539,6 +1571,8 @@ impl<'source> CaptureCache<'source> {
         let admitted = locals
             .and_then(|locals| locals.assignments.get(&key))
             .copied();
+        let written_assignment =
+            locals.and_then(|locals| locals.proof.unique_written_assignment(key));
         let written = locals.is_some_and(|locals| locals.proof.has_local_write(key));
         if let Some(binding) = locals.and_then(|locals| locals.proof.unique_local_iteration(key))
             && matches!(role, StructuralRole::Scope | StructuralRole::Reference)
@@ -1575,6 +1609,10 @@ impl<'source> CaptureCache<'source> {
                 role,
                 StructuralRole::Declaration | StructuralRole::Definition
             ) {
+                if written_assignment.is_some_and(|(start, _)| start == name.start_byte()) {
+                    // The write capture retains its own declaration and exact name.
+                    return Ok(Some(false));
+                }
                 candidate.role = StructuralRole::Signature;
                 candidate.syntax = "python.assignment_binding_unavailable";
                 candidate.start = assignment.start_byte();
@@ -1583,7 +1621,7 @@ impl<'source> CaptureCache<'source> {
                 return Ok(Some(true));
             }
         }
-        if let Some((_, end)) = admitted
+        if let Some((_, end)) = admitted.or(written_assignment)
             && role == StructuralRole::Reference
             && self.local_read(function, node, end, cancel)?
         {

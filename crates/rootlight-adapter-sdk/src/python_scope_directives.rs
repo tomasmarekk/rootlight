@@ -21,6 +21,7 @@ const ITERATION_VARIABLE: &str = "python.comprehension_variable.declaration";
 const ITERATION_NAME: &str = "python.comprehension_variable_name.definition";
 const FUNCTION_ITERATION_VARIABLE: &str = "python.local_iteration_variable.declaration";
 const FUNCTION_ITERATION_NAME: &str = "python.local_iteration_variable_name.definition";
+const LOCAL_ASSIGNMENT_WRITE: &str = "python.local_assignment_write.reference";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -40,7 +41,7 @@ pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
     python_scope_directive_role(label)
         .or_else(|| python_type_parameter_use_role(label))
         .or_else(|| comprehension_binding_role(label))
-        .or_else(|| function_iteration_role(label))
+        .or_else(|| function_local_binding_role(label))
 }
 
 fn comprehension_binding_role(label: &str) -> Option<OccurrenceRole> {
@@ -52,11 +53,13 @@ fn comprehension_binding_role(label: &str) -> Option<OccurrenceRole> {
     }
 }
 
-fn function_iteration_role(label: &str) -> Option<OccurrenceRole> {
+fn function_local_binding_role(label: &str) -> Option<OccurrenceRole> {
     match label {
         "python.local_iteration_read.reference" => Some(OccurrenceRole::Reference),
         "python.local_iteration_value_read.reference" => Some(OccurrenceRole::Read),
-        "python.local_iteration_write.reference" => Some(OccurrenceRole::Write),
+        "python.local_iteration_write.reference" | LOCAL_ASSIGNMENT_WRITE => {
+            Some(OccurrenceRole::Write)
+        }
         _ => None,
     }
 }
@@ -183,11 +186,11 @@ fn scope_targets<'src>(
     cancel: &Cancellation,
 ) -> Result<PythonScopeTargets, AdapterError> {
     cancel.check()?;
-    let has_function_iterations = expression_bindings
+    let has_function_bindings = expression_bindings
         && facts
             .iter()
-            .any(|fact| function_iteration_role(fact.syntax_kind().as_str()).is_some());
-    let has_expression_bindings = has_function_iterations
+            .any(|fact| function_local_binding_role(fact.syntax_kind().as_str()).is_some());
+    let has_expression_bindings = has_function_bindings
         || (expression_bindings
             && facts
                 .iter()
@@ -225,11 +228,14 @@ fn scope_targets<'src>(
                 || (expression_bindings
                     && matches!(
                         fact.syntax_kind().as_str(),
-                        TYPE_PARAMETER_NAME | ITERATION_NAME | FUNCTION_ITERATION_NAME
+                        TYPE_PARAMETER_NAME
+                            | ITERATION_NAME
+                            | FUNCTION_ITERATION_NAME
+                            | "python.local_variable_name.definition"
                     )))
         {
             unique(&mut definitions, span, fact)?;
-        } else if has_function_iterations
+        } else if has_function_bindings
             && fact.kind() == SyntaxFactKind::Signature
             && fact.syntax_kind().as_str() == "python.function_body.scope_type"
         {
@@ -258,10 +264,12 @@ fn scope_targets<'src>(
         let comprehension = scopes
             .as_ref()
             .and_then(|_| comprehension_binding_role(label));
-        let function_iteration = scopes.as_ref().and_then(|_| function_iteration_role(label));
+        let function_binding = scopes
+            .as_ref()
+            .and_then(|_| function_local_binding_role(label));
         let Some(role) = type_use
             .or(comprehension)
-            .or(function_iteration)
+            .or(function_binding)
             .or_else(|| python_scope_directive_role(label))
         else {
             continue;
@@ -270,7 +278,7 @@ fn scope_targets<'src>(
             continue;
         }
         let span = fact.span();
-        let binding = if comprehension.or(function_iteration) == Some(OccurrenceRole::Write) {
+        let binding = if comprehension.or(function_binding) == Some(OccurrenceRole::Write) {
             span
         } else {
             let before = markers.get(&(span.file(), span.end_byte(), true));
@@ -295,7 +303,12 @@ fn scope_targets<'src>(
             (TYPE_PARAMETER, TYPE_PARAMETER_NAME)
         } else if comprehension.is_some() {
             (ITERATION_VARIABLE, ITERATION_NAME)
-        } else if function_iteration.is_some() {
+        } else if label == LOCAL_ASSIGNMENT_WRITE {
+            (
+                "python.local_variable.declaration",
+                "python.local_variable_name.definition",
+            )
+        } else if function_binding.is_some() {
             (FUNCTION_ITERATION_VARIABLE, FUNCTION_ITERATION_NAME)
         } else {
             (VARIABLE, NAME)
@@ -320,7 +333,7 @@ fn scope_targets<'src>(
         {
             continue;
         }
-        let anonymous = comprehension.is_some() || function_iteration.is_some();
+        let anonymous = comprehension.is_some() || function_binding.is_some();
         let Some(destination) = owner(&ids, declaration, anonymous, cancel)? else {
             continue;
         };

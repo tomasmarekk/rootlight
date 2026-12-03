@@ -636,6 +636,31 @@ impl ModuleTargets {
         target_ends
             .try_reserve(capacities.variables)
             .map_err(|_| SinkError::AllocationFailed)?;
+        let mut function_owners = HashSet::new();
+        function_owners
+            .try_reserve(entities.len())
+            .map_err(|_| SinkError::AllocationFailed)?;
+        for (local, entity) in entities {
+            cancel.check()?;
+            if entity.record.language == "python"
+                && matches!(
+                    entity.record.kind,
+                    EntityKind::Function | EntityKind::Method
+                )
+                && ids.get(local).is_some_and(|fact| {
+                    fact.kind() == SyntaxFactKind::Declaration
+                        && fact.syntax_kind().as_str() == "python.function.declaration"
+                })
+                && entity
+                    .record
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|evidence| same_source(evidence, source))
+            {
+                function_owners.insert(entity.record.id);
+            }
+        }
         for (local, entity) in entities {
             cancel.check()?;
             if entity.record.language != "python" || entity.record.kind != EntityKind::Variable {
@@ -653,23 +678,25 @@ impl ModuleTargets {
                 continue;
             }
             if declaration.kind() == SyntaxFactKind::Declaration
+                && matches!(
+                    declaration.syntax_kind().as_str(),
+                    "python.local_iteration_variable.declaration"
+                        | "python.local_variable.declaration"
+                )
+                && let ContainerRef::Entity(owner) = entity.direct_parent
+                && entity.record.container == Some(entity.direct_parent)
+                && function_owners.contains(&owner)
+            {
+                continue;
+            }
+            if declaration.kind() == SyntaxFactKind::Declaration
+                && declaration.syntax_kind().as_str() == "python.comprehension_variable.declaration"
                 && let Some(parent) = declaration.parent().and_then(|id| ids.get(&id).copied())
+                && rootlight_adapter_sdk::is_python_anonymous_scope(parent.syntax_kind().as_str())
+                && parent.syntax_kind().as_str() != "python.lambda.declaration"
                 && let Some(scope) = entities.get(&parent.local_id())
+                && scope.record.kind == EntityKind::Closure
                 && entity.direct_parent == ContainerRef::Entity(scope.record.id)
-                && match declaration.syntax_kind().as_str() {
-                    "python.comprehension_variable.declaration" => {
-                        scope.record.kind == EntityKind::Closure
-                            && rootlight_adapter_sdk::is_python_anonymous_scope(
-                                parent.syntax_kind().as_str(),
-                            )
-                            && parent.syntax_kind().as_str() != "python.lambda.declaration"
-                    }
-                    "python.local_iteration_variable.declaration" => {
-                        matches!(scope.record.kind, EntityKind::Function | EntityKind::Method)
-                            && parent.syntax_kind().as_str() == "python.function.declaration"
-                    }
-                    _ => false,
-                }
             {
                 continue;
             }
