@@ -4891,6 +4891,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 "rust.generic_call.call"
                                     | "python.computed_callee.call"
                                     | "python.doctest_callee.call"
+                                    | "python.doctest_module_callee.call"
                             ) {
                             // Keep the entire expression as source evidence for this site.
                             Some(ParsedOccurrenceName {
@@ -6216,7 +6217,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     Some("python-parameter-call-dispatch-unavailable")
                 }
                 "python.computed_callee.call" => Some("python-computed-call-target-unavailable"),
-                "python.doctest_callee.call" => {
+                "python.doctest_callee.call" | "python.doctest_module_callee.call"
+                    if candidates.is_empty() =>
+                {
                     Some("python-doctest-namespace-binding-unavailable")
                 }
                 label
@@ -7855,7 +7858,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             });
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
-            && occurrence.syntax_kind == "python.declared_module_callable.call"
+            && matches!(
+                occurrence.syntax_kind.as_str(),
+                "python.declared_module_callable.call" | "python.doctest_module_callee.call"
+            )
         {
             let candidates = definitions.get(&occurrence.name).into_iter().flatten();
             let mut selected = candidates.filter(|entity| {

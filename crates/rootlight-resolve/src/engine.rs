@@ -2508,6 +2508,7 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.parameter_callee.call"
             | "python.computed_callee.call"
             | "python.doctest_callee.call"
+            | "python.doctest_module_callee.call"
             | "typescript.const_value.reference"
             | "typescript.computed_unique_symbol_key.reference"
             | "typescript.computed_source_key.reference"
@@ -4522,6 +4523,10 @@ mod python_parameter_source_tests {
             ("python.parameter_callee.call", OccurrenceRole::CallSite),
             ("python.computed_callee.call", OccurrenceRole::CallSite),
             ("python.doctest_callee.call", OccurrenceRole::CallSite),
+            (
+                "python.doctest_module_callee.call",
+                OccurrenceRole::CallSite,
+            ),
         ] {
             site.syntax_kind = label.to_owned();
             site.role = role;

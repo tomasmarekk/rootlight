@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use rootlight_adapter_sdk::{AdapterError, SyntaxFact, SyntaxFactKind};
+use rootlight_adapter_sdk::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind};
 use rootlight_cancel::Cancellation;
 use rootlight_ids::{ContentHash, FactId, SymbolId, content_hash};
 use rootlight_ir::{
@@ -16,6 +16,89 @@ use super::MaterializedEntity;
 pub(super) fn required(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Occurrence
         && fact.syntax_kind().as_str() == "python.module_function.reference"
+}
+
+pub(super) const DOCTEST_CALL: &str = "python.doctest_module_callee.call";
+
+pub(super) fn doctest_call(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence && fact.syntax_kind().as_str() == DOCTEST_CALL
+}
+
+pub(super) struct DoctestTargets<'a> {
+    names: HashMap<&'a str, Option<&'a MaterializedEntity>>,
+    source: &'a SourceRef,
+}
+
+impl<'a> DoctestTargets<'a> {
+    pub(super) fn new(
+        facts: &[SyntaxFact],
+        entities: &'a HashMap<u64, MaterializedEntity>,
+        source: &'a SourceRef,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        let mut names = HashMap::new();
+        if !facts.iter().any(doctest_call) {
+            return Ok(Self { names, source });
+        }
+        let module = raw_one(
+            facts,
+            |fact| {
+                fact.kind() == SyntaxFactKind::Module
+                    && fact.syntax_kind().as_str() == "python.file.module"
+            },
+            cancel,
+        )?
+        .and_then(|module| entities.get(&module.local_id()));
+        if let Some(module) = module.filter(|item| {
+            item.record.kind == EntityKind::Module
+                && item.record.language == "python"
+                && item.record.evidence.source.as_ref() == Some(source)
+        }) {
+            for item in entities.values() {
+                cancel.check()?;
+                if matches!(item.record.kind, EntityKind::Function | EntityKind::Class)
+                    && item.record.language == "python"
+                    && item.definition_local_id.is_some()
+                    && item.direct_parent == ContainerRef::Entity(module.record.id)
+                    && item.record.container == Some(item.direct_parent)
+                    && item.record.repository == module.record.repository
+                    && item.record.generation == module.record.generation
+                    && item.record.provenance == module.record.provenance
+                    && item
+                        .record
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|at| same_source(at, source))
+                {
+                    names
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    names
+                        .entry(item.record.canonical_name.as_str())
+                        .and_modify(|previous| *previous = None)
+                        .or_insert(Some(item));
+                }
+            }
+        }
+        Ok(Self { names, source })
+    }
+
+    pub(super) fn resolve(&self, occurrence: &OccurrenceRecord, name: &str) -> Option<SymbolId> {
+        if occurrence.role != OccurrenceRole::CallSite
+            || occurrence.syntax_kind != DOCTEST_CALL
+            || !matches!(occurrence.target, OccurrenceTarget::Unresolved { .. })
+            || !same_source(&occurrence.source, self.source)
+            || occurrence.repository != self.source.repository()
+            || occurrence.generation != self.source.generation()
+            || occurrence.file != self.source.span().file()
+            || occurrence.syntactic_text_hash != content_hash(name.as_bytes())
+        {
+            return None;
+        }
+        let target = self.names.get(name).copied().flatten()?;
+        (target.record.provenance == occurrence.provenance).then_some(target.record.id)
+    }
 }
 
 fn same_source(left: &SourceRef, right: &SourceRef) -> bool {

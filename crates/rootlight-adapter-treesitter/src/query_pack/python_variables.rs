@@ -16,6 +16,78 @@ mod module_scope;
 type NameKey = [u8; 32];
 type LocalBindings = HashMap<NameKey, LocalBinding>;
 
+fn spelling_key(
+    raw: &[u8],
+    mut step: impl FnMut() -> Result<bool, AdapterError>,
+) -> Result<Option<NameKey>, AdapterError> {
+    let Some(first) = raw.first() else {
+        return Ok(None);
+    };
+    if !(first.is_ascii_alphabetic() || *first == b'_') {
+        return Ok(None);
+    }
+    let mut hash = blake3::Hasher::new_derive_key("rootlight.python-module-binder-spelling/1");
+    for chunk in raw.chunks(64) {
+        if !step()?
+            || !chunk
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            return Ok(None);
+        }
+        hash.update(chunk);
+    }
+    Ok(Some(*hash.finalize().as_bytes()))
+}
+
+pub(crate) struct PythonDoctestNamespace(module_scope::ModuleBindings);
+
+impl PythonDoctestNamespace {
+    pub(crate) fn unchanged() -> Self {
+        Self(module_scope::ModuleBindings::empty_copied_namespace())
+    }
+
+    pub(crate) fn scan(
+        root: Node<'_>,
+        source: &[u8],
+        maximum: usize,
+        complete: bool,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        let mut cache = CaptureCache::new(source, maximum, complete);
+        Ok(Self(module_scope::ModuleBindings::copied_namespace(
+            &mut cache, root, cancel,
+        )?))
+    }
+
+    pub(crate) fn record_changes(
+        &mut self,
+        example: Self,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        self.0.merge_written_names(example.0, cancel)
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.0.invalidate();
+    }
+
+    pub(crate) fn knows_callable(
+        &self,
+        changed: &Self,
+        spelling: &[u8],
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        let key = spelling_key(spelling, || {
+            cancel.check()?;
+            Ok(true)
+        })?;
+        Ok(key.is_some_and(|key| {
+            self.0.knows_callable(key) && changed.0.can_read_original_binding(key)
+        }))
+    }
+}
+
 // Annotation/default names withhold declarations without proving local writes.
 // Real targets remain distinct so a refused local cannot inherit an import.
 #[derive(Clone, Copy)]
@@ -179,26 +251,7 @@ impl<'source> CaptureCache<'source> {
         let Some(raw) = self.source.get(node.byte_range()) else {
             return Ok(None);
         };
-        let Some(first) = raw.first() else {
-            return Ok(None);
-        };
-        if !(first.is_ascii_alphabetic() || *first == b'_') {
-            return Ok(None);
-        }
-        let mut hash = blake3::Hasher::new_derive_key("rootlight.python-module-binder-spelling/1");
-        for chunk in raw.chunks(64) {
-            if !self.step(cancel)? {
-                return Ok(None);
-            }
-            if !chunk
-                .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-            {
-                return Ok(None);
-            }
-            hash.update(chunk);
-        }
-        Ok(Some(*hash.finalize().as_bytes()))
+        spelling_key(raw, || self.step(cancel))
     }
 
     fn record(&mut self, node: Node<'_>, cancel: &Cancellation) -> Result<(), AdapterError> {

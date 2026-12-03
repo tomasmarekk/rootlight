@@ -2,6 +2,8 @@
 
 use std::ops::{ControlFlow, Range};
 
+use crate::query_pack::PythonDoctestNamespace;
+
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -381,6 +383,7 @@ pub(super) fn extract(
         .max_reported_memory_bytes()
         .saturating_sub(source.owned_bytes());
     let projected_bytes = memory / ((std::mem::size_of::<Origin>() + 1) * 6);
+    let mut namespace = None;
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&language_for(GrammarFamily::Python))
@@ -399,6 +402,7 @@ pub(super) fn extract(
                     decoded_docstring(doc, bytes, projected_bytes, cancellation)?
                 {
                     let mut reserved = false;
+                    let mut changed = PythonDoctestNamespace::unchanged();
                     if !each_example(&projection, projected_bytes, cancellation, |example| {
                         if !reserved {
                             let Some(remaining) = docs.checked_sub(1) else {
@@ -408,16 +412,33 @@ pub(super) fn extract(
                             docs = remaining;
                             reserved = true;
                         }
-                        limits.context |= !record_example(
+                        if !record_example(
                             &mut parser,
                             example,
                             request,
                             traversal,
+                            &mut DoctestBindings {
+                                bytes,
+                                namespace: match &mut namespace {
+                                    Some(existing) => existing,
+                                    slot @ None => slot.insert(PythonDoctestNamespace::scan(
+                                        tree.root_node(),
+                                        bytes,
+                                        request.limits().max_syntax_nodes(),
+                                        request.included_ranges().is_empty(),
+                                        cancellation,
+                                    )?),
+                                },
+                                changed: &mut changed,
+                            },
                             (walk.depth() as usize).saturating_add(1),
                             &mut parse_steps,
                             candidates,
                             cancellation,
-                        )?;
+                        )? {
+                            limits.context = true;
+                            changed.invalidate();
+                        }
                         Ok(())
                     })? {
                         limits.context = true;
@@ -441,12 +462,39 @@ pub(super) fn extract(
     }
 }
 
+struct DoctestBindings<'a> {
+    bytes: &'a [u8],
+    namespace: &'a PythonDoctestNamespace,
+    changed: &'a mut PythonDoctestNamespace,
+}
+
+fn direct_example_call(mut node: Node<'_>, cancel: &Cancellation) -> Result<bool, AdapterError> {
+    while let Some(parent) = node.parent() {
+        cancel.check()?;
+        if matches!(
+            parent.kind(),
+            "class_definition"
+                | "function_definition"
+                | "lambda"
+                | "list_comprehension"
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression"
+        ) {
+            return Ok(false);
+        }
+        node = parent;
+    }
+    Ok(node.kind() == "module")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_example(
     parser: &mut tree_sitter::Parser,
     source: &Projection,
     request: &ParseRequest<'_>,
     traversal: &mut TraversalReport,
+    bindings: &mut DoctestBindings<'_>,
     owner_depth: usize,
     parse_steps: &mut usize,
     candidates: &mut Vec<QueryCandidate>,
@@ -480,6 +528,16 @@ fn record_example(
     if tree.root_node().has_error() {
         return Ok(false);
     }
+    bindings.changed.record_changes(
+        PythonDoctestNamespace::scan(
+            tree.root_node(),
+            &source.code,
+            request.limits().max_syntax_nodes(),
+            true,
+            cancellation,
+        )?,
+        cancellation,
+    )?;
     let mut rows = Vec::new();
     let mut nodes = 0usize;
     let mut depth = 0usize;
@@ -503,13 +561,26 @@ fn record_example(
         {
             let expression = crate::query_pack::python_call_expression(callee, cancellation)?;
             if let Some(origin) = source.origin(expression.byte_range()) {
+                let syntax = if expression.kind() == "identifier"
+                    && direct_example_call(current, cancellation)?
+                    && let Some(spelling) = source.code.get(expression.byte_range())
+                    && bindings.bytes.get(origin.start..origin.end) == Some(spelling)
+                    && bindings.namespace.knows_callable(
+                        bindings.changed,
+                        spelling,
+                        cancellation,
+                    )? {
+                    "python.doctest_module_callee"
+                } else {
+                    "python.doctest_callee"
+                };
                 rows.try_reserve(1)
                     .map_err(|_| SinkError::AllocationFailed)?;
                 rows.push(QueryCandidate {
                     start: origin.start,
                     end: origin.end,
                     role: StructuralRole::Call,
-                    syntax: "python.doctest_callee",
+                    syntax,
                     required: false,
                     native_depth: owner_depth.saturating_add(cursor.depth() as usize),
                 });

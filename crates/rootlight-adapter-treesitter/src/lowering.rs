@@ -2193,6 +2193,7 @@ fn preflight_lowering_limits(
                             == Some(request.source().source_ref().span().end_byte())
                         && (python_module_reads::required(fact)
                             || python_module_functions::required(fact)
+                            || python_module_functions::doctest_call(fact)
                             || python_variables::directive(fact)))
                     || (request.language().as_str() == "bash"
                         && request.included_ranges().is_empty()
@@ -4073,6 +4074,25 @@ impl<'context, 'source> Lowering<'context, 'source> {
             self.parse_output.report().coverage().status(),
         ) {
             Some(python_parameters::ParameterTargets::new(
+                &materialized,
+                self.full_source,
+                cancellation,
+            )?)
+        } else {
+            None
+        };
+        let python_doctest_calls = if self.request.language().as_str() == "python"
+            && self.request.included_ranges().is_empty()
+            && matches!(
+                self.parse_output.report().coverage().status(),
+                CoverageStatus::Complete | CoverageStatus::Bounded
+            )
+            && self.full_source.span().start_byte() == 0
+            && u64::try_from(self.request.source().bytes().len()).ok()
+                == Some(self.full_source.span().end_byte())
+        {
+            Some(python_module_functions::DoctestTargets::new(
+                self.coordinates.facts(),
                 &materialized,
                 self.full_source,
                 cancellation,
@@ -6702,6 +6722,19 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         .map_err(|_| provider_failure("python-module-read-occurrence-identity"))?;
                     let relation = lexical_reference_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
+                }
+                if let Some(symbol) = python_doctest_calls
+                    .as_ref()
+                    .and_then(|bindings| bindings.resolve(&occurrence, text))
+                {
+                    occurrence.target = OccurrenceTarget::Resolved { symbol };
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("python-doctest-call-occurrence-identity"))?;
+                    let mut edge = lexical_reference_relation(&occurrence, symbol)?;
+                    edge.predicate = RelationPredicate::Calls;
+                    edge.id = derive_relation_record_id(&edge)
+                        .map_err(|_| provider_failure("python-doctest-call-relation-identity"))?;
+                    relations.insert(edge.id, edge);
                 }
                 if let Some(bindings) = &python_module_functions
                     && let Some(symbol) = bindings.resolve(
@@ -19632,6 +19665,12 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     }
     if python_module_functions::required(fact) {
         return Some("python-native-module-function-binding-unavailable");
+    }
+    if matches!(
+        fact.syntax_kind().as_str(),
+        python_module_functions::DOCTEST_CALL | "python.doctest_callee.call"
+    ) {
+        return Some("python-doctest-namespace-binding-unavailable");
     }
     if javascript_const_receivers::required(fact) {
         return Some("javascript-native-const-receiver-binding-unavailable");

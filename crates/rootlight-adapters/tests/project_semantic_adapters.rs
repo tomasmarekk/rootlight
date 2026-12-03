@@ -2956,6 +2956,84 @@ fn python_direct_calls_exclude_unreachable_class_and_sibling_bindings() {
 }
 
 #[test]
+fn python_docstring_calls_follow_the_written_default_namespace() {
+    for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
+        let authored = format!(
+            r#"def scenario():
+    """Run the examples.
+
+    >>> {name}(1)
+    >>> {name} = lambda value: value + 1
+    >>> {name}(2)
+    """
+
+def independent():
+    """
+    >>> {name}(3)
+    """
+
+def {name}(value):
+    return value * 2
+"#,
+        );
+        let unrelated = format!("def {name}(value):\n    {foreign}\n");
+        let fixture = ProjectFixture::new(
+            ["example.py", "unrelated.py"],
+            [authored.as_str(), unrelated.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let document_file = fixture.sources[0].span().file();
+        let definition_start = authored.find(&format!("def {name}(")).unwrap() + "def ".len();
+        let authored_definition = span(
+            document_file,
+            definition_start,
+            definition_start + name.len(),
+        );
+        let declaration = document
+            .occurrences
+            .iter()
+            .find(|row| {
+                row.role == OccurrenceRole::Definition && row.source.span() == authored_definition
+            })
+            .expect("same-module callable definition");
+        let OccurrenceTarget::Resolved { symbol } = declaration.target else {
+            panic!("written callable has no symbol");
+        };
+        for (argument, exact) in [(1, true), (2, false), (3, true)] {
+            let start = authored.find(&format!(">>> {name}({argument})")).unwrap() + ">>> ".len();
+            let location = span(document_file, start, start + name.len());
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|row| row.role == OccurrenceRole::CallSite && row.source.span() == location)
+                .collect();
+            let [call] = sites.as_slice() else {
+                panic!("one authored example call expected")
+            };
+            if exact {
+                assert_eq!(call.target, declaration.target);
+                assert!(document.relations.iter().any(|edge| {
+                    edge.predicate == RelationPredicate::Calls
+                        && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(call.id)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                }));
+            } else {
+                assert!(
+                    !matches!(call.target, OccurrenceTarget::Resolved { symbol: target } if target == symbol)
+                );
+                assert!(!document.relations.iter().any(|edge| {
+                    edge.predicate == RelationPredicate::Calls
+                        && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(call.id)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                }));
+            }
+        }
+    }
+}
+
+#[test]
 fn python_docstring_code_retains_each_call_at_its_authored_bytes() {
     for (first, nested, later) in [("blend", "resolve", "rest"), ("shape", "decode", "drain")] {
         let source = format!(

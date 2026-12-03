@@ -172,6 +172,94 @@ fn renamed_plain_entry_preserves_deferred_imports_without_qualifying_their_calls
 }
 
 #[test]
+fn python_docstrings_bind_written_callables_without_crossing_transcript_shadowing() {
+    let lf = r#"def examples():
+    """
+    >>> Maker(1)
+    >>> Maker = replacement
+    >>> Maker(2)
+    """
+
+def new_transcript():
+    """
+    >>> Maker(3)
+    >>> globals()["Maker"] = replacement
+    >>> Maker(4)
+    """
+
+class Maker:
+    pass
+"#;
+    for source in [lf.to_owned(), lf.replace('\n', "\r\n")] {
+        let analyzed = output(source.as_bytes());
+        let document = analyzed.document();
+        let at = |marker: &str, prefix: &str, name: &str, role| {
+            let low = (source.find(marker).unwrap() + prefix.len()) as u64;
+            let high = low + name.len() as u64;
+            let mut rows = document.occurrences.iter().filter(|row| {
+                row.role == role
+                    && row.source.span().start_byte() == low
+                    && row.source.span().end_byte() == high
+            });
+            let first = rows
+                .next()
+                .expect("a single occurrence at the written span");
+            assert!(rows.next().is_none());
+            first
+        };
+        let maker = at(
+            "class Maker:",
+            "class ",
+            "Maker",
+            OccurrenceRole::Definition,
+        );
+        let OccurrenceTarget::Resolved { symbol } = maker.target else {
+            panic!("expected written class entity")
+        };
+        for (marker, owner, wanted) in [
+            (">>> Maker(1)", "examples", true),
+            (">>> Maker(2)", "examples", false),
+            (">>> Maker(3)", "new_transcript", true),
+            (">>> Maker(4)", "new_transcript", false),
+        ] {
+            let call = at(marker, ">>> ", "Maker", OccurrenceRole::CallSite);
+            let definition = at(
+                &format!("def {owner}("),
+                "def ",
+                owner,
+                OccurrenceRole::Definition,
+            );
+            let OccurrenceTarget::Resolved { symbol: owner } = definition.target else {
+                panic!("expected written docstring owner")
+            };
+            assert_eq!(call.enclosing, Some(owner), "{marker}");
+            let edges: Vec<_> = document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Calls
+                        && edge.subject == RelationEndpoint::Occurrence(call.id)
+                })
+                .collect();
+            if wanted {
+                assert_eq!(call.target, maker.target, "{marker}");
+                let [edge] = edges.as_slice() else {
+                    panic!("expected a single call edge for {marker}")
+                };
+                assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+                assert_eq!(edge.evidence.source.as_ref(), Some(&call.source));
+            } else {
+                assert!(
+                    matches!(call.target, OccurrenceTarget::Unresolved { .. }),
+                    "{marker}"
+                );
+                assert!(edges.is_empty(), "{marker}");
+            }
+        }
+    }
+}
+
+#[test]
 fn competing_names_evaluation_star_dynamic_and_nonmodule_uses_remain_unproven() {
     let sources: &[&[u8]] = &[
         b"def run(): pass\nrun = other\nif __name__ == '__main__': run()\n",

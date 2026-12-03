@@ -12,6 +12,7 @@ use tree_sitter::Node;
 pub(super) struct ModuleBindings {
     complete: bool,
     unknown: bool,
+    copied_namespace: bool,
     bindings: HashMap<NameKey, u8>,
     directives: HashMap<usize, Directives>,
     callables: HashMap<NameKey, usize>,
@@ -55,6 +56,14 @@ enum Pass {
 }
 
 impl ModuleBindings {
+    pub(super) fn empty_copied_namespace() -> Self {
+        Self {
+            complete: true,
+            copied_namespace: true,
+            ..Self::default()
+        }
+    }
+
     /// Admit one written binder only when ownership and uniqueness are complete.
     pub(super) fn is_unique(&self, key: NameKey) -> bool {
         self.complete && !self.unknown && self.bindings.get(&key) == Some(&1)
@@ -94,8 +103,54 @@ impl ModuleBindings {
         root: Node<'_>,
         cancel: &Cancellation,
     ) -> Result<Self, AdapterError> {
+        Self::scan(cache, root, false, cancel)
+    }
+
+    pub(super) fn copied_namespace(
+        cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        Self::scan(cache, root, true, cancel)
+    }
+
+    pub(super) fn knows_callable(&self, key: NameKey) -> bool {
+        self.is_unique(key) && self.callables.contains_key(&key)
+    }
+
+    pub(super) fn can_read_original_binding(&self, key: NameKey) -> bool {
+        self.complete && !self.unknown && !self.bindings.contains_key(&key)
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.complete = false;
+    }
+
+    pub(super) fn merge_written_names(
+        &mut self,
+        incoming: Self,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        self.complete &= incoming.complete;
+        self.unknown |= incoming.unknown;
+        for key in incoming.bindings.into_keys() {
+            cancel.check()?;
+            self.record_binding(key)?;
+        }
+        Ok(())
+    }
+
+    fn scan(
+        cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
+        copied_namespace: bool,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
         cancel.check()?;
-        let mut proof = Self::default();
+        let mut proof = Self {
+            copied_namespace,
+            ..Self::default()
+        };
         if !cache.complete
             || root.kind() != "module"
             || root.parent().is_some()
@@ -109,7 +164,9 @@ impl ModuleBindings {
             return Ok(proof);
         }
         // A later global statement governs earlier writes in the same scope.
-        proof.walk(cache, root, Pass::Directives, cancel)?;
+        if !copied_namespace {
+            proof.walk(cache, root, Pass::Directives, cancel)?;
+        }
         if !proof.unknown && !cache.exhausted() {
             proof.walk(cache, root, Pass::Bindings, cancel)?;
         }
@@ -425,6 +482,16 @@ impl ModuleBindings {
         target: Target,
         cancel: &Cancellation,
     ) -> Result<(), AdapterError> {
+        if self.copied_namespace {
+            // Treat a competing written name as opaque without executing the
+            // surrounding code or following references between namespaces.
+            if let Some(key) = cache.key(node, cancel)? {
+                self.record_binding(key)?;
+            } else {
+                self.unknown = true;
+            }
+            return Ok(());
+        }
         let Some(owner) = Self::owner(cache, node, target, cancel)? else {
             return Ok(());
         };
@@ -466,6 +533,10 @@ impl ModuleBindings {
             }
             return Ok(());
         }
+        self.record_binding(key)
+    }
+
+    fn record_binding(&mut self, key: NameKey) -> Result<(), AdapterError> {
         self.bindings
             .try_reserve(1)
             .map_err(|_| SinkError::AllocationFailed)?;
@@ -484,7 +555,10 @@ impl ModuleBindings {
         let Some(parent) = declaration.parent() else {
             return Ok(());
         };
-        if parent.kind() != "module" {
+        if parent.kind() != "module"
+            || (self.copied_namespace
+                && declaration.child_by_field_name("type_parameters").is_some())
+        {
             return Ok(());
         }
         if let Some(key) = cache.key(name, cancel)? {
@@ -493,7 +567,7 @@ impl ModuleBindings {
                 .map_err(|_| SinkError::AllocationFailed)?;
             self.callables.insert(key, declaration.end_byte());
         }
-        if declaration.kind() != "function_definition" {
+        if self.copied_namespace || declaration.kind() != "function_definition" {
             return Ok(());
         }
         let Some(parameters) = declaration.child_by_field_name("parameters") else {
@@ -857,6 +931,11 @@ impl ModuleBindings {
         cancel: &Cancellation,
     ) -> Result<(), AdapterError> {
         match node.kind() {
+            "type_alias_statement" | "wildcard_import" | "exec_statement"
+                if self.copied_namespace =>
+            {
+                self.unknown = true;
+            }
             "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
                 if let Some(left) = node.child_by_field_name("left") {
                     self.target(cache, left, Target::Ordinary, cancel)?;
@@ -923,10 +1002,20 @@ impl ModuleBindings {
                 self.imports(cache, node, cancel)?;
             }
             "identifier"
-                if cache
-                    .source
-                    .get(node.byte_range())
-                    .is_some_and(|raw| [b"exec".as_slice(), b"eval"].contains(&raw)) =>
+                if cache.source.get(node.byte_range()).is_some_and(|raw| {
+                    [b"exec".as_slice(), b"eval"].contains(&raw)
+                        || (self.copied_namespace
+                            && [
+                                b"globals".as_slice(),
+                                b"locals",
+                                b"vars",
+                                b"__import__",
+                                b"__dict__",
+                                b"setattr",
+                                b"delattr",
+                            ]
+                            .contains(&raw))
+                }) =>
             {
                 self.unknown = true;
             }

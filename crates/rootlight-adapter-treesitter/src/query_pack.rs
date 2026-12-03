@@ -127,6 +127,7 @@ mod protobuf;
 mod pug;
 mod python_parameters;
 mod python_variables;
+pub(crate) use python_variables::PythonDoctestNamespace;
 mod python_written_effects;
 mod q;
 mod qml;
