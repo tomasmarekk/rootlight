@@ -2487,6 +2487,7 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
         "ruby.formal_receiver.reference"
             | "ruby.unproven_formal_receiver.reference"
             | "python.parameter_body.reference"
+            | "python.parameter_assignment_write.reference"
             | "python.module_read.reference"
             | "python.module_function.reference"
             | "python.module_binding_unavailable.reference"
@@ -4492,6 +4493,10 @@ mod python_parameter_source_tests {
         };
         for (label, role) in [
             ("python.parameter_body.reference", OccurrenceRole::Reference),
+            (
+                "python.parameter_assignment_write.reference",
+                OccurrenceRole::Write,
+            ),
             ("python.module_read.reference", OccurrenceRole::Reference),
             ("python.local_read.reference", OccurrenceRole::Reference),
             ("python.local_value_read.reference", OccurrenceRole::Read),

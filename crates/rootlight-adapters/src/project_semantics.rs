@@ -1526,6 +1526,7 @@ fn is_identity_capture_fact(fact: &SyntaxFact) -> bool {
             | "typescript.computed_method_evaluation.signature"
             | PARAMETER_PROPERTY_SIGNATURE
             | STATIC_CLASS_FIELD_SIGNATURE
+            | PYTHON_FORMAL_WRITE
     ) || rootlight_adapter_sdk::is_python_scope_target_marker(fact)
         || rootlight_adapter_sdk::python_scope_binding_role(fact.syntax_kind().as_str()).is_some()
 }
@@ -2102,7 +2103,9 @@ const COMPUTED_METHOD_DECLARATION: &str = "typescript.computed_source_method.dec
 const COMPUTED_METHOD_DEFINITION: &str = "typescript.computed_source_method.definition";
 const QUOTED_INTERFACE_DEFINITION: &str = "typescript.interface_property.string.definition";
 const PYTHON_FORMAL_REFERENCE: &str = "python.parameter_body.reference";
+const PYTHON_FORMAL_WRITE: &str = "python.parameter_assignment_write.reference";
 const PYTHON_WRITTEN_NAME_LOAD: &str = "python.written_name_load.reference";
+const PYTHON_AUGMENTED_TARGET_LOAD: &str = "python.augmented_target_load.reference";
 /// A grammar-selected Python import binding or written alias.
 pub const PYTHON_IMPORT_BINDING: &str = "python.import_binding.reference";
 /// A Python directive retained at the exact span parsed by the project producer.
@@ -2213,7 +2216,9 @@ impl PythonLocalTarget {
         };
         (occurrence.role == OccurrenceRole::Reference
             || (occurrence.role == OccurrenceRole::Read
-                && occurrence.syntax_kind == "python.local_value_read.reference"))
+                && occurrence.syntax_kind == "python.local_value_read.reference")
+            || (occurrence.role == OccurrenceRole::Write
+                && occurrence.syntax_kind == PYTHON_FORMAL_WRITE))
             && occurrence.qualifier.is_none()
             && occurrence.spelling_hash == content_hash(occurrence.name.as_bytes())
             && same_frame(&self.source)
@@ -6006,8 +6011,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         for index in 0..self.occurrences.len() {
             check_periodically(index, self.cancellation)?;
             let draft = self.occurrences[index].clone();
-            if draft.syntax_kind == PYTHON_WRITTEN_NAME_LOAD
-                && python_bound_reads.contains(&draft.source.span())
+            if matches!(
+                draft.syntax_kind.as_str(),
+                PYTHON_WRITTEN_NAME_LOAD | PYTHON_AUGMENTED_TARGET_LOAD
+            ) && python_bound_reads.contains(&draft.source.span())
             {
                 continue;
             }
@@ -7877,7 +7884,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             });
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
-            && occurrence.syntax_kind == PYTHON_FORMAL_REFERENCE
+            && matches!(
+                (occurrence.role, occurrence.syntax_kind.as_str()),
+                (OccurrenceRole::Reference, PYTHON_FORMAL_REFERENCE)
+                    | (OccurrenceRole::Write, PYTHON_FORMAL_WRITE)
+            )
         {
             return Ok(ResolutionCandidates {
                 symbols: self.python_formal_target(occurrence).into_iter().collect(),
@@ -8701,8 +8712,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 RelationPredicate::UsesType
             }
             OccurrenceRole::Write
-                if occurrence.syntax_kind == "python.written_store.reference"
-                    || scoped_role == Some(OccurrenceRole::Write) =>
+                if matches!(
+                    occurrence.syntax_kind.as_str(),
+                    "python.written_store.reference" | PYTHON_FORMAL_WRITE
+                ) || scoped_role == Some(OccurrenceRole::Write) =>
             {
                 RelationPredicate::Writes
             }
@@ -9906,8 +9919,8 @@ fn select_unique_syntax_fact<'a>(facts: &[&'a SyntaxFact]) -> Option<&'a SyntaxF
 
 fn python_written_effect_role(label: &str) -> Option<OccurrenceRole> {
     match label {
-        "python.written_store.reference" => Some(OccurrenceRole::Write),
-        "python.augmented_target_load.reference"
+        "python.written_store.reference" | PYTHON_FORMAL_WRITE => Some(OccurrenceRole::Write),
+        PYTHON_AUGMENTED_TARGET_LOAD
         | "python.written_expression_load.reference"
         | PYTHON_WRITTEN_NAME_LOAD
         | "python.local_value_read.reference" => Some(OccurrenceRole::Read),

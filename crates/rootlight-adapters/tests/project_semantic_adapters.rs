@@ -2838,6 +2838,90 @@ fn python_initialization_retains_definition_and_exact_write_at_the_same_span() {
 }
 
 #[test]
+fn python_project_parameter_assignments_keep_exact_roles_and_targets() {
+    let source = concat!(
+        "def adjust(count, record):\n",
+        "    (count, spare) = (2, 3)\n",
+        "    (count) += 4\n",
+        "    record.count = spare\n",
+        "    return count\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["limits.py", "runner.py"],
+        ["count = 9\n", source],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let owner = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.display_name == "adjust")
+        .expect("written function");
+    let target = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Parameter && entity.display_name == "count")
+        .expect("written parameter");
+    let file = fixture.sources[1].span().file();
+    for (marker, roles) in [
+        ("(count, spare)", &[OccurrenceRole::Write][..]),
+        (
+            "(count) +=",
+            &[
+                OccurrenceRole::Write,
+                OccurrenceRole::Read,
+                OccurrenceRole::Reference,
+            ],
+        ),
+    ] {
+        let start = source.find(marker).unwrap() + 1;
+        let written = span(file, start, start + "count".len());
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| site.source.span() == written)
+            .collect::<Vec<_>>();
+        assert_eq!(sites.len(), roles.len(), "{marker}: {sites:?}");
+        for role in roles {
+            let mut matching = sites.iter().copied().filter(|site| site.role == *role);
+            let site = matching.next().expect("written parameter effect");
+            assert!(matching.next().is_none(), "{marker} duplicated {role:?}");
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: target.id }
+            );
+            assert_eq!(site.enclosing, Some(owner.id));
+            let (subject, predicate) = match role {
+                OccurrenceRole::Read => (
+                    rootlight_ir::RelationEndpoint::Entity(owner.id),
+                    RelationPredicate::Reads,
+                ),
+                OccurrenceRole::Write => (
+                    rootlight_ir::RelationEndpoint::Occurrence(site.id),
+                    RelationPredicate::Writes,
+                ),
+                _ => (
+                    rootlight_ir::RelationEndpoint::Occurrence(site.id),
+                    RelationPredicate::RefersTo,
+                ),
+            };
+            assert!(document.relations.iter().any(|edge| {
+                edge.subject == subject
+                    && edge.predicate == predicate
+                    && edge.object == rootlight_ir::RelationEndpoint::Entity(target.id)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+    }
+    let member = source.find("record.count").unwrap() + "record.".len();
+    assert!(!document.occurrences.iter().any(|site| {
+        site.source.span() == span(file, member, member + "count".len())
+            && site.target == (OccurrenceTarget::Resolved { symbol: target.id })
+    }));
+}
+
+#[test]
 fn python_formal_reads_in_index_and_control_flow_keep_their_binding() {
     for (receiver, bound) in [("values", "limit"), ("samples", "end_at")] {
         let source = format!(
