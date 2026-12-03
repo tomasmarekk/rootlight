@@ -56,11 +56,20 @@ pub fn python_captured_formal_role(label: &str) -> Option<OccurrenceRole> {
     }
 }
 
+/// Identify reads that need an enclosing function's written binding.
+pub fn python_captured_binding_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.captured_local_read.reference" => Some(OccurrenceRole::Reference),
+        "python.captured_local_value_read.reference" => Some(OccurrenceRole::Read),
+        _ => python_captured_formal_role(label),
+    }
+}
+
 /// Identify source roles that require a native Python scope witness.
 pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
     python_scope_directive_role(label)
         .or_else(|| python_type_parameter_use_role(label))
-        .or_else(|| python_captured_formal_role(label))
+        .or_else(|| python_captured_binding_role(label))
         .or_else(|| comprehension_binding_role(label))
         .or_else(|| function_local_binding_role(label))
         .or_else(|| module_context_binding_role(label))
@@ -257,10 +266,10 @@ fn scope_targets<'src>(
         && facts
             .iter()
             .any(|fact| function_local_binding_role(fact.syntax_kind().as_str()).is_some());
-    let has_captured_formals = expression_bindings
+    let has_captured_bindings = expression_bindings
         && facts
             .iter()
-            .any(|fact| python_captured_formal_role(fact.syntax_kind().as_str()).is_some());
+            .any(|fact| python_captured_binding_role(fact.syntax_kind().as_str()).is_some());
     let has_expression_bindings = has_function_bindings
         || (expression_bindings
             && facts
@@ -316,7 +325,7 @@ fn scope_targets<'src>(
         {
             unique(&mut definitions, span, fact)?;
         } else if fact.kind() == SyntaxFactKind::Signature
-            && ((has_function_bindings || has_module_bindings || has_captured_formals)
+            && ((has_function_bindings || has_module_bindings || has_captured_bindings)
                 && fact.syntax_kind().as_str() == "python.function_body.scope_type"
                 || has_module_bindings
                     && matches!(
@@ -333,7 +342,7 @@ fn scope_targets<'src>(
         }
     }
     let mut formal_names = HashMap::new();
-    if has_captured_formals {
+    if has_captured_bindings {
         for fact in facts {
             cancel.check()?;
             if fact.kind() == SyntaxFactKind::Occurrence
@@ -374,8 +383,8 @@ fn scope_targets<'src>(
         let type_use = expression_bindings
             .then(|| python_type_parameter_use_role(label))
             .flatten();
-        let captured = has_captured_formals
-            .then(|| python_captured_formal_role(label))
+        let captured = has_captured_bindings
+            .then(|| python_captured_binding_role(label))
             .flatten();
         let comprehension = scopes
             .as_ref()
@@ -418,11 +427,8 @@ fn scope_targets<'src>(
             }
             binding
         };
-        let names = if captured.is_some() {
-            &formal_names
-        } else {
-            &definitions
-        };
+        let formal = captured.is_some() && python_captured_formal_role(label).is_some();
+        let names = if formal { &formal_names } else { &definitions };
         let Some(Some(name)) = names.get(&binding) else {
             continue;
         };
@@ -436,8 +442,19 @@ fn scope_targets<'src>(
         );
         let (expected_declaration, expected_name) = if type_use.is_some() {
             (TYPE_PARAMETER, TYPE_PARAMETER_NAME)
-        } else if captured.is_some() {
+        } else if formal {
             (FORMAL, FORMAL_NAME)
+        } else if captured.is_some() {
+            (
+                if declaration.syntax_kind().as_str()
+                    == "python.enclosing_assignment_variable.declaration"
+                {
+                    "python.enclosing_assignment_variable.declaration"
+                } else {
+                    "python.local_variable.declaration"
+                },
+                "python.local_variable_name.definition",
+            )
         } else if comprehension.is_some() {
             (ITERATION_VARIABLE, ITERATION_NAME)
         } else if matches!(label, REPEATED_INITIAL_WRITE | REPEATED_UPDATE) {
@@ -470,7 +487,7 @@ fn scope_targets<'src>(
             || name.syntax_kind().as_str() != expected_name
             || var.file() != binding.file()
             || var.start_byte() > binding.start_byte()
-            || (captured.is_none() && var.start_byte() != binding.start_byte())
+            || (!formal && var.start_byte() != binding.start_byte())
             || var.end_byte() < binding.end_byte()
         {
             continue;

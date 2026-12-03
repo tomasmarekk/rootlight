@@ -5098,6 +5098,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 "python.local_read.reference"
                                     | "python.local_iteration_read.reference"
                                     | "python.captured_formal_read.reference"
+                                    | "python.captured_local_read.reference"
                                     | PYTHON_FORMAL_REFERENCE
                             )
                             || (self.analyzer.language == SemanticProjectLanguage::Go

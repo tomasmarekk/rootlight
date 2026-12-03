@@ -38,6 +38,86 @@ fn output(bytes: &[u8]) -> AnalysisOutput {
 }
 
 #[test]
+fn nested_python_functions_read_their_enclosing_assignment_slots() {
+    let source = "def speed():\n    return 99\n\ndef run(value):\n    speed: int = value + 1\n    if (limit := value * 2):\n        def forward():\n            class Window:\n                speed = 42\n                def next_value(self):\n                    return speed + limit\n            return Window\n        return forward\n    return None\n\ndef wall():\n    speed = 5\n    def intermediate():\n        speed = 7\n        def reader():\n            return speed\n        return reader\n    return intermediate\n";
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    for (name, definition, binding_owner, prefix, reader) in [
+        ("speed", "speed: int", "run", "return ", "next_value"),
+        ("limit", "limit :=", "run", "return speed + ", "next_value"),
+        ("speed", "speed = 7", "intermediate", "return ", "reader"),
+    ] {
+        let binding = source.find(definition).unwrap() as u64;
+        let reader = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.canonical_name == reader
+                    && matches!(entity.kind, EntityKind::Function | EntityKind::Method)
+            })
+            .unwrap();
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.canonical_name == binding_owner && entity.kind == EntityKind::Function
+            })
+            .unwrap();
+        let variable = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span().start_byte() == binding
+                    && site.source.span().end_byte() == binding + name.len() as u64
+            })
+            .unwrap();
+        let OccurrenceTarget::Resolved { symbol } = variable.target else {
+            panic!("written variable lacks a symbol");
+        };
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == symbol
+                && entity.kind == EntityKind::Variable
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner.id))
+        }));
+        let reader_start = reader.evidence.source.as_ref().unwrap().span().start_byte() as usize;
+        let written_read = format!("{prefix}{name}");
+        let start = (reader_start
+            + source[reader_start..].find(&written_read).unwrap()
+            + prefix.len()) as u64;
+        for (role, predicate) in [
+            (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+            (OccurrenceRole::Read, RelationPredicate::Reads),
+        ] {
+            let mut rows = document.occurrences.iter().filter(|site| {
+                site.role == role
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + name.len() as u64
+            });
+            let site = rows.next().expect("written closure read");
+            assert!(rows.next().is_none());
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol },
+                "{role:?} of {name}"
+            );
+            assert_eq!(site.enclosing, Some(reader.id));
+            let subject = if role == OccurrenceRole::Read {
+                RelationEndpoint::Entity(reader.id)
+            } else {
+                RelationEndpoint::Occurrence(site.id)
+            };
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == predicate
+                    && edge.subject == subject
+                    && edge.object == RelationEndpoint::Entity(symbol)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+    }
+}
+
+#[test]
 fn ordinary_function_locals_keep_distinct_function_owned_definitions() {
     let source = b"def first(seed):\n    value = seed + 1\n    return value\n\ndef second(seed):\n    value = seed + 2\n    return value\n";
     let result = output(source);

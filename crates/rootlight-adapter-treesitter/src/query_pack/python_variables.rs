@@ -22,6 +22,12 @@ enum EvaluationScope<'tree> {
     Comprehension(Node<'tree>),
 }
 
+#[derive(Clone, Copy)]
+enum CapturedBinding {
+    Formal(usize),
+    Variable(usize),
+}
+
 fn spelling_key(
     raw: &[u8],
     mut step: impl FnMut() -> Result<bool, AdapterError>,
@@ -1768,12 +1774,12 @@ impl<'source> CaptureCache<'source> {
         Ok(())
     }
 
-    fn captured_formal(
+    fn captured_binding(
         &mut self,
         root: Node<'_>,
         name: Node<'_>,
         cancel: &Cancellation,
-    ) -> Result<Option<usize>, AdapterError> {
+    ) -> Result<Option<CapturedBinding>, AdapterError> {
         let Some(mut function) = self.local_owner(name, cancel)? else {
             return Ok(None);
         };
@@ -1790,8 +1796,13 @@ impl<'source> CaptureCache<'source> {
             else {
                 return Ok(None);
             };
-            if outer && let Some(binding) = locals.proof.written_formal(key) {
-                return Ok(Some(binding));
+            if outer {
+                if let Some(binding) = locals.proof.written_formal(key) {
+                    return Ok(Some(CapturedBinding::Formal(binding)));
+                }
+                if let Some((binding, _)) = locals.proof.unique_written_assignment(key) {
+                    return Ok(Some(CapturedBinding::Variable(binding)));
+                }
             }
             if !locals.proof.can_read_original_binding(key) {
                 return Ok(None);
@@ -1816,7 +1827,7 @@ impl<'source> CaptureCache<'source> {
         }
     }
 
-    fn refine_captured_formal(
+    fn refine_captured_binding(
         &mut self,
         root: Node<'_>,
         node: Node<'_>,
@@ -1832,13 +1843,28 @@ impl<'source> CaptureCache<'source> {
         {
             return Ok(None);
         }
-        let Some(binding) = self.captured_formal(root, node, cancel)? else {
+        let Some(binding) = self.captured_binding(root, node, cancel)? else {
             return Ok(None);
         };
-        match role {
-            StructuralRole::Scope => Self::mark_scope_target(candidate, node, binding),
-            StructuralRole::Reference => candidate.syntax = "python.captured_formal_read",
-            StructuralRole::Call => candidate.syntax = "python.parameter_callee",
+        match (role, binding) {
+            (
+                StructuralRole::Scope,
+                CapturedBinding::Formal(start) | CapturedBinding::Variable(start),
+            ) => {
+                Self::mark_scope_target(candidate, node, start);
+            }
+            (StructuralRole::Reference, CapturedBinding::Formal(_)) => {
+                candidate.syntax = "python.captured_formal_read";
+            }
+            (StructuralRole::Reference, CapturedBinding::Variable(_)) => {
+                candidate.syntax = "python.captured_local_read";
+            }
+            (StructuralRole::Call, CapturedBinding::Formal(_)) => {
+                candidate.syntax = "python.parameter_callee";
+            }
+            (StructuralRole::Call, CapturedBinding::Variable(_)) => {
+                candidate.syntax = "python.local_call_unavailable";
+            }
             _ => return Ok(None),
         }
         candidate.required = true;
@@ -2206,7 +2232,7 @@ impl<'source> CaptureCache<'source> {
         let mut decision =
             self.refine_local(root, node, StructuralRole::Reference, &mut witness, cancel)?;
         if decision.is_none() {
-            decision = self.refine_captured_formal(
+            decision = self.refine_captured_binding(
                 root,
                 node,
                 StructuralRole::Reference,
@@ -2227,6 +2253,7 @@ impl<'source> CaptureCache<'source> {
             && let Some(syntax) = match witness.syntax {
                 "python.local_read" => Some("python.local_value_read"),
                 "python.captured_formal_read" => Some("python.captured_formal_value_read"),
+                "python.captured_local_read" => Some("python.captured_local_value_read"),
                 "python.local_iteration_read" => Some("python.local_iteration_value_read"),
                 "python.module_context_read" | "python.module_read" => {
                     Some("python.module_context_value_read")
@@ -2268,7 +2295,7 @@ impl<'source> CaptureCache<'source> {
         if let Some(keep) = self.refine_local(root, node, role, candidate, cancel)? {
             return Ok(keep);
         }
-        if let Some(keep) = self.refine_captured_formal(root, node, role, candidate, cancel)? {
+        if let Some(keep) = self.refine_captured_binding(root, node, role, candidate, cancel)? {
             return Ok(keep);
         }
         if let Some(keep) = self.refine_module_context_use(root, node, role, candidate, cancel)? {

@@ -2922,17 +2922,27 @@ fn python_project_parameter_assignments_keep_exact_roles_and_targets() {
 }
 
 #[test]
-fn python_project_captured_formals_keep_a_lexical_target_without_claiming_dispatch() {
-    let source = concat!(
-        "def factory(task):\n",
-        "    def schedule(delay):\n",
-        "        calculated = task(delay)\n",
-        "        return calculated\n",
-        "    return schedule\n",
+fn python_project_captured_bindings_keep_a_lexical_target_without_claiming_dispatch() {
+    check_python_project_captured_binding("def factory(task):\n", EntityKind::Parameter);
+    check_python_project_captured_binding(
+        "def factory(handler):\n    task = handler\n",
+        EntityKind::Variable,
+    );
+}
+
+fn check_python_project_captured_binding(header: &str, binding_kind: EntityKind) {
+    let source = format!(
+        "{header}{}",
+        concat!(
+            "    def schedule(delay):\n",
+            "        calculated = task(delay)\n",
+            "        return calculated\n",
+            "    return schedule\n",
+        )
     );
     let fixture = ProjectFixture::new(
         ["other.py", "runner.py"],
-        ["def task(delay):\n    return delay\n", source],
+        ["def task(delay):\n    return delay\n", source.as_str()],
         SemanticProjectLanguage::Python,
     );
     let output = analyze_with_real_parser(&fixture);
@@ -2942,11 +2952,11 @@ fn python_project_captured_formals_keep_a_lexical_target_without_claiming_dispat
         .iter()
         .find(|entity| entity.kind == EntityKind::Function && entity.display_name == "schedule")
         .expect("written reader");
-    let parameter = document
+    let binding = document
         .entities
         .iter()
-        .find(|entity| entity.kind == EntityKind::Parameter && entity.display_name == "task")
-        .expect("written outer parameter");
+        .find(|entity| entity.kind == binding_kind && entity.display_name == "task")
+        .expect("written enclosing binding");
     let start = source.find("task(delay)").unwrap();
     let read = span(
         fixture.sources[1].span().file(),
@@ -2969,9 +2979,7 @@ fn python_project_captured_formals_keep_a_lexical_target_without_claiming_dispat
         assert_eq!(site.enclosing, Some(owner.id));
         assert_eq!(
             site.target,
-            OccurrenceTarget::Resolved {
-                symbol: parameter.id
-            }
+            OccurrenceTarget::Resolved { symbol: binding.id }
         );
         let subject = if role == OccurrenceRole::Read {
             rootlight_ir::RelationEndpoint::Entity(owner.id)
@@ -2981,14 +2989,14 @@ fn python_project_captured_formals_keep_a_lexical_target_without_claiming_dispat
         assert!(document.relations.iter().any(|edge| {
             edge.predicate == predicate
                 && edge.subject == subject
-                && edge.object == rootlight_ir::RelationEndpoint::Entity(parameter.id)
+                && edge.object == rootlight_ir::RelationEndpoint::Entity(binding.id)
                 && edge.evidence.source.as_ref() == Some(&site.source)
         }));
     }
     let call = sites
         .iter()
         .find(|site| site.role == OccurrenceRole::CallSite)
-        .expect("written call through a captured parameter");
+        .expect("written call through an enclosing binding");
     assert_eq!(call.enclosing, Some(owner.id));
     assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
     assert!(!document.relations.iter().any(|edge| {

@@ -6204,7 +6204,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             fact.syntax_kind().as_str(),
                         )
                         .is_some()
-                            || rootlight_adapter_sdk::python_captured_formal_role(
+                            || rootlight_adapter_sdk::python_captured_binding_role(
                                 fact.syntax_kind().as_str(),
                             )
                             .is_some()
