@@ -1,4 +1,4 @@
-//! Emit written target positions independent of runtime assignment or dispatch.
+//! Emit written assignment and expression-use positions from the native tree.
 
 use rootlight_adapter_sdk::AdapterError;
 use rootlight_cancel::Cancellation;
@@ -75,6 +75,12 @@ pub(super) fn record(
     cancellation: &Cancellation,
     emit: &mut impl FnMut(QueryCandidate) -> Result<(), AdapterError>,
 ) -> Result<(), AdapterError> {
+    if matches!(
+        statement.kind(),
+        "attribute" | "member_type" | "subscript" | "generic_type" | "dotted_name"
+    ) {
+        return record_expression_read(statement, cancellation, emit);
+    }
     if statement.kind() == "case_clause" {
         let mut cursor = statement.walk();
         for pattern in statement.named_children(&mut cursor) {
@@ -113,6 +119,89 @@ pub(super) fn record(
         cancellation,
         emit,
     )
+}
+
+fn record_expression_read(
+    expression: Node<'_>,
+    cancellation: &Cancellation,
+    emit: &mut impl FnMut(QueryCandidate) -> Result<(), AdapterError>,
+) -> Result<(), AdapterError> {
+    if expression.has_error() || expression.is_missing() {
+        return Ok(());
+    }
+    if expression.kind() == "dotted_name" {
+        if expression.parent().is_some_and(|parent| {
+            matches!(
+                parent.kind(),
+                "case_pattern"
+                    | "class_pattern"
+                    | "union_pattern"
+                    | "dict_pattern"
+                    | "keyword_pattern"
+            )
+        }) {
+            let mut cursor = expression.walk();
+            for name in expression
+                .named_children(&mut cursor)
+                .filter(|child| child.kind() == "identifier")
+                .skip(1)
+            {
+                cancellation.check()?;
+                emit(capture(name, "python.written_expression_load"))?;
+            }
+        }
+        return Ok(());
+    }
+    if !evaluates_as_read(expression, cancellation)? {
+        return Ok(());
+    }
+    let site = match expression.kind() {
+        "attribute" => expression.child_by_field_name("attribute"),
+        "member_type" => {
+            let mut cursor = expression.walk();
+            expression
+                .named_children(&mut cursor)
+                .find(|member| member.kind() == "identifier")
+        }
+        _ => Some(expression),
+    };
+    if let Some(site) = site {
+        emit(capture(site, "python.written_expression_load"))?;
+    }
+    Ok(())
+}
+
+fn evaluates_as_read(
+    mut node: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    while let Some(parent) = node.parent() {
+        cancellation.check()?;
+        match parent.kind() {
+            "assignment"
+            | "augmented_assignment"
+            | "for_statement"
+            | "for_in_clause"
+            | "type_alias_statement" => return Ok(parent.child_by_field_name("left") != Some(node)),
+            "delete_statement" => return Ok(false),
+            "as_pattern" => return Ok(parent.child_by_field_name("alias") != Some(node)),
+            "type"
+            | "expression_list"
+            | "pattern_list"
+            | "tuple_pattern"
+            | "list_pattern"
+            | "list_splat_pattern"
+            | "tuple"
+            | "list"
+            | "list_splat"
+            | "parenthesized_expression"
+            | "as_pattern_target" => node = parent,
+            // A receiver or index inside another expression is evaluated even
+            // when the outer attribute or subscription is a binding target.
+            _ => return Ok(true),
+        }
+    }
+    Ok(true)
 }
 
 fn walk_targets<'tree>(

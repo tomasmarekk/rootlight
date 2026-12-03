@@ -2044,6 +2044,30 @@ fn python_symbol_identity_matches_structural_and_project_analysis() {
 }
 
 #[test]
+fn python_body_effects_do_not_split_written_callable_ids() {
+    for (name, value) in [("combine", "part"), ("aggregate", "sample")] {
+        let source = format!(
+            "def {name}({value}: int) -> list[int]:\n    \
+             total = 0\n    for unit in range({value}):\n        total += unit\n    \
+             return [unit for unit in range(total)]\n"
+        );
+        let fixture = ProjectFixture::new(
+            ["projection.py"],
+            [source.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        assert_real_parser_symbol_identity(
+            &fixture,
+            "python",
+            &[
+                (EntityKind::Function, name),
+                (EntityKind::Closure, "<listcomp>"),
+            ],
+        );
+    }
+}
+
+#[test]
 fn rust_impl_method_identity_matches_structural_and_project_analysis() {
     let fixture = ProjectFixture::new(
         ["src/lib.rs", "src/other.rs"],
@@ -2687,7 +2711,6 @@ fn python_written_effect_positions_distinguish_assignments_and_annotation_only()
         ("as full:", "full", Some(owner("update")), false),
         ("case Record", "Record", None, false),
         ("field=captured", "field", None, false),
-        ("Meta.key:", "key", None, false),
         ("case _:", "_", None, false),
         ("untouched: int", "untouched", None, false),
         ("plain: int", "plain", None, false),
@@ -2733,6 +2756,18 @@ fn python_written_effect_positions_distinguish_assignments_and_annotation_only()
             }
         }
     }
+    let mapping_key = source.find("Meta.key:").unwrap() + "Meta.".len();
+    let file = fixture.sources[0].span().file();
+    let effects = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write)
+                && site.source.span() == span(file, mapping_key, mapping_key + "key".len())
+        })
+        .map(|site| (site.role, site.enclosing))
+        .collect::<Vec<_>>();
+    assert_eq!(effects, [(OccurrenceRole::Read, Some(owner("update")))]);
 }
 
 #[test]
@@ -2967,9 +3002,9 @@ fn python_docstring_code_retains_each_call_at_its_authored_bytes() {
 
 #[test]
 fn python_lambda_parameters_keep_distinct_source_owners_and_reads() {
-    for (name, factor) in [("entry", 3), ("sample", 5)] {
+    for (name, body) in [("entry", "entry * 3"), ("sample", "f\"value-{sample}\"")] {
         let source = format!(
-            "def project(items, key=lambda {name}: {name} + 1):\n    return list(map(lambda {name}: {name} * {factor}, items))\n"
+            "def project(items, key=lambda {name}: {name} + 1):\n    return list(map(lambda {name}: {body}, items))\n"
         );
         let fixture = ProjectFixture::new(
             ["projection.py"],
@@ -3112,6 +3147,62 @@ fn python_comprehension_first_iterable_keeps_outer_evaluation_owner() {
         })
         .collect::<Vec<_>>();
     assert_eq!(owners, expected);
+}
+
+#[test]
+fn python_written_member_and_subscription_reads_exclude_binding_targets() {
+    for (receiver, item) in [("record", "item"), ("packet", "offset")] {
+        let source = format!(
+            "def inspect({receiver}, {item}: containers.Index):\n    \
+             {receiver}.items[{item}].assigned = {receiver}.entries[{item}].loaded\n    \
+             del {receiver}.items[{item}].removed\n    \
+             {receiver}.items[{item}].updated += 1\n    \
+             return {receiver}.items[{item}].returned\n"
+        );
+        let fixture = ProjectFixture::new(
+            ["inspection.py"],
+            [source.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let file = fixture.sources[0].span().file();
+        let document = output.document();
+        let expected = ["Index", "items", "entries", "loaded", "updated", "returned"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(
+                ["items", "entries"]
+                    .into_iter()
+                    .map(|name| format!("{receiver}.{name}[{item}]")),
+            );
+        for written in expected {
+            for (start, _) in source.match_indices(&written) {
+                let effect = span(file, start, start + written.len());
+                assert_eq!(
+                    document
+                        .occurrences
+                        .iter()
+                        .filter(
+                            |row| row.role == OccurrenceRole::Read && row.source.span() == effect
+                        )
+                        .count(),
+                    1,
+                    "{written} at {start}"
+                );
+            }
+        }
+        for written in ["assigned", "removed", "inspect"] {
+            let start = source.find(written).unwrap();
+            let effect = span(file, start, start + written.len());
+            assert!(
+                !document
+                    .occurrences
+                    .iter()
+                    .any(|row| row.role == OccurrenceRole::Read && row.source.span() == effect),
+                "{written}"
+            );
+        }
+    }
 }
 
 #[test]

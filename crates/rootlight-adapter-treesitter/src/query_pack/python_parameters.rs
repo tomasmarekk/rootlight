@@ -248,6 +248,7 @@ impl<'source> CaptureCache<'source> {
                             | "string_start"
                             | "string_content"
                             | "string_end"
+                            | "interpolation"
                             | "escape_sequence"
                             | "comment"
                     ))

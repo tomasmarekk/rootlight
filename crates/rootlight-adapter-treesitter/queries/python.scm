@@ -112,6 +112,11 @@
   (with_item)
   (except_clause)
   (case_clause)
+  (attribute)
+  (member_type)
+  (subscript)
+  (generic_type)
+  (dotted_name)
 ] @expression
 
 [(import_statement) (import_from_statement) (future_import_statement)] @import

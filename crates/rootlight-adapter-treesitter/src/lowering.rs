@@ -6220,6 +6220,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 // Preserve their fenced labels for independent source proof.
                 if resolution_text.is_none()
                     && !unproved_ecmascript_invocation(fact)
+                    && fact.syntax_kind().as_str() != "python.written_expression_load.reference"
                     && fact.syntax_kind().as_str() != bound_function_constructors::CALL
                     && fact.syntax_kind().as_str() != bash_calls::CALL
                     && fact.syntax_kind().as_str() != common_lisp_calls::CALL_HEAD
@@ -16909,6 +16910,9 @@ fn structural_resolution_text<'a>(
     terminal_call_name: Option<&'a str>,
     maximum_name_bytes: usize,
 ) -> Option<std::borrow::Cow<'a, str>> {
+    if fact.syntax_kind().as_str() == "python.written_expression_load.reference" {
+        return None;
+    }
     if markdown_imports::reference(fact) {
         return rootlight_adapter_sdk::canonical_ecmascript_identifier(text, maximum_name_bytes);
     }
@@ -19928,7 +19932,8 @@ fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
     if fact.kind() == SyntaxFactKind::Occurrence {
         match fact.syntax_kind().as_str() {
             "python.written_store.reference" => return Some(OccurrenceRole::Write),
-            "python.augmented_target_load.reference" => return Some(OccurrenceRole::Read),
+            "python.augmented_target_load.reference"
+            | "python.written_expression_load.reference" => return Some(OccurrenceRole::Read),
             _ => {}
         }
     }

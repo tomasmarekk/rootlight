@@ -2997,6 +2997,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 .or_default()
                                 .push(fact);
                         } else if is_symbol_signature_fact(fact)
+                            && (self.analyzer.language != SemanticProjectLanguage::Python
+                                || fact.syntax_kind().as_str() == "python.parameters.signature")
                             && typescript_signature_owner_matches(
                                 self.analyzer.language,
                                 fact,
@@ -9742,7 +9744,9 @@ fn select_unique_syntax_fact<'a>(facts: &[&'a SyntaxFact]) -> Option<&'a SyntaxF
 fn python_written_effect_role(label: &str) -> Option<OccurrenceRole> {
     match label {
         "python.written_store.reference" => Some(OccurrenceRole::Write),
-        "python.augmented_target_load.reference" => Some(OccurrenceRole::Read),
+        "python.augmented_target_load.reference" | "python.written_expression_load.reference" => {
+            Some(OccurrenceRole::Read)
+        }
         _ => None,
     }
 }
