@@ -21,6 +21,14 @@ pub(super) struct ModuleBindings {
     directive_slots: HashMap<(Option<usize>, NameKey), Option<(usize, usize)>>,
     directive_definitions: HashSet<usize>,
     directive_unknown: bool,
+    local: Option<LocalScopeBindings>,
+}
+
+#[derive(Default)]
+struct LocalScopeBindings {
+    class_private: bool,
+    first_reads: HashMap<NameKey, usize>,
+    written: HashSet<NameKey>,
 }
 
 #[derive(Default)]
@@ -45,6 +53,7 @@ enum Owner {
 #[derive(Clone, Copy)]
 enum Target {
     Ordinary,
+    Assignment,
     Walrus,
 }
 
@@ -121,7 +130,15 @@ impl ModuleBindings {
         scope: Node<'_>,
         cancel: &Cancellation,
     ) -> Result<Self, AdapterError> {
-        let mut proof = Self::empty_copied_namespace();
+        Self::scan_copied_scope(Self::empty_copied_namespace(), cache, scope, cancel)
+    }
+
+    fn scan_copied_scope(
+        mut proof: Self,
+        cache: &mut CaptureCache<'_>,
+        scope: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
         let Some(body) = scope.child_by_field_name("body") else {
             proof.invalidate();
             return Ok(proof);
@@ -133,6 +150,63 @@ impl ModuleBindings {
         proof.walk(cache, body, Pass::DirectiveNames, cancel)?;
         proof.complete = !cache.exhausted() && !scope.has_error() && !proof.directive_unknown;
         Ok(proof)
+    }
+
+    pub(super) fn for_local_function(
+        cache: &mut CaptureCache<'_>,
+        function: Node<'_>,
+        class_private: bool,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        let mut proof = Self::empty_copied_namespace();
+        proof.local = Some(LocalScopeBindings {
+            class_private,
+            ..LocalScopeBindings::default()
+        });
+        Self::scan_copied_scope(proof, cache, function, cancel)
+    }
+
+    pub(super) fn unique_local_initializer(&self, key: NameKey, assignment_end: usize) -> bool {
+        self.is_unique(key)
+            && self.local.as_ref().is_some_and(|local| {
+                local
+                    .first_reads
+                    .get(&key)
+                    .is_none_or(|start| *start >= assignment_end)
+            })
+    }
+
+    pub(super) fn has_local_write(&self, key: NameKey) -> bool {
+        self.local
+            .as_ref()
+            .is_some_and(|local| local.written.contains(&key))
+    }
+
+    fn record_local_read(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let Some(local) = self.local.as_mut() else {
+            return Ok(());
+        };
+        if node.kind() == "identifier"
+            && super::super::python_written_effects::written_identifier_load(node, cancel)?
+            && cache.local_owner(node, cancel)?.is_some()
+            && let Some(key) = cache.key(node, cancel)?
+        {
+            local
+                .first_reads
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            local
+                .first_reads
+                .entry(key)
+                .and_modify(|start| *start = (*start).min(node.start_byte()))
+                .or_insert(node.start_byte());
+        }
+        Ok(())
     }
 
     pub(super) fn knows_callable(&self, key: NameKey) -> bool {
@@ -224,7 +298,7 @@ impl ModuleBindings {
                 | "set_comprehension"
                 | "dictionary_comprehension"
                 | "generator_expression"
-                    if matches!(target, Target::Ordinary) =>
+                    if !matches!(target, Target::Walrus) =>
                 {
                     return Ok(Some(Owner::Comprehension));
                 }
@@ -508,9 +582,35 @@ impl ModuleBindings {
         cancel: &Cancellation,
     ) -> Result<(), AdapterError> {
         if self.copied_namespace {
+            if self.local.is_some()
+                && matches!(
+                    Self::owner(cache, node, target, cancel)?,
+                    Some(Owner::Comprehension)
+                )
+            {
+                return Ok(());
+            }
             // Treat a competing written name as opaque without executing the
             // surrounding code or following references between namespaces.
             if let Some(key) = cache.key(node, cancel)? {
+                if let Some(local) = self.local.as_mut() {
+                    if local.class_private
+                        && cache
+                            .source
+                            .get(node.byte_range())
+                            .is_some_and(|raw| raw.starts_with(b"__") && !raw.ends_with(b"__"))
+                    {
+                        // The raw spelling cannot certify a class-mangled slot.
+                        self.unknown = true;
+                    }
+                    if matches!(target, Target::Assignment | Target::Walrus) {
+                        local
+                            .written
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        local.written.insert(key);
+                    }
+                }
                 self.record_binding(key)?;
             } else {
                 self.unknown = true;
@@ -796,7 +896,7 @@ impl ModuleBindings {
                         true
                     }
                     "attribute" | "subscript" => {
-                        if Self::namespace_receiver(cache, node, cancel)? {
+                        if self.local.is_none() && Self::namespace_receiver(cache, node, cancel)? {
                             self.unknown = true;
                         }
                         true
@@ -849,7 +949,7 @@ impl ModuleBindings {
             let skip_first = match node.kind() {
                 "identifier" => {
                     if cache.source.get(node.byte_range()) != Some(b"_".as_slice()) {
-                        self.name(cache, node, Target::Ordinary, cancel)?;
+                        self.name(cache, node, Target::Assignment, cancel)?;
                     }
                     continue;
                 }
@@ -858,7 +958,7 @@ impl ModuleBindings {
                         && let Some(name) = node.named_child(0)
                         && cache.source.get(name.byte_range()) != Some(b"_".as_slice())
                     {
-                        self.name(cache, name, Target::Ordinary, cancel)?;
+                        self.name(cache, name, Target::Assignment, cancel)?;
                     }
                     continue;
                 }
@@ -936,6 +1036,11 @@ impl ModuleBindings {
         fields: &[&str],
         cancel: &Cancellation,
     ) -> Result<(), AdapterError> {
+        if self.local.is_some() {
+            // Reflective mutations can change the value in a function slot.
+            // They do not change which written namespace owns the slot.
+            return Ok(());
+        }
         for field in fields {
             if !cache.step(cancel)? {
                 return Ok(());
@@ -1008,7 +1113,7 @@ impl ModuleBindings {
             }
             "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
                 if let Some(left) = node.child_by_field_name("left") {
-                    self.target(cache, left, Target::Ordinary, cancel)?;
+                    self.target(cache, left, Target::Assignment, cancel)?;
                 } else {
                     self.unknown = true;
                 }
@@ -1046,18 +1151,18 @@ impl ModuleBindings {
             }
             "as_pattern" => {
                 if let Some(alias) = node.child_by_field_name("alias") {
-                    self.target(cache, alias, Target::Ordinary, cancel)?;
+                    self.target(cache, alias, Target::Assignment, cancel)?;
                 }
             }
             "except_clause" => {
                 if let Some(alias) = node.child_by_field_name("alias") {
-                    self.target(cache, alias, Target::Ordinary, cancel)?;
+                    self.target(cache, alias, Target::Assignment, cancel)?;
                 }
             }
             "delete_statement" => {
                 let mut children = node.walk();
                 for target in node.named_children(&mut children) {
-                    self.target(cache, target, Target::Ordinary, cancel)?;
+                    self.target(cache, target, Target::Assignment, cancel)?;
                 }
             }
             "case_clause" => {
@@ -1072,7 +1177,8 @@ impl ModuleBindings {
                 self.imports(cache, node, cancel)?;
             }
             "identifier"
-                if function_scope
+                if self.local.is_none()
+                    && function_scope
                     && cache
                         .source
                         .get(node.byte_range())
@@ -1081,24 +1187,25 @@ impl ModuleBindings {
                 self.record_literal_attribute_change(cache, node, cancel)?;
             }
             "identifier"
-                if cache.source.get(node.byte_range()).is_some_and(|raw| {
-                    [b"exec".as_slice(), b"eval"].contains(&raw)
-                        || (self.copied_namespace
-                            && [
-                                b"globals".as_slice(),
-                                b"locals",
-                                b"vars",
-                                b"__import__",
-                                b"__dict__",
-                                b"setattr",
-                                b"delattr",
-                            ]
-                            .contains(&raw))
-                }) =>
+                if self.local.is_none()
+                    && cache.source.get(node.byte_range()).is_some_and(|raw| {
+                        [b"exec".as_slice(), b"eval"].contains(&raw)
+                            || (self.copied_namespace
+                                && [
+                                    b"globals".as_slice(),
+                                    b"locals",
+                                    b"vars",
+                                    b"__import__",
+                                    b"__dict__",
+                                    b"setattr",
+                                    b"delattr",
+                                ]
+                                .contains(&raw))
+                    }) =>
             {
                 self.unknown = true;
             }
-            "call" => {
+            "call" if self.local.is_none() => {
                 if let Some(function) = node
                     .child_by_field_name("function")
                     .filter(|function| function.kind() == "attribute")
@@ -1155,15 +1262,20 @@ impl ModuleBindings {
                     _ => {}
                 },
                 Pass::Bindings | Pass::ScopeBindings => {
+                    self.record_local_read(cache, node, cancel)?;
                     self.bindings(cache, node, function_scope, cancel)?;
                 }
                 Pass::DirectiveNames
                     if matches!(node.kind(), "global_statement" | "nonlocal_statement") =>
                 {
+                    if self.local.is_some() && node.kind() == "nonlocal_statement" {
+                        // The admitted function and method bodies have no enclosing function.
+                        self.unknown = true;
+                    }
                     let mut children = node.walk();
                     for child in node.named_children(&mut children) {
                         if child.kind() == "identifier" {
-                            self.name(cache, child, Target::Ordinary, cancel)?;
+                            self.name(cache, child, Target::Assignment, cancel)?;
                         }
                     }
                 }

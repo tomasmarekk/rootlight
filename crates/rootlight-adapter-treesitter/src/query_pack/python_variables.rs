@@ -14,7 +14,6 @@ use super::{HARD_MAX_QUERY_CAPTURES, QueryCandidate, StructuralRole};
 mod module_scope;
 
 type NameKey = [u8; 32];
-type LocalBindings = HashMap<NameKey, LocalBinding>;
 
 fn spelling_key(
     raw: &[u8],
@@ -88,12 +87,9 @@ impl PythonDoctestNamespace {
     }
 }
 
-// Annotation/default names withhold declarations without proving local writes.
-// Real targets remain distinct so a refused local cannot inherit an import.
-#[derive(Clone, Copy)]
-struct LocalBinding {
-    assignment: Option<(usize, usize)>,
-    written: bool,
+struct FunctionLocals {
+    proof: module_scope::ModuleBindings,
+    assignments: HashMap<NameKey, (usize, usize)>,
 }
 
 pub(super) struct CaptureCache<'source> {
@@ -116,7 +112,7 @@ pub(super) struct CaptureCache<'source> {
     iterable_headers: HashMap<usize, Option<usize>>,
     iterable_prefix_limit: Option<usize>,
     reads: HashMap<usize, Option<(usize, usize)>>,
-    local_functions: HashMap<usize, Option<LocalBindings>>,
+    local_functions: HashMap<usize, Option<FunctionLocals>>,
     type_scope_changes: HashMap<usize, module_scope::ModuleBindings>,
     has_type_parameters: Option<bool>,
 }
@@ -1099,24 +1095,60 @@ impl<'source> CaptureCache<'source> {
             .is_some_and(|scope| scope.is_unique(key)))
     }
 
+    fn definition_container(definition: Node<'_>) -> Option<Node<'_>> {
+        let parent = definition.parent()?;
+        if parent.kind() == "decorated_definition" {
+            parent.parent()
+        } else {
+            Some(parent)
+        }
+    }
+
     fn local_owner<'tree>(
         &mut self,
         mut node: Node<'tree>,
         cancel: &Cancellation,
     ) -> Result<Option<Node<'tree>>, AdapterError> {
+        let mut in_for_iterable = false;
         while let Some(parent) = node.parent() {
             if !self.step(cancel)? {
                 return Ok(None);
             }
-            if parent.kind() == "function_definition" {
-                return Ok(parent
-                    .parent()
-                    .filter(|root| root.kind() == "module")
-                    .map(|_| parent));
+            match parent.kind() {
+                "function_definition" => {
+                    return Ok((parent.child_by_field_name("body") == Some(node)).then_some(parent));
+                }
+                "class_definition" | "lambda" | "type_alias_statement" => return Ok(None),
+                "assignment" if parent.child_by_field_name("type") == Some(node) => {
+                    return Ok(None);
+                }
+                "list_comprehension"
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression" => {
+                    if !in_for_iterable {
+                        return Ok(None);
+                    }
+                    // Only the leftmost iterable is evaluated by the outer function.
+                    let mut children = parent.walk();
+                    let mut first_clause = None;
+                    for clause in parent.named_children(&mut children) {
+                        if !self.step(cancel)? {
+                            return Ok(None);
+                        }
+                        if clause.kind() == "for_in_clause" {
+                            first_clause = Some(clause);
+                            break;
+                        }
+                    }
+                    if first_clause != Some(node) {
+                        return Ok(None);
+                    }
+                }
+                _ => {}
             }
-            if matches!(parent.kind(), "class_definition" | "lambda") {
-                return Ok(None);
-            }
+            in_for_iterable = parent.kind() == "for_in_clause"
+                && parent.child_by_field_name("right") == Some(node);
             node = parent;
         }
         Ok(None)
@@ -1127,7 +1159,7 @@ impl<'source> CaptureCache<'source> {
         root: Node<'_>,
         function: Node<'_>,
         cancel: &Cancellation,
-    ) -> Result<Option<LocalBindings>, AdapterError> {
+    ) -> Result<Option<FunctionLocals>, AdapterError> {
         if !self.complete
             || root.kind() != "module"
             || root.parent().is_some()
@@ -1136,253 +1168,64 @@ impl<'source> CaptureCache<'source> {
             || root.has_error()
             || root.end_byte() != self.source.len()
             || function.child_by_field_name("type_parameters").is_some()
-            || function.child(0).is_none_or(|token| token.kind() != "def")
         {
             return Ok(None);
         }
-        let Some(parameters) = function.child_by_field_name("parameters") else {
+        let Some(container) = Self::definition_container(function) else {
             return Ok(None);
         };
+        let direct_method = container.kind() == "block"
+            && container.parent().is_some_and(|class| {
+                class.kind() == "class_definition"
+                    && class.child_by_field_name("type_parameters").is_none()
+                    && Self::definition_container(class) == Some(root)
+            });
+        if container != root && !direct_method {
+            return Ok(None);
+        }
         let Some(body) = function.child_by_field_name("body") else {
             return Ok(None);
         };
-        let mut bindings = LocalBindings::new();
-        let mut seen = HashSet::new();
-        let mut walk = parameters.walk();
-        loop {
+        let proof = module_scope::ModuleBindings::for_local_function(
+            self,
+            function,
+            direct_method,
+            cancel,
+        )?;
+        let mut assignments = HashMap::new();
+        let mut children = body.walk();
+        for statement in body.named_children(&mut children) {
             if !self.step(cancel)? {
                 return Ok(None);
             }
-            let node = walk.node();
-            if node.kind() == "identifier" {
-                let Some(key) = self.key(node, cancel)? else {
-                    return Ok(None);
-                };
-                bindings
+            let Some(assignment) = statement.named_child(0).filter(|node| {
+                statement.kind() == "expression_statement" && node.kind() == "assignment"
+            }) else {
+                continue;
+            };
+            let Some(name) = assignment
+                .child_by_field_name("left")
+                .filter(|left| left.kind() == "identifier")
+            else {
+                continue;
+            };
+            if assignment.child_by_field_name("type").is_some()
+                || assignment
+                    .child_by_field_name("right")
+                    .is_none_or(|right| right.kind() == "assignment")
+            {
+                continue;
+            }
+            if let Some(key) = self.key(name, cancel)?
+                && proof.unique_local_initializer(key, assignment.end_byte())
+            {
+                assignments
                     .try_reserve(1)
                     .map_err(|_| SinkError::AllocationFailed)?;
-                // Annotation/default names conservatively withhold a local too.
-                bindings.insert(
-                    key,
-                    LocalBinding {
-                        assignment: None,
-                        written: false,
-                    },
-                );
-            }
-            if walk.goto_first_child() {
-                continue;
-            }
-            loop {
-                if walk.goto_next_sibling() {
-                    break;
-                }
-                if !walk.goto_parent() || walk.node() == parameters {
-                    break;
-                }
-            }
-            if walk.node() == parameters {
-                break;
+                assignments.insert(key, (assignment.id(), assignment.end_byte()));
             }
         }
-        let mut admissible = true;
-        let mut walk = body.walk();
-        loop {
-            if !self.step(cancel)? {
-                return Ok(None);
-            }
-            let node = walk.node();
-            if matches!(node.kind(), "global_statement" | "nonlocal_statement") {
-                admissible = false;
-            }
-            if node.is_error()
-                || node.is_missing()
-                || (node.is_named()
-                    && !matches!(
-                        node.kind(),
-                        "block"
-                            | "assignment"
-                            | "augmented_assignment"
-                            | "if_statement"
-                            | "elif_clause"
-                            | "else_clause"
-                            | "for_statement"
-                            | "while_statement"
-                            | "call"
-                            | "argument_list"
-                            | "keyword_argument"
-                            | "attribute"
-                            | "subscript"
-                            | "slice"
-                            | "return_statement"
-                            | "raise_statement"
-                            | "expression_statement"
-                            | "pass_statement"
-                            | "identifier"
-                            | "integer"
-                            | "float"
-                            | "true"
-                            | "false"
-                            | "none"
-                            | "binary_operator"
-                            | "unary_operator"
-                            | "boolean_operator"
-                            | "not_operator"
-                            | "comparison_operator"
-                            | "conditional_expression"
-                            | "parenthesized_expression"
-                            | "expression_list"
-                            | "tuple"
-                            | "list"
-                            | "set"
-                            | "dictionary"
-                            | "pair"
-                            | "string"
-                            | "concatenated_string"
-                            | "string_start"
-                            | "string_content"
-                            | "string_end"
-                            | "escape_sequence"
-                            | "comment"
-                            | "global_statement"
-                            | "nonlocal_statement"
-                            | "pattern_list"
-                            | "tuple_pattern"
-                            | "list_pattern"
-                            | "list_splat_pattern"
-                            | "dictionary_splat_pattern"
-                    ))
-            {
-                return Ok(None);
-            }
-            if matches!(
-                node.kind(),
-                "assignment" | "augmented_assignment" | "for_statement"
-            ) {
-                if let Some(target) = node
-                    .child_by_field_name("left")
-                    .filter(|n| n.kind() == "identifier")
-                {
-                    let Some(key) = self.key(target, cancel)? else {
-                        return Ok(None);
-                    };
-                    let direct = node.kind() == "assignment"
-                        && node
-                            .parent()
-                            .filter(|n| n.kind() == "expression_statement")
-                            .and_then(|n| n.parent())
-                            == Some(body)
-                        && node.child_by_field_name("type").is_none()
-                        && node
-                            .child_by_field_name("right")
-                            .is_some_and(|n| n.kind() != "assignment")
-                        && !seen.contains(&key);
-                    bindings
-                        .try_reserve(1)
-                        .map_err(|_| SinkError::AllocationFailed)?;
-                    bindings
-                        .entry(key)
-                        .and_modify(|old| {
-                            old.assignment = None;
-                            old.written = true;
-                        })
-                        .or_insert(LocalBinding {
-                            assignment: direct.then_some((node.id(), node.end_byte())),
-                            written: true,
-                        });
-                } else {
-                    // Destructuring keeps refusal names, never newly admitted slots.
-                    admissible = false;
-                }
-            }
-            if node.kind() == "identifier" {
-                let Some(key) = self.key(node, cancel)? else {
-                    return Ok(None);
-                };
-                if self.source.get(node.byte_range()).is_some_and(|raw| {
-                    [b"exec".as_slice(), b"eval", b"globals", b"locals", b"vars"].contains(&raw)
-                }) {
-                    return Ok(None);
-                }
-                let target = self.local_target(node, cancel)?;
-                if target {
-                    bindings
-                        .try_reserve(1)
-                        .map_err(|_| SinkError::AllocationFailed)?;
-                    bindings
-                        .entry(key)
-                        .or_insert(LocalBinding {
-                            assignment: None,
-                            written: true,
-                        })
-                        .written = true;
-                }
-                let label = node.parent().is_some_and(|parent| {
-                    (parent.kind() == "attribute"
-                        && parent.child_by_field_name("attribute") == Some(node))
-                        || (parent.kind() == "keyword_argument"
-                            && parent.child_by_field_name("name") == Some(node))
-                });
-                if !target && !label {
-                    seen.try_reserve(1)
-                        .map_err(|_| SinkError::AllocationFailed)?;
-                    seen.insert(key);
-                    if let Some(binding) = bindings.get_mut(&key)
-                        && binding
-                            .assignment
-                            .is_some_and(|(_, end)| node.start_byte() < end)
-                    {
-                        binding.assignment = None;
-                    }
-                }
-            }
-            if walk.goto_first_child() {
-                continue;
-            }
-            loop {
-                if walk.goto_next_sibling() {
-                    break;
-                }
-                if !walk.goto_parent() || walk.node() == body {
-                    if !admissible {
-                        for binding in bindings.values_mut() {
-                            if !self.step(cancel)? {
-                                return Ok(None);
-                            }
-                            binding.assignment = None;
-                        }
-                    }
-                    return Ok(Some(bindings));
-                }
-            }
-        }
-    }
-
-    fn local_target(
-        &mut self,
-        mut node: Node<'_>,
-        cancel: &Cancellation,
-    ) -> Result<bool, AdapterError> {
-        loop {
-            if !self.step(cancel)? {
-                return Ok(false);
-            }
-            let Some(parent) = node.parent() else {
-                return Ok(false);
-            };
-            match parent.kind() {
-                "global_statement" | "nonlocal_statement" => return Ok(true),
-                "assignment" | "augmented_assignment" | "for_statement" => {
-                    return Ok(parent.child_by_field_name("left") == Some(node));
-                }
-                "pattern_list"
-                | "tuple_pattern"
-                | "list_pattern"
-                | "list_splat_pattern"
-                | "dictionary_splat_pattern" => node = parent,
-                _ => return Ok(false),
-            }
-        }
+        Ok(Some(FunctionLocals { proof, assignments }))
     }
 
     fn local_read(
@@ -1392,61 +1235,15 @@ impl<'source> CaptureCache<'source> {
         assignment_end: usize,
         cancel: &Cancellation,
     ) -> Result<bool, AdapterError> {
-        let Some(body) = function.child_by_field_name("body") else {
-            return Ok(false);
-        };
-        if node.kind() != "identifier"
-            || node.start_byte() < assignment_end
-            || node.start_byte() < body.start_byte()
-            || node.end_byte() > body.end_byte()
-        {
+        if !self.step(cancel)? {
             return Ok(false);
         }
-        let mut current = node;
-        loop {
-            if !self.step(cancel)? {
-                return Ok(false);
-            }
-            let Some(parent) = current.parent() else {
-                return Ok(false);
-            };
-            match parent.kind() {
-                "assignment" => {
-                    return Ok(parent.child_by_field_name("right") == Some(current));
-                }
-                "return_statement" | "expression_statement" => return Ok(true),
-                "call" if parent.child_by_field_name("arguments") != Some(current) => {
-                    return Ok(false);
-                }
-                "attribute" if parent.child_by_field_name("attribute") == Some(current) => {
-                    return Ok(false);
-                }
-                "keyword_argument" if parent.child_by_field_name("name") == Some(current) => {
-                    return Ok(false);
-                }
-                "binary_operator"
-                | "unary_operator"
-                | "boolean_operator"
-                | "not_operator"
-                | "comparison_operator"
-                | "conditional_expression"
-                | "parenthesized_expression"
-                | "argument_list"
-                | "call"
-                | "attribute"
-                | "keyword_argument"
-                | "subscript"
-                | "slice"
-                | "expression_list"
-                | "tuple"
-                | "list"
-                | "set"
-                | "dictionary"
-                | "pair" => {}
-                _ => return Ok(false),
-            }
-            current = parent;
-        }
+        Ok(node.kind() == "identifier"
+            && node.start_byte() >= assignment_end
+            && function.child_by_field_name("body").is_some_and(|body| {
+                node.start_byte() >= body.start_byte() && node.end_byte() <= body.end_byte()
+            })
+            && super::python_written_effects::written_identifier_load(node, cancel)?)
     }
 
     fn refine_local(
@@ -1484,13 +1281,14 @@ impl<'source> CaptureCache<'source> {
         let Some(key) = self.key(name, cancel)? else {
             return Ok(None);
         };
-        let binding = self
+        let locals = self
             .local_functions
             .get(&function.id())
-            .and_then(Option::as_ref)
-            .and_then(|bindings| bindings.get(&key))
+            .and_then(Option::as_ref);
+        let admitted = locals
+            .and_then(|locals| locals.assignments.get(&key))
             .copied();
-        let admitted = binding.and_then(|binding| binding.assignment);
+        let written = locals.is_some_and(|locals| locals.proof.has_local_write(key));
         if let Some(assignment) = assignment {
             if role == StructuralRole::Reference {
                 return Ok(Some(false));
@@ -1525,7 +1323,7 @@ impl<'source> CaptureCache<'source> {
             candidate.required = true;
             return Ok(Some(true));
         }
-        if binding.is_some_and(|binding| binding.written)
+        if written
             && matches!(role, StructuralRole::Reference | StructuralRole::Call)
             && function.child_by_field_name("body").is_some_and(|body| {
                 node.start_byte() >= body.start_byte() && node.end_byte() <= body.end_byte()
@@ -1923,23 +1721,14 @@ mod tests {
             .inspect_locals(root, function, &Cancellation::new())
             .unwrap()
             .unwrap();
-        assert_eq!(
-            bindings
-                .values()
-                .filter(|binding| binding.assignment.is_some())
-                .count(),
-            1
-        );
+        assert_eq!(bindings.assignments.len(), 1);
         let start = source
             .windows(12)
             .position(|bytes| bytes == b"return value")
             .unwrap()
             + 7;
         let read = root.descendant_for_byte_range(start, start + 5).unwrap();
-        let (_, end) = bindings
-            .values()
-            .find_map(|binding| binding.assignment)
-            .unwrap();
+        let (_, end) = bindings.assignments.values().copied().next().unwrap();
         let mut no_read_work = CaptureCache::new(source, 0, true);
         assert!(
             !no_read_work
@@ -2376,7 +2165,6 @@ mod module_update_tests {
             b"value = 1\nimport other as value\nvalue += 2\n",
             b"value = 1\nif (value := 2):\n    value += 3\n",
             b"value = 1\ndel value\nvalue += 2\n",
-            b"value = 1\ndef owned():\n    global value\n    value += 2\n",
             b"value = 1\nglobals()['value'] = 2\nvalue += 3\n",
         ] {
             let tree = tree(source);
@@ -2398,6 +2186,40 @@ mod module_update_tests {
             );
             assert_ne!(output.role, StructuralRole::Definition, "{source:?}");
         }
+    }
+
+    #[test]
+    fn explicit_global_update_uses_the_written_module_slot() {
+        let source = b"value = 1\ndef owned():\n    global value\n    value += 2\n";
+        let tree = tree(source);
+        let root = tree.root_node();
+        let name = root.descendant_for_byte_range(0, 5).unwrap();
+        let mut cache = CaptureCache::new(source, 16_384, true);
+        let written = refine(&mut cache, root, name, StructuralRole::Definition);
+        assert_eq!(written.role, StructuralRole::Definition);
+        assert_eq!(written.syntax, "python.directive_variable_name");
+        assert_eq!(written.start..written.end, 0..5);
+
+        let start = source
+            .windows(8)
+            .rposition(|part| part == b"value +=")
+            .unwrap();
+        let update = root.descendant_for_byte_range(start, start + 5).unwrap();
+        let mut read = QueryCandidate {
+            start,
+            end: start + 5,
+            role: StructuralRole::Reference,
+            syntax: "python.augmented_target_load",
+            required: false,
+            native_depth: 0,
+        };
+        let marker = cache
+            .refine_directive_effect(root, update, &mut read, &Cancellation::new())
+            .unwrap()
+            .expect("exact module target for the augmented read");
+        assert_eq!(read.syntax, "python.global_name_read");
+        assert_eq!(marker.syntax, "python.scope_target_before");
+        assert_eq!(marker.start..marker.end, 0..start + 5);
     }
 
     #[test]

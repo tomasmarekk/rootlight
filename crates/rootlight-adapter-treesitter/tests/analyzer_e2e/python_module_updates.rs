@@ -145,7 +145,7 @@ fn ordinary_function_locals_keep_distinct_function_owned_definitions() {
 }
 
 #[test]
-fn function_local_proof_refuses_competing_binders_and_unmodeled_scopes() {
+fn function_local_proof_refuses_competing_binders_and_incomplete_scopes() {
     for source in [
         "def owned():\n    value = 1\n    value = 2\n",
         "def owned():\n    value = 1\n    value += 2\n",
@@ -154,19 +154,12 @@ fn function_local_proof_refuses_competing_binders_and_unmodeled_scopes() {
         "def owned():\n    global value\n    value = 1\n",
         "def owned():\n    nonlocal value\n    value = 1\n",
         "def owned():\n    value, other = [1, 2]\n",
-        "def owned():\n    other = 0\n    value, peer = [1, 2]\n    return other\n",
-        "def owned():\n    other = 0\n    global value\n    value = 1\n    return other\n",
         "def owned():\n    other = 0\n    nonlocal value\n    value = 1\n    return other\n",
         "def owned():\n    if True:\n        value = 1\n",
         "def owned():\n    value = 1\n    for value in []:\n        pass\n",
-        "def owned():\n    value = 1\n    def inner():\n        return value\n",
         "def outer():\n    def inner():\n        value = 1\n        return value\n",
-        "def owned():\n    value = 1\n    return lambda: value\n",
-        "def owned():\n    value = 1\n    return [value for item in []]\n",
-        "def owned():\n    value = 1\n    locals()\n",
-        "def owned():\n    value = 1\n    exec('value = 2')\n",
-        "class Owner:\n    def owned(self):\n        value = 1\n",
-        "async def owned():\n    value = 1\n",
+        "def owned():\n    value = 1\n    import peer as value\n    return value\n",
+        "def owned():\n    value = 1\n    del value\n    return value\n",
         "def owned():\n    value = (\n",
     ] {
         let result = output(source.as_bytes());
@@ -178,6 +171,44 @@ fn function_local_proof_refuses_competing_binders_and_unmodeled_scopes() {
             "unsupported local binder must remain unavailable: {source}"
         );
     }
+}
+
+#[test]
+fn python_local_slots_survive_unrelated_binders_and_dynamic_value_changes() {
+    for intervening in [
+        "other, peer = [1, 2]",
+        "global other\n    other = 3",
+        "def inner():\n        return value",
+        "other = lambda: value",
+        "other = [value for item in []]",
+        "locals()",
+        "exec('value = 2')",
+    ] {
+        let source = format!("def owned():\n    value = 1\n    {intervening}\n    return value\n");
+        let result = output(source.as_bytes());
+        let document = result.document();
+        let binder = source.find("value =").unwrap() as u64;
+        let read = source.rfind("value").unwrap() as u64;
+        let target = definition(document, "value", binder, binder + 5);
+        certified_reference(
+            document,
+            target,
+            read,
+            read + 5,
+            "python.local_read.reference",
+        );
+    }
+}
+
+#[test]
+fn python_local_census_refuses_possible_class_private_spelling_collisions() {
+    let result = output(
+        b"class Owner:\n    def select(self):\n        _Owner__value = 1\n        __value = 2\n        return _Owner__value\n",
+    );
+    assert!(!result.document().entities.iter().any(|entity| {
+        entity.kind == EntityKind::Variable
+            && matches!(entity.canonical_name.as_str(), "_Owner__value" | "__value")
+    }));
 }
 
 #[test]
@@ -272,13 +303,14 @@ fn function_local_reads_bind_only_to_their_exact_written_owner() {
 }
 
 #[test]
-fn local_read_proof_separates_operands_from_callees_and_written_labels() {
+fn local_read_proof_separates_callee_reads_from_invocation_and_written_labels() {
     let source = "def owned(seed):\n    value = seed\n    value()\n    other.value\n    consume(value=value)\n    return value\n";
     let result = output(source.as_bytes());
     let document = result.document();
     let definition_start = u64::try_from(source.find("value =").unwrap()).unwrap();
     let target = definition(document, "value", definition_start, definition_start + 5);
     for start in [
+        source.find("value()").unwrap(),
         source.find("value=value").unwrap() + 6,
         source.find("return value").unwrap() + 7,
     ] {
@@ -291,8 +323,21 @@ fn local_read_proof_separates_operands_from_callees_and_written_labels() {
             "python.local_read.reference",
         );
     }
+    let callee = source.find("value()").unwrap() as u64;
+    let calls: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::CallSite
+                && site.source.span().start_byte() == callee
+                && site.source.span().end_byte() == callee + 5
+        })
+        .collect();
+    let [call] = calls.as_slice() else {
+        panic!("one invocation at the lexical callee");
+    };
+    assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
     for start in [
-        source.find("value()").unwrap(),
         source.find("other.value").unwrap() + 6,
         source.find("value=value").unwrap(),
     ] {

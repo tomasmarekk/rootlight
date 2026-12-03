@@ -137,7 +137,12 @@ impl<'a> LocalTargets<'a> {
             .map_err(|_| SinkError::AllocationFailed)?;
         for entity in entities.values() {
             cancel.check()?;
-            if entity.record.language == "python" && entity.record.kind == EntityKind::Function {
+            if entity.record.language == "python"
+                && matches!(
+                    entity.record.kind,
+                    EntityKind::Function | EntityKind::Method
+                )
+            {
                 functions.insert(entity.record.id, entity);
             }
         }
@@ -189,7 +194,10 @@ impl<'a> LocalTargets<'a> {
         nearest: Option<&'a MaterializedEntity>,
     ) -> Option<&'a MaterializedEntity> {
         let nearest = nearest?;
-        if nearest.record.kind == EntityKind::Function {
+        if matches!(
+            nearest.record.kind,
+            EntityKind::Function | EntityKind::Method
+        ) {
             return self.functions.get(&nearest.record.id).copied();
         }
         let ContainerRef::Entity(owner) = nearest.direct_parent else {
@@ -210,7 +218,9 @@ impl<'a> LocalTargets<'a> {
         cancel: &Cancellation,
     ) -> Result<Option<SymbolId>, AdapterError> {
         cancel.check()?;
-        let Some(owner) = owner.filter(|owner| owner.record.kind == EntityKind::Function) else {
+        let Some(owner) = owner
+            .filter(|owner| matches!(owner.record.kind, EntityKind::Function | EntityKind::Method))
+        else {
             return Ok(None);
         };
         let Some(owner_source) = owner.record.evidence.source.as_ref() else {

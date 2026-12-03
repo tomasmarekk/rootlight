@@ -522,6 +522,54 @@ fn python_native_read_of_a_written_local_keeps_its_function_owner() {
 }
 
 #[test]
+fn python_native_method_local_read_stays_separate_from_dynamic_dispatch() {
+    let authored = "class Values:\r\n    def collect(self, factory):\r\n        collect = factory()\r\n        return [collect for collect in collect()]\r\n";
+    let result = output("python", authored.as_bytes());
+    let document = result.document();
+    let method_start = authored.find("collect").unwrap() as u64;
+    let local_start = authored.find("collect =").unwrap() as u64;
+    let iterable_start = authored.rfind("collect()").unwrap() as u64;
+    let method = definition(
+        document,
+        "collect",
+        EntityKind::Method,
+        method_start,
+        method_start + 7,
+    );
+    let local = definition(
+        document,
+        "collect",
+        EntityKind::Variable,
+        local_start,
+        local_start + 7,
+    );
+    let sites: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|row| {
+            row.source.span().start_byte() == iterable_start
+                && row.source.span().end_byte() == iterable_start + 7
+        })
+        .collect();
+    for role in [
+        OccurrenceRole::Reference,
+        OccurrenceRole::Read,
+        OccurrenceRole::CallSite,
+    ] {
+        let rows: Vec<_> = sites.iter().filter(|row| row.role == role).collect();
+        let [site] = rows.as_slice() else {
+            panic!("one {role:?} at the first iterable");
+        };
+        assert_eq!(site.enclosing, Some(method));
+        if role == OccurrenceRole::CallSite {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        } else {
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: local });
+        }
+    }
+}
+
+#[test]
 fn python_comments_strings_and_module_uses_do_not_create_runtime_binding_claims() {
     let source =
         b"# fake = 1\ntext = 'fake = 2'\nvalue = 1\nvalue()\ndef owned(value):\n    return value\n";

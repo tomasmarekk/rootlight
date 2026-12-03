@@ -3029,6 +3029,96 @@ fn python_written_local_reads_preserve_the_exact_slot_and_owner() {
 }
 
 #[test]
+fn python_unique_local_reads_follow_method_and_coroutine_evaluation_scopes() {
+    for (name, value) in [("samples", "(1, 2)"), ("colors", "('red', 'green')")] {
+        let authored = format!(
+            "class Catalog:\n    def selected(self):\n        {name} = {value}\n        if {name}:\n            return [{name} for {name} in {name}]\n\n@instrument\nasync def choose(load):\n    {name} = await load()\n    return f'{{{name}}}'\n\ndef rebound():\n    {name} = {value}\n    import other as {name}\n    return {name}\n"
+        );
+        let fixture = ProjectFixture::new(
+            ["catalog.py"],
+            [authored.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[0].span().file();
+        let at = |text: &str, prefix: &str, width, role| {
+            let start = authored.find(text).unwrap() + prefix.len();
+            let source = span(file, start, start + width);
+            document
+                .occurrences
+                .iter()
+                .filter(move |fact| fact.role == role && fact.source.span() == source)
+                .collect::<Vec<_>>()
+        };
+        let cases = [
+            ("selected", format!("{name} = {value}"), vec!["if ", " in "]),
+            ("choose", format!("{name} = await"), vec!["f'{"]),
+        ];
+        for (function, binder, uses) in cases {
+            let [owner] = at(
+                &format!("def {function}("),
+                "def ",
+                function.len(),
+                OccurrenceRole::Definition,
+            )[..] else {
+                panic!("one written function definition for {function}");
+            };
+            let [local] = at(&binder, "", name.len(), OccurrenceRole::Definition)[..] else {
+                panic!("one written variable definition at {binder}");
+            };
+            let (
+                OccurrenceTarget::Resolved { symbol: variable },
+                OccurrenceTarget::Resolved { symbol: callable },
+            ) = (&local.target, &owner.target)
+            else {
+                panic!("written callable and variable identities");
+            };
+            for prefix in uses {
+                for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+                    let [read] = at(&format!("{prefix}{name}"), prefix, name.len(), role)[..]
+                    else {
+                        panic!("one {role:?} at {prefix}{name}");
+                    };
+                    assert_eq!(read.target, local.target);
+                    assert_eq!(read.enclosing, Some(*callable));
+                    if role == OccurrenceRole::Read {
+                        assert!(document.relations.iter().any(|edge| {
+                            edge.predicate == RelationPredicate::Reads
+                                && edge.subject == rootlight_ir::RelationEndpoint::Entity(*callable)
+                                && edge.object == rootlight_ir::RelationEndpoint::Entity(*variable)
+                                && edge.evidence.source.as_ref() == Some(&read.source)
+                        }));
+                    }
+                }
+            }
+        }
+        let [inner] = at(&format!("[{name}"), "[", name.len(), OccurrenceRole::Read)[..] else {
+            panic!("one comprehension body read");
+        };
+        let [outer] = at(
+            &format!(" in {name}"),
+            " in ",
+            name.len(),
+            OccurrenceRole::Read,
+        )[..] else {
+            panic!("one first-iterable read");
+        };
+        assert_ne!(inner.target, outer.target);
+        assert_ne!(inner.enclosing, outer.enclosing);
+        let [rebound] = at(
+            &format!("return {name}"),
+            "return ",
+            name.len(),
+            OccurrenceRole::Read,
+        )[..] else {
+            panic!("one rebound read");
+        };
+        assert_ne!(rebound.target, outer.target);
+    }
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(

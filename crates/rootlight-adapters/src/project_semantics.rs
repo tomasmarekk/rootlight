@@ -4375,7 +4375,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     if draft.python_local
                         && draft.kind == EntityKind::Variable
                         && let Some(owner) = draft.parent_declaration
-                        && declaration_kinds.get(&owner) == Some(&EntityKind::Function)
+                        && matches!(
+                            declaration_kinds.get(&owner),
+                            Some(EntityKind::Function | EntityKind::Method)
+                        )
                         && let Some(owner_fact) = facts_by_id.get(&owner)
                     {
                         self.python_local_targets
