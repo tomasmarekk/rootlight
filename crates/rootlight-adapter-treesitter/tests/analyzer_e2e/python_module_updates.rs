@@ -155,7 +155,7 @@ fn function_local_proof_refuses_competing_binders_and_incomplete_scopes() {
         "def owned():\n    global value\n    value = 1\n",
         "def owned():\n    nonlocal value\n    value = 1\n",
         "def owned():\n    other = 0\n    nonlocal value\n    value = 1\n    return other\n",
-        "def owned():\n    value = 1\n    for value in []:\n        pass\n",
+        "def owned():\n    value: int = 1\n    for value in []:\n        pass\n",
         "def outer():\n    def inner():\n        value = 1\n        return value\n",
         "def owned():\n    value = 1\n    import peer as value\n    return value\n",
         "def owned():\n    value = 1\n    del value\n    return value\n",
@@ -337,6 +337,80 @@ fn python_augmented_local_accesses_share_the_slot_even_before_initialization() {
         final_read + 5,
         "python.local_read.reference",
     );
+}
+
+#[test]
+fn python_repeated_iterator_targets_share_the_written_scope_slot() {
+    let source = "item = 100\n\ndef collect(first, second, sink):\n    for item in first(item):\n        sink(item)\n    for item in second:\n        sink(item)\n    return item\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let owner = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "collect")
+        .expect("authored function owner")
+        .id;
+    let writes: Vec<_> = source
+        .match_indices("for item in")
+        .map(|(start, _)| (start + "for ".len()) as u64)
+        .collect();
+    let slot = definition(document, "item", writes[0], writes[0] + 4);
+    assert!(writes.iter().all(|start| {
+        !document.occurrences.iter().any(|site| {
+            matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Reference)
+                && site.source.span().start_byte() == *start
+                && site.source.span().end_byte() == *start + 4
+        })
+    }));
+    for (starts, role) in [
+        (writes, OccurrenceRole::Write),
+        (
+            source
+                .match_indices("(item)")
+                .map(|(start, _)| (start + 1) as u64)
+                .chain([source.rfind("item").unwrap() as u64])
+                .collect(),
+            OccurrenceRole::Read,
+        ),
+    ] {
+        for start in starts {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + 4
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("one written {role:?} at {start}");
+            };
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: slot });
+            assert_eq!(site.enclosing, Some(owner));
+            let (predicate, subject) = if role == OccurrenceRole::Read {
+                certified_reference(
+                    document,
+                    slot,
+                    start,
+                    start + 4,
+                    "python.local_read.reference",
+                );
+                (RelationPredicate::Reads, RelationEndpoint::Entity(owner))
+            } else {
+                (
+                    RelationPredicate::Writes,
+                    RelationEndpoint::Occurrence(site.id),
+                )
+            };
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == predicate
+                    && edge.subject == subject
+                    && edge.object == RelationEndpoint::Entity(slot)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+    }
 }
 
 #[test]

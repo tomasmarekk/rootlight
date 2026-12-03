@@ -208,6 +208,12 @@ impl ModuleBindings {
         self.local.as_ref()?.iterations.get(&key).copied()
     }
 
+    pub(super) fn has_local_iteration(&self, key: NameKey) -> bool {
+        self.local
+            .as_ref()
+            .is_some_and(|local| local.iterations.contains_key(&key))
+    }
+
     pub(super) fn unique_written_assignment(&self, key: NameKey) -> Option<(usize, usize)> {
         let binding = self.local.as_ref()?.assignment_targets.get(&key).copied()?;
         self.unique_local_initializer(key, binding.1)
@@ -674,7 +680,9 @@ impl ModuleBindings {
                         .map_err(|_| SinkError::AllocationFailed)?;
                     if matches!(
                         target,
-                        Target::PlainAssignment(_) | Target::AugmentedAssignment
+                        Target::PlainAssignment(_)
+                            | Target::AugmentedAssignment
+                            | Target::Iteration
                     ) {
                         local
                             .repeated_assignments

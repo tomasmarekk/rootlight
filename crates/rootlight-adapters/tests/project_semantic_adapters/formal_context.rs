@@ -109,7 +109,7 @@ fn refused_python_local_reads_do_not_adopt_same_named_imports() {
         ),
         (
             "owned()",
-            "    if True:\n        value = 1\n    else:\n        for value in []:\n            pass\n    return value\n",
+            "    if True:\n        value: int = 1\n    else:\n        for value in []:\n            pass\n    return value\n",
         ),
     ] {
         let text = format!("from peer import value\n\ndef {header}:\n{body}");

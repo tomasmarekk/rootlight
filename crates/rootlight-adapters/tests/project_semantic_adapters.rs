@@ -3746,6 +3746,75 @@ fn python_augmented_local_read_and_write_share_the_same_project_target() {
 }
 
 #[test]
+fn python_repeated_iterator_targets_share_a_slot_with_plain_and_augmented_changes() {
+    let authored = "class Counter:\n    def move(self, values, cube):\n        score = 0\n        for score in values:\n            self.score = score\n        for score in cube:\n            score += 1\n        return score\n";
+    let fixture = ProjectFixture::new(["source.py"], [authored], SemanticProjectLanguage::Python);
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.sources[0].span().file();
+    let at = |start, name: &str, role| {
+        let range = span(file, start, start + name.len());
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| site.source.span() == range && site.role == role)
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one written {role:?} at {start}");
+        };
+        *site
+    };
+    let owner = at(
+        authored.find("move(").unwrap(),
+        "move",
+        OccurrenceRole::Definition,
+    );
+    let OccurrenceTarget::Resolved { symbol: method } = owner.target else {
+        panic!("written function owner");
+    };
+    let first = authored.find("score = 0").unwrap();
+    let definition = at(first, "score", OccurrenceRole::Definition);
+    assert!(matches!(
+        definition.target,
+        OccurrenceTarget::Resolved { .. }
+    ));
+    let update = authored.find("score += 1").unwrap();
+    let binding_writes = authored
+        .match_indices("for score in")
+        .map(|(at, _)| at + 4)
+        .chain([first]);
+    for write in binding_writes.clone().chain([update]) {
+        let target = at(write, "score", OccurrenceRole::Write);
+        assert_eq!(target.target, definition.target);
+        assert_eq!(target.enclosing, Some(method));
+    }
+    for write in binding_writes {
+        assert!(!document.occurrences.iter().any(|site| {
+            site.source.span() == span(file, write, write + "score".len())
+                && matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Reference)
+        }));
+    }
+    for read in [
+        authored.find("= score").unwrap() + 2,
+        update,
+        authored.rfind("score").unwrap(),
+    ] {
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let target = at(read, "score", role);
+            assert_eq!(target.target, definition.target);
+            assert_eq!(target.enclosing, Some(method));
+        }
+    }
+    let member = at(
+        authored.find(".score =").unwrap() + 1,
+        "score",
+        OccurrenceRole::Write,
+    );
+    assert!(matches!(member.target, OccurrenceTarget::Unresolved { .. }));
+    assert_eq!(member.enclosing, Some(method));
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(

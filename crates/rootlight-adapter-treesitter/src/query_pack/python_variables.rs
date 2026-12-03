@@ -1525,16 +1525,7 @@ impl<'source> CaptureCache<'source> {
             else {
                 return Ok(());
             };
-            if capture.kind() == "for_statement" {
-                if locals.proof.unique_local_iteration(key) != Some(name.start_byte()) {
-                    return Ok(());
-                }
-                (
-                    "python.local_iteration_variable",
-                    "python.local_iteration_variable_name",
-                    "python.local_iteration_write",
-                )
-            } else if (capture.kind() == "augmented_assignment"
+            if (matches!(capture.kind(), "augmented_assignment" | "for_statement")
                 || capture.kind() == "assignment" && capture.child_by_field_name("type").is_none())
                 && let Some(first) = locals.proof.repeated_assignment(key)
             {
@@ -1551,6 +1542,15 @@ impl<'source> CaptureCache<'source> {
                     "python.rebound_local_variable",
                     "python.local_variable_name",
                     "python.rebound_local_initial_write",
+                )
+            } else if capture.kind() == "for_statement" {
+                if locals.proof.unique_local_iteration(key) != Some(name.start_byte()) {
+                    return Ok(());
+                }
+                (
+                    "python.local_iteration_variable",
+                    "python.local_iteration_variable_name",
+                    "python.local_iteration_write",
                 )
             } else {
                 if locals.assignments.contains_key(&key)
@@ -1734,6 +1734,34 @@ impl<'source> CaptureCache<'source> {
         Ok(false)
     }
 
+    fn is_write_only_local_target(
+        &mut self,
+        mut node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        while let Some(parent) = node.parent() {
+            match parent.kind() {
+                "assignment" | "for_statement" => {
+                    return Ok(parent.child_by_field_name("left") == Some(node));
+                }
+                "tuple_pattern"
+                | "list_pattern"
+                | "pattern_list"
+                | "list_splat_pattern"
+                | "tuple"
+                | "list"
+                | "list_splat"
+                | "parenthesized_expression"
+                    if self.step(cancel)? =>
+                {
+                    node = parent;
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(false)
+    }
+
     fn parenthesized_target(wrapper: Node<'_>) -> Option<Node<'_>> {
         // The grammar parses a parenthesized target as a tuple pattern, even without a comma.
         let mut cursor = wrapper.walk();
@@ -1813,7 +1841,16 @@ impl<'source> CaptureCache<'source> {
             return Ok(Some(false));
         }
         let written = locals.is_some_and(|locals| locals.proof.has_local_write(key));
-        if let Some(binding) = locals.and_then(|locals| locals.proof.unique_local_iteration(key))
+        let iteration = locals.and_then(|locals| locals.proof.unique_local_iteration(key));
+        let writes_iteration = locals.is_some_and(|locals| locals.proof.has_local_iteration(key));
+        if role == StructuralRole::Reference
+            && repeated.is_some()
+            && writes_iteration
+            && self.is_write_only_local_target(node, cancel)?
+        {
+            return Ok(Some(false));
+        }
+        if let Some(binding) = iteration
             && matches!(role, StructuralRole::Scope | StructuralRole::Reference)
         {
             if node.start_byte() == binding {
