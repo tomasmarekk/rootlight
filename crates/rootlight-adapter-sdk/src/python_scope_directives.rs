@@ -19,6 +19,11 @@ const TYPE_PARAMETER: &str = "python.type_parameter.declaration";
 const TYPE_PARAMETER_NAME: &str = "python.type_parameter.definition";
 const ITERATION_VARIABLE: &str = "python.comprehension_variable.declaration";
 const ITERATION_NAME: &str = "python.comprehension_variable_name.definition";
+const FUNCTION_ITERATION_VARIABLE: &str = "python.local_iteration_variable.declaration";
+const FUNCTION_ITERATION_NAME: &str = "python.local_iteration_variable_name.definition";
+
+/// Anchors each certified occurrence to its declaration and written-name fact IDs.
+pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
 
 /// Identify uses that require a written type parameter binding.
 pub fn python_type_parameter_use_role(label: &str) -> Option<OccurrenceRole> {
@@ -35,6 +40,7 @@ pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
     python_scope_directive_role(label)
         .or_else(|| python_type_parameter_use_role(label))
         .or_else(|| comprehension_binding_role(label))
+        .or_else(|| function_iteration_role(label))
 }
 
 fn comprehension_binding_role(label: &str) -> Option<OccurrenceRole> {
@@ -42,6 +48,15 @@ fn comprehension_binding_role(label: &str) -> Option<OccurrenceRole> {
         "python.comprehension_read.reference" => Some(OccurrenceRole::Reference),
         "python.comprehension_value_read.reference" => Some(OccurrenceRole::Read),
         "python.comprehension_write.reference" => Some(OccurrenceRole::Write),
+        _ => None,
+    }
+}
+
+fn function_iteration_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.local_iteration_read.reference" => Some(OccurrenceRole::Reference),
+        "python.local_iteration_value_read.reference" => Some(OccurrenceRole::Read),
+        "python.local_iteration_write.reference" => Some(OccurrenceRole::Write),
         _ => None,
     }
 }
@@ -145,7 +160,7 @@ pub fn python_scope_directive_targets<'src>(
     facts: &[SyntaxFact],
     text: impl Fn(SourceSpan) -> Result<&'src str, AdapterError>,
     cancel: &Cancellation,
-) -> Result<HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>, AdapterError> {
+) -> Result<PythonScopeTargets, AdapterError> {
     scope_targets(facts, text, false, cancel)
 }
 
@@ -157,7 +172,7 @@ pub fn python_scope_binding_targets<'src>(
     facts: &[SyntaxFact],
     text: impl Fn(SourceSpan) -> Result<&'src str, AdapterError>,
     cancel: &Cancellation,
-) -> Result<HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>, AdapterError> {
+) -> Result<PythonScopeTargets, AdapterError> {
     scope_targets(facts, text, true, cancel)
 }
 
@@ -166,16 +181,21 @@ fn scope_targets<'src>(
     text: impl Fn(SourceSpan) -> Result<&'src str, AdapterError>,
     expression_bindings: bool,
     cancel: &Cancellation,
-) -> Result<HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>, AdapterError> {
+) -> Result<PythonScopeTargets, AdapterError> {
     cancel.check()?;
-    let has_comprehension_bindings = expression_bindings
+    let has_function_iterations = expression_bindings
         && facts
             .iter()
-            .any(|fact| comprehension_binding_role(fact.syntax_kind().as_str()).is_some());
-    if !has_comprehension_bindings && !facts.iter().any(is_python_scope_target_marker) {
+            .any(|fact| function_iteration_role(fact.syntax_kind().as_str()).is_some());
+    let has_expression_bindings = has_function_iterations
+        || (expression_bindings
+            && facts
+                .iter()
+                .any(|fact| comprehension_binding_role(fact.syntax_kind().as_str()).is_some()));
+    if !has_expression_bindings && !facts.iter().any(is_python_scope_target_marker) {
         return Ok(HashMap::new());
     }
-    let scopes = if has_comprehension_bindings {
+    let scopes = if has_expression_bindings {
         Some(crate::python_expression_scopes(facts, cancel)?)
     } else {
         None
@@ -183,6 +203,7 @@ fn scope_targets<'src>(
     let mut ids = HashMap::new();
     let mut markers = HashMap::<(FileId, u64, bool), Option<&SyntaxFact>>::new();
     let mut definitions = HashMap::new();
+    let mut function_bodies = Vec::new();
     ids.try_reserve(facts.len())
         .map_err(|_| SinkError::AllocationFailed)?;
     for fact in facts {
@@ -204,10 +225,27 @@ fn scope_targets<'src>(
                 || (expression_bindings
                     && matches!(
                         fact.syntax_kind().as_str(),
-                        TYPE_PARAMETER_NAME | ITERATION_NAME
+                        TYPE_PARAMETER_NAME | ITERATION_NAME | FUNCTION_ITERATION_NAME
                     )))
         {
             unique(&mut definitions, span, fact)?;
+        } else if has_function_iterations
+            && fact.kind() == SyntaxFactKind::Signature
+            && fact.syntax_kind().as_str() == "python.function_body.scope_type"
+        {
+            function_bodies
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            function_bodies.push(fact);
+        }
+    }
+    let mut bodies_by_function = HashMap::new();
+    for body in function_bodies {
+        cancel.check()?;
+        if let Some(function) = owner(&ids, body, true, cancel)?
+            && function.syntax_kind().as_str() == "python.function.declaration"
+        {
+            unique(&mut bodies_by_function, function.local_id(), body.span())?;
         }
     }
     let mut targets = HashMap::new();
@@ -220,8 +258,10 @@ fn scope_targets<'src>(
         let comprehension = scopes
             .as_ref()
             .and_then(|_| comprehension_binding_role(label));
+        let function_iteration = scopes.as_ref().and_then(|_| function_iteration_role(label));
         let Some(role) = type_use
             .or(comprehension)
+            .or(function_iteration)
             .or_else(|| python_scope_directive_role(label))
         else {
             continue;
@@ -230,7 +270,7 @@ fn scope_targets<'src>(
             continue;
         }
         let span = fact.span();
-        let binding = if comprehension == Some(OccurrenceRole::Write) {
+        let binding = if comprehension.or(function_iteration) == Some(OccurrenceRole::Write) {
             span
         } else {
             let before = markers.get(&(span.file(), span.end_byte(), true));
@@ -255,6 +295,8 @@ fn scope_targets<'src>(
             (TYPE_PARAMETER, TYPE_PARAMETER_NAME)
         } else if comprehension.is_some() {
             (ITERATION_VARIABLE, ITERATION_NAME)
+        } else if function_iteration.is_some() {
+            (FUNCTION_ITERATION_VARIABLE, FUNCTION_ITERATION_NAME)
         } else {
             (VARIABLE, NAME)
         };
@@ -278,15 +320,30 @@ fn scope_targets<'src>(
         {
             continue;
         }
-        let anonymous = comprehension.is_some();
+        let anonymous = comprehension.is_some() || function_iteration.is_some();
         let Some(destination) = owner(&ids, declaration, anonymous, cancel)? else {
             continue;
         };
         let mut current = owner(&ids, fact, anonymous, cancel)?;
         if let Some(scopes) = scopes.as_ref().filter(|_| anonymous) {
             let destination_id = destination.local_id();
-            if scopes.is_comprehension(destination_id)
-                && scopes.evaluation_owner(Some(destination_id), binding) == Some(destination_id)
+            let valid_destination = if comprehension.is_some() {
+                scopes.is_comprehension(destination_id)
+                    && scopes.evaluation_owner(Some(destination_id), binding)
+                        == Some(destination_id)
+            } else {
+                bodies_by_function
+                    .get(&destination_id)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|body| {
+                        [binding, span].into_iter().all(|site| {
+                            body.file() == site.file()
+                                && body.start_byte() <= site.start_byte()
+                                && site.end_byte() <= body.end_byte()
+                        })
+                    })
+            };
+            if valid_destination
                 && scopes.evaluation_owner(current.map(SyntaxFact::local_id), span)
                     == Some(destination_id)
             {
@@ -425,6 +482,122 @@ mod tests {
         let mut wrong_owner = facts;
         wrong_owner[4] = fact(5, Some((4, 1)), Occurrence, reference, NONLOCAL);
         assert!(compare(&wrong_owner, source).is_empty());
+    }
+
+    #[test]
+    fn python_function_iteration_scope_rejects_header_and_sibling_claims() {
+        use SyntaxFactKind::{Declaration, Module, Occurrence, Signature};
+
+        let source = "def run(arg=slot):\n    for slot in arg:\n        use(slot)\ndef sibling():\n    return slot\n";
+        let sibling = source.find("def sibling").unwrap() as u64;
+        let body_start = source.find("for slot").unwrap() as u64;
+        let [header, binding, body_read, sibling_read] = source
+            .match_indices("slot")
+            .map(|(start, name)| span(start as u64, (start + name.len()) as u64))
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let full = span(0, source.len() as u64);
+        let facts = [
+            fact(1, None, Module, full, "python.file.module"),
+            fact(
+                2,
+                Some((1, 0)),
+                Declaration,
+                span(0, sibling),
+                "python.function.declaration",
+            ),
+            fact(
+                3,
+                Some((2, 1)),
+                Signature,
+                span(body_start, sibling),
+                "python.function_body.scope_type",
+            ),
+            fact(
+                4,
+                Some((2, 1)),
+                Declaration,
+                binding,
+                FUNCTION_ITERATION_VARIABLE,
+            ),
+            fact(
+                5,
+                Some((4, 2)),
+                Occurrence,
+                binding,
+                FUNCTION_ITERATION_NAME,
+            ),
+            fact(
+                6,
+                Some((4, 2)),
+                Occurrence,
+                binding,
+                "python.local_iteration_write.reference",
+            ),
+            fact(
+                7,
+                Some((2, 1)),
+                Occurrence,
+                body_read,
+                "python.local_iteration_read.reference",
+            ),
+            fact(
+                8,
+                Some((2, 1)),
+                Occurrence,
+                header,
+                "python.local_iteration_read.reference",
+            ),
+            fact(
+                9,
+                Some((1, 0)),
+                Declaration,
+                span(sibling, full.end_byte()),
+                "python.function.declaration",
+            ),
+            fact(
+                10,
+                Some((9, 1)),
+                Occurrence,
+                sibling_read,
+                "python.local_iteration_read.reference",
+            ),
+            fact(
+                11,
+                Some((2, 1)),
+                Signature,
+                span(binding.start_byte(), body_read.end_byte()),
+                BEFORE,
+            ),
+            fact(
+                12,
+                Some((2, 1)),
+                Signature,
+                span(header.start_byte(), binding.end_byte()),
+                AFTER,
+            ),
+            fact(
+                13,
+                Some((1, 0)),
+                Signature,
+                span(binding.start_byte(), sibling_read.end_byte()),
+                BEFORE,
+            ),
+        ];
+        let checked = python_scope_binding_targets(
+            &facts,
+            |at| Ok(&source[at.start_byte() as usize..at.end_byte() as usize]),
+            &Cancellation::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            checked,
+            HashMap::from([
+                ((binding, OccurrenceRole::Write), (4, 5)),
+                ((body_read, OccurrenceRole::Reference), (4, 5)),
+            ])
+        );
     }
 
     #[test]

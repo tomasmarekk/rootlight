@@ -77,9 +77,9 @@ pub use python_expression_scopes::{
     python_expression_scopes,
 };
 pub use python_scope_directives::{
-    is_python_scope_directive, is_python_scope_target_marker, python_scope_binding_role,
-    python_scope_binding_targets, python_scope_directive_role, python_scope_directive_targets,
-    python_type_parameter_use_role,
+    PythonScopeTargets, is_python_scope_directive, is_python_scope_target_marker,
+    python_scope_binding_role, python_scope_binding_targets, python_scope_directive_role,
+    python_scope_directive_targets, python_type_parameter_use_role,
 };
 pub use report::{
     AnalysisReport, CoverageReport, DomainCoverage, ParseReport, ProjectAnalysisReport,

@@ -1334,32 +1334,61 @@ impl<'source> CaptureCache<'source> {
         }
     }
 
-    pub(super) fn refine_comprehension_write(
+    pub(super) fn refine_iteration_write(
         &mut self,
         root: Node<'_>,
         capture: Node<'_>,
         candidate: &mut QueryCandidate,
         cancel: &Cancellation,
     ) -> Result<Option<[QueryCandidate; 2]>, AdapterError> {
-        if capture.kind() != "for_in_clause" {
+        if !matches!(capture.kind(), "for_in_clause" | "for_statement") {
             return Ok(None);
         }
         let Some(name) = Self::identifier_at(capture, candidate) else {
             return Ok(None);
         };
-        if self.comprehension_binding(root, name, cancel)? != Some(Some(name.start_byte())) {
-            return Ok(None);
-        }
-        candidate.syntax = "python.comprehension_write";
+        let (declaration, definition, write) = if capture.kind() == "for_in_clause" {
+            if self.comprehension_binding(root, name, cancel)? != Some(Some(name.start_byte())) {
+                return Ok(None);
+            }
+            (
+                "python.comprehension_variable",
+                "python.comprehension_variable_name",
+                "python.comprehension_write",
+            )
+        } else {
+            let Some(function) = self.local_owner(name, cancel)? else {
+                return Ok(None);
+            };
+            let Some(key) = self.key(name, cancel)? else {
+                return Ok(None);
+            };
+            self.cache_locals(root, function, cancel)?;
+            if self
+                .local_functions
+                .get(&function.id())
+                .and_then(Option::as_ref)
+                .and_then(|locals| locals.proof.unique_local_iteration(key))
+                != Some(name.start_byte())
+            {
+                return Ok(None);
+            }
+            (
+                "python.local_iteration_variable",
+                "python.local_iteration_variable_name",
+                "python.local_iteration_write",
+            )
+        };
+        candidate.syntax = write;
         candidate.required = true;
         Ok(Some([
             QueryCandidate {
-                syntax: "python.comprehension_variable",
+                syntax: declaration,
                 role: StructuralRole::Declaration,
                 ..*candidate
             },
             QueryCandidate {
-                syntax: "python.comprehension_variable_name",
+                syntax: definition,
                 role: StructuralRole::Definition,
                 ..*candidate
             },
@@ -1440,6 +1469,22 @@ impl<'source> CaptureCache<'source> {
         Ok(Some(FunctionLocals { proof, assignments }))
     }
 
+    fn cache_locals(
+        &mut self,
+        root: Node<'_>,
+        function: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        if !self.local_functions.contains_key(&function.id()) {
+            let inspected = self.inspect_locals(root, function, cancel)?;
+            self.local_functions
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.local_functions.insert(function.id(), inspected);
+        }
+        Ok(())
+    }
+
     fn local_read(
         &mut self,
         function: Node<'_>,
@@ -1469,13 +1514,7 @@ impl<'source> CaptureCache<'source> {
         let Some(function) = self.local_owner(node, cancel)? else {
             return Ok(None);
         };
-        if !self.local_functions.contains_key(&function.id()) {
-            let inspected = self.inspect_locals(root, function, cancel)?;
-            self.local_functions
-                .try_reserve(1)
-                .map_err(|_| SinkError::AllocationFailed)?;
-            self.local_functions.insert(function.id(), inspected);
-        }
+        self.cache_locals(root, function, cancel)?;
         let assignment = if node.kind() == "assignment" {
             Some(node)
         } else {
@@ -1501,6 +1540,23 @@ impl<'source> CaptureCache<'source> {
             .and_then(|locals| locals.assignments.get(&key))
             .copied();
         let written = locals.is_some_and(|locals| locals.proof.has_local_write(key));
+        if let Some(binding) = locals.and_then(|locals| locals.proof.unique_local_iteration(key))
+            && matches!(role, StructuralRole::Scope | StructuralRole::Reference)
+        {
+            if node.start_byte() == binding {
+                return Ok(Some(false));
+            }
+            // The loop variable is a lexical slot even before its first assignment.
+            if self.local_read(function, node, 0, cancel)? {
+                if role == StructuralRole::Scope {
+                    Self::mark_scope_target(candidate, node, binding);
+                } else {
+                    candidate.syntax = "python.local_iteration_read";
+                }
+                candidate.required = true;
+                return Ok(Some(true));
+            }
+        }
         if let Some(assignment) = assignment {
             if role == StructuralRole::Reference {
                 return Ok(Some(false));
@@ -1562,9 +1618,13 @@ impl<'source> CaptureCache<'source> {
         let mut witness = *candidate;
         if self.refine_local(root, node, StructuralRole::Reference, &mut witness, cancel)?
             == Some(true)
-            && witness.syntax == "python.local_read"
+            && let Some(syntax) = match witness.syntax {
+                "python.local_read" => Some("python.local_value_read"),
+                "python.local_iteration_read" => Some("python.local_iteration_value_read"),
+                _ => None,
+            }
         {
-            candidate.syntax = "python.local_value_read";
+            candidate.syntax = syntax;
             candidate.required = true;
         }
         Ok(())

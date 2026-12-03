@@ -653,13 +653,23 @@ impl ModuleTargets {
                 continue;
             }
             if declaration.kind() == SyntaxFactKind::Declaration
-                && declaration.syntax_kind().as_str() == "python.comprehension_variable.declaration"
                 && let Some(parent) = declaration.parent().and_then(|id| ids.get(&id).copied())
-                && rootlight_adapter_sdk::is_python_anonymous_scope(parent.syntax_kind().as_str())
-                && parent.syntax_kind().as_str() != "python.lambda.declaration"
                 && let Some(scope) = entities.get(&parent.local_id())
-                && scope.record.kind == EntityKind::Closure
                 && entity.direct_parent == ContainerRef::Entity(scope.record.id)
+                && match declaration.syntax_kind().as_str() {
+                    "python.comprehension_variable.declaration" => {
+                        scope.record.kind == EntityKind::Closure
+                            && rootlight_adapter_sdk::is_python_anonymous_scope(
+                                parent.syntax_kind().as_str(),
+                            )
+                            && parent.syntax_kind().as_str() != "python.lambda.declaration"
+                    }
+                    "python.local_iteration_variable.declaration" => {
+                        matches!(scope.record.kind, EntityKind::Function | EntityKind::Method)
+                            && parent.syntax_kind().as_str() == "python.function.declaration"
+                    }
+                    _ => false,
+                }
             {
                 continue;
             }

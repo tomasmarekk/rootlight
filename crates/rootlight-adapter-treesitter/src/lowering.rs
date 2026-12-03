@@ -6706,10 +6706,15 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     })
                 {
                     let symbol = target.record.id;
-                    if occurrence.syntax_kind == "python.comprehension_write.reference"
-                        && let ContainerRef::Entity(owner) = target.direct_parent
+                    if matches!(
+                        occurrence.syntax_kind.as_str(),
+                        "python.comprehension_write.reference"
+                            | "python.local_iteration_read.reference"
+                            | "python.local_iteration_value_read.reference"
+                            | "python.local_iteration_write.reference"
+                    ) && let ContainerRef::Entity(owner) = target.direct_parent
                     {
-                        // The iteration write executes in the scope that owns the declared slot.
+                        // These iteration uses have a verified owner shared with their written slot.
                         occurrence.enclosing = Some(owner);
                     }
                     occurrence.target = OccurrenceTarget::Resolved { symbol };

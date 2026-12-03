@@ -3387,6 +3387,7 @@ fn remove_shadowed_candidates(
                         | "php.ordinary_unproved_variable"
                         | "python.written_store"
                         | "python.comprehension_write"
+                        | "python.local_iteration_write"
                         | "python.augmented_target_load"
                 )
                 || has_documentation && candidate.role == StructuralRole::Comment)
@@ -6159,6 +6160,7 @@ mod tests {
             ("perl.package_context", 2),
             ("python.written_store", 2),
             ("python.comprehension_write", 2),
+            ("python.local_iteration_write", 2),
             ("python.augmented_target_load", 2),
             ("python.identifier", 1),
             ("perl.identifier", 1),

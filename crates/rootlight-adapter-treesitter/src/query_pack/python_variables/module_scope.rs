@@ -28,6 +28,7 @@ pub(super) struct ModuleBindings {
 struct LocalScopeBindings {
     class_private: bool,
     first_reads: HashMap<NameKey, usize>,
+    iterations: HashMap<NameKey, usize>,
     written: HashSet<NameKey>,
 }
 
@@ -54,6 +55,7 @@ enum Owner {
 enum Target {
     Ordinary,
     Assignment,
+    Iteration,
     Walrus,
 }
 
@@ -180,6 +182,13 @@ impl ModuleBindings {
         self.local
             .as_ref()
             .is_some_and(|local| local.written.contains(&key))
+    }
+
+    pub(super) fn unique_local_iteration(&self, key: NameKey) -> Option<usize> {
+        if !self.is_unique(key) {
+            return None;
+        }
+        self.local.as_ref()?.iterations.get(&key).copied()
     }
 
     fn record_local_read(
@@ -603,7 +612,17 @@ impl ModuleBindings {
                         // The raw spelling cannot certify a class-mangled slot.
                         self.unknown = true;
                     }
-                    if matches!(target, Target::Assignment | Target::Walrus) {
+                    if matches!(target, Target::Iteration) {
+                        local
+                            .iterations
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        local.iterations.insert(key, node.start_byte());
+                    }
+                    if matches!(
+                        target,
+                        Target::Assignment | Target::Iteration | Target::Walrus
+                    ) {
                         local
                             .written
                             .try_reserve(1)
@@ -1113,7 +1132,12 @@ impl ModuleBindings {
             }
             "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
                 if let Some(left) = node.child_by_field_name("left") {
-                    self.target(cache, left, Target::Assignment, cancel)?;
+                    let target = if node.kind() == "for_statement" {
+                        Target::Iteration
+                    } else {
+                        Target::Assignment
+                    };
+                    self.target(cache, left, target, cancel)?;
                 } else {
                     self.unknown = true;
                 }

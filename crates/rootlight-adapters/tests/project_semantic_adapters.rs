@@ -3260,6 +3260,109 @@ fn python_project_unused_comprehension_binders_have_exact_writes() {
 }
 
 #[test]
+fn python_function_loop_targets_follow_the_written_slot() {
+    for (name, tail, header, indent, iteration) in [
+        (
+            "entry",
+            "detail",
+            "def collect(items, preview):\n",
+            "    ",
+            "for",
+        ),
+        (
+            "element",
+            "fragment",
+            "class Collector:\n    async def collect(self, items, preview):\n",
+            "        ",
+            "async for",
+        ),
+    ] {
+        let authored = format!(
+            "from peer import {name}\n\n{header}{indent}if preview:\n{indent}    observe({name})\n{indent}{iteration} ({name}, {tail}) in items:\n{indent}    keep({name}, {tail})\n{indent}return {name}(), {tail}\n"
+        );
+        let other = format!("def {name}():\n    return 17\n");
+        let fixture = ProjectFixture::new(
+            ["entry.py", "peer.py"],
+            [authored.as_str(), other.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let analyzed = analyze_with_real_parser(&fixture);
+        let document = analyzed.document();
+        let file = fixture.sources[0].span().file();
+        let at = |start, width, role| {
+            let position = span(file, start, start + width);
+            let rows: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == role && site.source.span() == position)
+                .collect();
+            let [site] = rows.as_slice() else {
+                panic!("expected one {role:?} at {position:?}, got {rows:?}");
+            };
+            *site
+        };
+        let owner = at(
+            authored.find("collect(").unwrap(),
+            "collect".len(),
+            OccurrenceRole::Definition,
+        );
+        let OccurrenceTarget::Resolved { symbol: owner } = owner.target else {
+            panic!("written function owner");
+        };
+        let start = authored.find("for (").unwrap() + "for (".len();
+        let detail = start + name.len() + 2;
+        let mut slots = Vec::new();
+        for (binding, spelling) in [(start, name), (detail, tail)] {
+            let definition = at(binding, spelling.len(), OccurrenceRole::Definition);
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("written loop variable {spelling}");
+            };
+            assert!(document.entities.iter().any(|entity| {
+                entity.id == symbol
+                    && entity.kind == EntityKind::Variable
+                    && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner))
+            }));
+            slots.push(symbol);
+            let write = at(binding, spelling.len(), OccurrenceRole::Write);
+            assert_eq!(write.target, definition.target);
+            assert_eq!(write.enclosing, Some(owner));
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::Writes
+                    && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(write.id)
+                    && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                    && edge.evidence.source.as_ref() == Some(&write.source)
+            }));
+        }
+        let in_body = authored.find("keep(").unwrap() + "keep(".len();
+        let callee = authored.find("return ").unwrap() + "return ".len();
+        for (position, spelling, symbol) in [
+            (
+                authored.find("observe(").unwrap() + "observe(".len(),
+                name,
+                slots[0],
+            ),
+            (in_body, name, slots[0]),
+            (in_body + name.len() + 2, tail, slots[1]),
+            (callee, name, slots[0]),
+            (callee + name.len() + "(), ".len(), tail, slots[1]),
+        ] {
+            for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+                let site = at(position, spelling.len(), role);
+                assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+                assert_eq!(site.enclosing, Some(owner));
+            }
+        }
+        let call = at(callee, name.len(), OccurrenceRole::CallSite);
+        assert_eq!(call.enclosing, Some(owner));
+        assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+        assert!(document.relations.iter().all(|edge| {
+            edge.predicate != RelationPredicate::Calls
+                || edge.evidence.source.as_ref() != Some(&call.source)
+        }));
+    }
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(

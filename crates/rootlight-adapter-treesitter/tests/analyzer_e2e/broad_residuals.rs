@@ -658,6 +658,51 @@ fn python_native_unused_comprehension_binders_have_exact_writes() {
 }
 
 #[test]
+fn python_native_function_loop_owns_its_definition_write_and_reads() {
+    let authored = "def choose(items):\r\n    for (head, rest) in items:\r\n        use(head, rest)\r\n    return head\r\n";
+    let output = output("python", authored.as_bytes());
+    let document = output.document();
+    let name = "head";
+    let width = name.len() as u64;
+    let owner = definition(document, "choose", EntityKind::Function, 4, 10);
+    let binder = authored.find(name).unwrap() as u64;
+    let symbol = definition(document, name, EntityKind::Variable, binder, binder + width);
+    let body = authored.find("use(head").unwrap() as u64 + "use(".len() as u64;
+    let result = authored.rfind(name).unwrap() as u64;
+    for (start, role, predicate) in [
+        (binder, OccurrenceRole::Write, RelationPredicate::Writes),
+        (body, OccurrenceRole::Read, RelationPredicate::Reads),
+        (body, OccurrenceRole::Reference, RelationPredicate::RefersTo),
+        (result, OccurrenceRole::Read, RelationPredicate::Reads),
+        (
+            result,
+            OccurrenceRole::Reference,
+            RelationPredicate::RefersTo,
+        ),
+    ] {
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == role
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + width
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one {role:?} at {start}");
+        };
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+        assert_eq!(site.enclosing, Some(owner));
+        assert!(document.relations.iter().any(|edge| {
+            edge.predicate == predicate
+                && edge.object == RelationEndpoint::Entity(symbol)
+                && edge.evidence.source.as_ref() == Some(&site.source)
+        }));
+    }
+}
+
+#[test]
 fn python_comments_strings_and_module_uses_do_not_create_runtime_binding_claims() {
     let source =
         b"# fake = 1\ntext = 'fake = 2'\nvalue = 1\nvalue()\ndef owned(value):\n    return value\n";

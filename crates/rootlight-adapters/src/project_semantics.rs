@@ -3458,7 +3458,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 );
                 let python_local = matches!(
                     declaration.syntax_kind().as_str(),
-                    "python.local_variable.declaration" | "python.directive_variable.declaration"
+                    "python.local_variable.declaration"
+                        | "python.directive_variable.declaration"
+                        | "python.local_iteration_variable.declaration"
                 );
                 let anonymous =
                     declaration.syntax_kind().as_str() == "rust.anonymous_function.declaration";
@@ -5047,7 +5049,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         } else if role == OccurrenceRole::CallSite
                             || matches!(
                                 fact.syntax_kind().as_str(),
-                                "python.local_read.reference" | PYTHON_FORMAL_REFERENCE
+                                "python.local_read.reference"
+                                    | "python.local_iteration_read.reference"
+                                    | PYTHON_FORMAL_REFERENCE
                             )
                             || (self.analyzer.language == SemanticProjectLanguage::Go
                                 && fact.syntax_kind().as_str() == "go.function_value.reference")
