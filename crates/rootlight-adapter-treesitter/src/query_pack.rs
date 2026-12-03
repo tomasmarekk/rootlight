@@ -2321,6 +2321,14 @@ impl QueryPack {
                             if let Some(marker) = marker {
                                 retain(marker)?;
                             }
+                            if candidate.syntax == "python.written_name_load" {
+                                python_variables.refine_local_load(
+                                    input.tree.root_node(),
+                                    capture.node,
+                                    &mut candidate,
+                                    input.cancellation,
+                                )?;
+                            }
                             retain(candidate)
                         },
                     )?;

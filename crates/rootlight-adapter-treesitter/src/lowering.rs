@@ -1881,8 +1881,9 @@ fn preflight_lowering_limits(
             }
             if request.language().as_str() == "python"
                 && request.included_ranges().is_empty()
-                && rootlight_adapter_sdk::python_scope_binding_role(fact.syntax_kind().as_str())
+                && (rootlight_adapter_sdk::python_scope_binding_role(fact.syntax_kind().as_str())
                     == Some(OccurrenceRole::Read)
+                    || python_variables::local_value_read(fact))
             {
                 field_relation_derivations = checked_add(field_relation_derivations, 3)?;
                 require_resource_limit(
@@ -2194,6 +2195,7 @@ fn preflight_lowering_limits(
                         && (python_module_reads::required(fact)
                             || python_module_functions::required(fact)
                             || python_module_functions::doctest_call(fact)
+                            || python_variables::required(fact)
                             || python_variables::scoped_binding(fact)))
                     || (request.language().as_str() == "bash"
                         && request.included_ranges().is_empty()
@@ -6276,6 +6278,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         fact.syntax_kind().as_str(),
                         "python.written_expression_load.reference"
                             | "python.written_name_load.reference"
+                            | "python.local_value_read.reference"
                     )
                     && fact.syntax_kind().as_str() != bound_function_constructors::CALL
                     && fact.syntax_kind().as_str() != bash_calls::CALL
@@ -6764,7 +6767,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("python-local-read-occurrence-identity"))?;
-                    let relation = lexical_reference_relation(&occurrence, symbol)?;
+                    let relation = python_variables::scope_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
                 }
                 if let Some(parameters) = &python_parameters
@@ -17011,7 +17014,9 @@ fn structural_resolution_text<'a>(
 ) -> Option<std::borrow::Cow<'a, str>> {
     if matches!(
         fact.syntax_kind().as_str(),
-        "python.written_expression_load.reference" | "python.written_name_load.reference"
+        "python.written_expression_load.reference"
+            | "python.written_name_load.reference"
+            | "python.local_value_read.reference"
     ) {
         return None;
     }
@@ -20054,7 +20059,8 @@ fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
             "python.written_store.reference" => return Some(OccurrenceRole::Write),
             "python.augmented_target_load.reference"
             | "python.written_expression_load.reference"
-            | "python.written_name_load.reference" => return Some(OccurrenceRole::Read),
+            | "python.written_name_load.reference"
+            | "python.local_value_read.reference" => return Some(OccurrenceRole::Read),
             _ => {}
         }
     }

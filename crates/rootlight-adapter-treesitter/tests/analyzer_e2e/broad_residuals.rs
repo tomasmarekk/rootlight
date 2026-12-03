@@ -478,6 +478,50 @@ fn python_function_locals_keep_exact_owners_without_qualifying_competing_module_
 }
 
 #[test]
+fn python_native_read_of_a_written_local_keeps_its_function_owner() {
+    let authored = "def value():\r\n    shade = 'navy' '_blue'\r\n    return shade\r\n";
+    let result = output("python", authored.as_bytes());
+    let document = result.document();
+    let owner_start = authored.find("value").unwrap() as u64;
+    let binder_start = authored.find("shade").unwrap() as u64;
+    let read_start = authored.rfind("shade").unwrap() as u64;
+    let owner = definition(
+        document,
+        "value",
+        EntityKind::Function,
+        owner_start,
+        owner_start + 5,
+    );
+    let variable = definition(
+        document,
+        "shade",
+        EntityKind::Variable,
+        binder_start,
+        binder_start + 5,
+    );
+    let reads: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|row| {
+            row.role == OccurrenceRole::Read
+                && row.source.span().start_byte() == read_start
+                && row.source.span().end_byte() == read_start + 5
+        })
+        .collect();
+    let [read] = reads.as_slice() else {
+        panic!("one typed local read");
+    };
+    assert_eq!(read.target, OccurrenceTarget::Resolved { symbol: variable });
+    assert_eq!(read.enclosing, Some(owner));
+    assert!(document.relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::Reads
+            && edge.subject == RelationEndpoint::Entity(owner)
+            && edge.object == RelationEndpoint::Entity(variable)
+            && edge.evidence.source.as_ref() == Some(&read.source)
+    }));
+}
+
+#[test]
 fn python_comments_strings_and_module_uses_do_not_create_runtime_binding_claims() {
     let source =
         b"# fake = 1\ntext = 'fake = 2'\nvalue = 1\nvalue()\ndef owned(value):\n    return value\n";

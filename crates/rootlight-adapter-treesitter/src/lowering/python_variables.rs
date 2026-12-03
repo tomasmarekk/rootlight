@@ -17,7 +17,15 @@ use super::{MaterializedEntity, lexical_reference_relation, provider_failure};
 /// Keep native local-read certificates in identity and exact relation accounting.
 pub(super) fn required(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Occurrence
-        && fact.syntax_kind().as_str() == "python.local_read.reference"
+        && matches!(
+            fact.syntax_kind().as_str(),
+            "python.local_read.reference" | "python.local_value_read.reference"
+        )
+}
+
+pub(super) fn local_value_read(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && fact.syntax_kind().as_str() == "python.local_value_read.reference"
 }
 
 /// Current-source declarations indexed by their exact written function owner.
@@ -208,9 +216,14 @@ impl<'a> LocalTargets<'a> {
         let Some(owner_source) = owner.record.evidence.source.as_ref() else {
             return Ok(None);
         };
+        let expected_role = if local_value_read(fact) {
+            OccurrenceRole::Read
+        } else {
+            OccurrenceRole::Reference
+        };
         if !required(fact)
-            || occurrence.syntax_kind != "python.local_read.reference"
-            || occurrence.role != OccurrenceRole::Reference
+            || occurrence.syntax_kind != fact.syntax_kind().as_str()
+            || occurrence.role != expected_role
             || !matches!(occurrence.target, OccurrenceTarget::Unresolved { .. })
             || occurrence.enclosing != Some(owner.record.id)
             || owner.record.language != "python"

@@ -1488,7 +1488,10 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
             || is_ocaml_written_binding_metadata(fact)
             || go::mandatory(fact)
             || php::mandatory(fact)
-            || fact.syntax_kind().as_str() == "python.local_read.reference"
+            || matches!(
+                fact.syntax_kind().as_str(),
+                "python.local_read.reference" | "python.local_value_read.reference"
+            )
             || (fact.kind() == SyntaxFactKind::Signature
                 && matches!(
                     fact.syntax_kind().as_str(),
@@ -2207,7 +2210,9 @@ impl PythonLocalTarget {
                 && source.content_hash() == current.content_hash()
                 && source.span().file() == current.span().file()
         };
-        occurrence.role == OccurrenceRole::Reference
+        (occurrence.role == OccurrenceRole::Reference
+            || (occurrence.role == OccurrenceRole::Read
+                && occurrence.syntax_kind == "python.local_value_read.reference"))
             && occurrence.qualifier.is_none()
             && occurrence.spelling_hash == content_hash(occurrence.name.as_bytes())
             && same_frame(&self.source)
@@ -7842,7 +7847,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             });
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
-            && occurrence.syntax_kind == "python.local_read.reference"
+            && matches!(
+                occurrence.syntax_kind.as_str(),
+                "python.local_read.reference" | "python.local_value_read.reference"
+            )
         {
             let symbol = occurrence
                 .enclosing_declaration
@@ -8618,7 +8626,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             return Ok(());
         }
         let scoped_role = rootlight_adapter_sdk::python_scope_binding_role(&occurrence.syntax_kind);
-        if scoped_role == Some(OccurrenceRole::Read)
+        if (scoped_role == Some(OccurrenceRole::Read)
+            || occurrence.syntax_kind == "python.local_value_read.reference")
             && let (Some(owner), OccurrenceTarget::Resolved { symbol }) =
                 (occurrence.enclosing, &occurrence.target)
         {
@@ -9843,7 +9852,8 @@ fn python_written_effect_role(label: &str) -> Option<OccurrenceRole> {
         "python.written_store.reference" => Some(OccurrenceRole::Write),
         "python.augmented_target_load.reference"
         | "python.written_expression_load.reference"
-        | PYTHON_WRITTEN_NAME_LOAD => Some(OccurrenceRole::Read),
+        | PYTHON_WRITTEN_NAME_LOAD
+        | "python.local_value_read.reference" => Some(OccurrenceRole::Read),
         _ => rootlight_adapter_sdk::python_scope_binding_role(label)
             .filter(|role| matches!(role, OccurrenceRole::Read | OccurrenceRole::Write)),
     }

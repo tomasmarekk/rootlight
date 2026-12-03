@@ -1238,6 +1238,7 @@ impl<'source> CaptureCache<'source> {
                             | "dictionary"
                             | "pair"
                             | "string"
+                            | "concatenated_string"
                             | "string_start"
                             | "string_content"
                             | "string_end"
@@ -1539,6 +1540,24 @@ impl<'source> CaptureCache<'source> {
             return Ok(Some(true));
         }
         Ok(None)
+    }
+
+    pub(super) fn refine_local_load(
+        &mut self,
+        root: Node<'_>,
+        node: Node<'_>,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let mut witness = *candidate;
+        if self.refine_local(root, node, StructuralRole::Reference, &mut witness, cancel)?
+            == Some(true)
+            && witness.syntax == "python.local_read"
+        {
+            candidate.syntax = "python.local_value_read";
+            candidate.required = true;
+        }
+        Ok(())
     }
 
     pub(super) fn refine(

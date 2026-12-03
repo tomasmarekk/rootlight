@@ -2956,6 +2956,79 @@ fn python_direct_calls_exclude_unreachable_class_and_sibling_bindings() {
 }
 
 #[test]
+fn python_written_local_reads_preserve_the_exact_slot_and_owner() {
+    for (name, value) in [("level", "2"), ("color", "\"red\" \"blue\"")] {
+        let authored = format!(
+            "def selected():\n    {name} = {value}\n    copied = {name}\n    return {name}\n\ndef rebound():\n    {name} = 0\n    {name} = 1\n    return {name}\n"
+        );
+        let fixture = ProjectFixture::new(
+            ["locals.py"],
+            [authored.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[0].span().file();
+        let at = |text: &str, prefix: &str, width, role| {
+            let start = authored.find(text).unwrap() + prefix.len();
+            let source = span(file, start, start + width);
+            document
+                .occurrences
+                .iter()
+                .filter(move |fact| fact.role == role && fact.source.span() == source)
+        };
+        let written = at(
+            &format!("{name} = {value}"),
+            "",
+            name.len(),
+            OccurrenceRole::Definition,
+        )
+        .next()
+        .expect("written local variable");
+        let scope = at(
+            "def selected(",
+            "def ",
+            "selected".len(),
+            OccurrenceRole::Definition,
+        )
+        .next()
+        .expect("written callable");
+        let (OccurrenceTarget::Resolved { symbol }, OccurrenceTarget::Resolved { symbol: owner }) =
+            (written.target.clone(), scope.target.clone())
+        else {
+            panic!("local identity and owner must resolve")
+        };
+        for prefix in ["copied = ", "return "] {
+            let mut rows = at(
+                &format!("{prefix}{name}"),
+                prefix,
+                name.len(),
+                OccurrenceRole::Read,
+            );
+            let read = rows.next().expect("written read");
+            assert!(rows.next().is_none());
+            assert_eq!(read.target, written.target, "{prefix}{name}");
+            assert_eq!(read.enclosing, Some(owner));
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::Reads
+                    && edge.subject == rootlight_ir::RelationEndpoint::Entity(owner)
+                    && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                    && edge.evidence.source.as_ref() == Some(&read.source)
+            }));
+        }
+        let last = authored.rfind(&format!("return {name}")).unwrap() + "return ".len();
+        let other = span(file, last, last + name.len());
+        assert!(
+            document
+                .occurrences
+                .iter()
+                .filter(|row| row.role == OccurrenceRole::Read && row.source.span() == other)
+                .all(|row| row.target != written.target)
+        );
+    }
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(
