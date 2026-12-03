@@ -2912,6 +2912,52 @@ fn python_direct_calls_exclude_unreachable_class_and_sibling_bindings() {
 }
 
 #[test]
+fn python_docstring_code_retains_each_call_at_its_authored_bytes() {
+    for (first, nested, later) in [("blend", "resolve", "rest"), ("shape", "decode", "drain")] {
+        let source = format!(
+            "def session():\n    \"\"\"Example.\\n    >>> ({first})(\\\n        {nested}(2))\n    value(pretend())\n    >>> {later}()\n    \"\"\"\n    return external()\n"
+        );
+        let fixture = ProjectFixture::new(
+            ["workflow.py"],
+            [source.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[0].span().file();
+        for expected in [first, nested, later] {
+            let start = source.find(expected).unwrap();
+            let location = span(file, start, start + expected.len());
+            let exact = document
+                .occurrences
+                .iter()
+                .filter(|row| row.role == OccurrenceRole::CallSite && row.source.span() == location)
+                .collect::<Vec<_>>();
+            let [call] = exact.as_slice() else {
+                panic!("expected one embedded call at {location:?}")
+            };
+            assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+        }
+        let start = source.find("pretend").unwrap();
+        assert!(
+            document
+                .occurrences
+                .iter()
+                .all(|row| row.role != OccurrenceRole::CallSite
+                    || row.source.span() != span(file, start, start + "pretend".len()))
+        );
+        let start = source.find("external").unwrap();
+        assert!(
+            document
+                .occurrences
+                .iter()
+                .any(|row| row.role == OccurrenceRole::CallSite
+                    && row.source.span() == span(file, start, start + "external".len()))
+        );
+    }
+}
+
+#[test]
 fn bounded_python_syntax_retains_late_local_call_relationship() {
     let mut paths = vec!["Lib/search.py".to_owned()];
     let mut sources = vec![String::from(concat!(

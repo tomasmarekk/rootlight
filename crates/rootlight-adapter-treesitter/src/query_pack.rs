@@ -6785,7 +6785,7 @@ fn native_depth(
     Ok(depth)
 }
 
-fn python_call_expression<'tree>(
+pub(crate) fn python_call_expression<'tree>(
     mut node: tree_sitter::Node<'tree>,
     cancellation: &Cancellation,
 ) -> Result<tree_sitter::Node<'tree>, AdapterError> {

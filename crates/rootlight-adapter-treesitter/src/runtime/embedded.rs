@@ -6,6 +6,8 @@ use rootlight_adapter_sdk::AnalysisLimits;
 
 use super::*;
 
+mod python_doctest;
+
 const MAX_AUTHORED_BINDER_WORK: usize = 8_192;
 const MAX_AUTHORED_BINDER_SITES: usize = 256;
 
@@ -111,6 +113,19 @@ impl TreeSitterProvider {
                 traversal,
                 candidates,
                 max_facts,
+                cancellation,
+            );
+        }
+        if request.language().as_str() == "python"
+            && max_facts.is_some()
+            && request.included_ranges().is_empty()
+        {
+            return python_doctest::extract(
+                tree,
+                request,
+                source,
+                traversal,
+                candidates,
                 cancellation,
             );
         }

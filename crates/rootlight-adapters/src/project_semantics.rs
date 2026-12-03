@@ -4828,7 +4828,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         let parsed_name = if python_effect.is_some()
                             || matches!(
                                 fact.syntax_kind().as_str(),
-                                "rust.generic_call.call" | "python.computed_callee.call"
+                                "rust.generic_call.call"
+                                    | "python.computed_callee.call"
+                                    | "python.doctest_callee.call"
                             ) {
                             // Keep the entire expression as source evidence for this site.
                             Some(ParsedOccurrenceName {
@@ -6129,12 +6131,19 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
             };
             let target = occurrence_target(&draft.name, &resolution);
-            if draft.syntax_kind == "python.computed_callee.call" {
+            if matches!(
+                draft.syntax_kind.as_str(),
+                "python.computed_callee.call" | "python.doctest_callee.call"
+            ) {
                 let input = self.input_for_file(draft.file)?.clone();
                 self.push_relation_gap(
                     &input,
                     draft.source.span(),
-                    "python-computed-call-target-unavailable",
+                    if draft.syntax_kind == "python.doctest_callee.call" {
+                        "python-doctest-namespace-binding-unavailable"
+                    } else {
+                        "python-computed-call-target-unavailable"
+                    },
                 )?;
             }
             self.materialize_rust_direct_call(&draft)?;
@@ -9712,6 +9721,7 @@ fn python_module_target_unavailable(label: &str) -> bool {
                 | "python.local_binding_unavailable.reference"
                 | "python.local_call_unavailable.call"
                 | "python.computed_callee.call"
+                | "python.doctest_callee.call"
         )
 }
 
