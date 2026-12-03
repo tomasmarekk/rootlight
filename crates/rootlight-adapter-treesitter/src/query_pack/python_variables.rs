@@ -1214,7 +1214,7 @@ impl<'source> CaptureCache<'source> {
         Ok(None)
     }
 
-    fn identifier_at<'tree>(
+    fn lexical_identifier_at<'tree>(
         capture: Node<'tree>,
         candidate: &QueryCandidate,
     ) -> Option<Node<'tree>> {
@@ -1224,6 +1224,9 @@ impl<'source> CaptureCache<'source> {
                 node.kind() == "identifier"
                     && node.start_byte() == candidate.start
                     && node.end_byte() == candidate.end
+                    && !node
+                        .parent()
+                        .is_some_and(|parent| parent.kind() == "attribute")
             })
     }
 
@@ -1252,11 +1255,7 @@ impl<'source> CaptureCache<'source> {
                 continue;
             }
             super::python_written_effects::record(clause, source, cancel, &mut |candidate| {
-                let Some(name) = Self::identifier_at(clause, &candidate).filter(|name| {
-                    !name
-                        .parent()
-                        .is_some_and(|parent| parent.kind() == "attribute")
-                }) else {
+                let Some(name) = Self::lexical_identifier_at(clause, &candidate) else {
                     return Ok(());
                 };
                 let Some(key) = self.key(name, cancel)? else {
@@ -1469,7 +1468,8 @@ impl<'source> CaptureCache<'source> {
         ) {
             return Ok(());
         }
-        let Some(name) = Self::identifier_at(capture, candidate) else {
+        // The write walker also emits attribute names, which belong to the receiver.
+        let Some(name) = Self::lexical_identifier_at(capture, candidate) else {
             return Ok(());
         };
         let module = matches!(capture.kind(), "with_item" | "named_expression")

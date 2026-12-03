@@ -3594,7 +3594,7 @@ fn python_module_context_targets_and_named_expressions_bind_to_the_module_slot()
 
 #[test]
 fn python_repeated_plain_assignments_keep_one_lexical_slot() {
-    let authored = "def previous(action):\n    return action\n\ndef choose(enabled, retry, factory, fallback):\n    observe(action)\n    if enabled:\n        action = factory()\n    else:\n        action = fallback()\n    if retry:\n        action = change(action)\n    return action()\n";
+    let authored = "def previous(action):\n    return action\n\ndef choose(enabled, retry, factory, fallback):\n    factory.action = None\n    observe(action)\n    if enabled:\n        action = factory()\n    else:\n        action = fallback()\n    if retry:\n        action = change(action)\n        retry.action = action\n    return action()\n";
     let fixture = ProjectFixture::new(["source.py"], [authored], SemanticProjectLanguage::Python);
     let output = analyze_with_real_parser(&fixture);
     let document = output.document();
@@ -3619,8 +3619,8 @@ fn python_repeated_plain_assignments_keep_one_lexical_slot() {
         panic!("written function scope");
     };
     let writes: Vec<_> = authored
-        .match_indices("action =")
-        .map(|(start, _)| start)
+        .match_indices(" action =")
+        .map(|(start, _)| start + 1)
         .collect();
     let first = at(writes[0], "action", OccurrenceRole::Definition);
     let [first] = first.as_slice() else {
@@ -3644,6 +3644,14 @@ fn python_repeated_plain_assignments_keep_one_lexical_slot() {
             panic!("one authored write");
         };
         assert_eq!(write.target, first.target);
+        assert_eq!(write.enclosing, Some(function));
+    }
+    for (receiver, _) in authored.match_indices(".action =") {
+        let writes = at(receiver + 1, "action", OccurrenceRole::Write);
+        let [write] = writes.as_slice() else {
+            panic!("one authored member write");
+        };
+        assert!(matches!(write.target, OccurrenceTarget::Unresolved { .. }));
         assert_eq!(write.enclosing, Some(function));
     }
     let callee = authored.find("action()").unwrap();

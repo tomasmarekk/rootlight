@@ -173,7 +173,7 @@ fn function_local_proof_refuses_competing_binders_and_incomplete_scopes() {
 
 #[test]
 fn repeated_tuple_and_plain_assignments_keep_one_lexical_owner_and_all_writes() {
-    let source = "def inspect_pair(data):\n    examine(selected)\n    selected, other = data\n    selected = other\n    return selected\n";
+    let source = "def inspect_pair(data):\n    examine(selected)\n    selected, other = data\n    selected = other\n    data.selected = selected\n    return selected\n";
     let result = output(source.as_bytes());
     let document = result.document();
     let owner = document
@@ -208,6 +208,26 @@ fn repeated_tuple_and_plain_assignments_keep_one_lexical_owner_and_all_writes() 
                 && edge.evidence.source.as_ref() == Some(&write.source)
         }));
     }
+    let member = (source.find(".selected").unwrap() + 1) as u64;
+    let writes: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.source.span().start_byte() == member
+                && site.source.span().end_byte() == member + 8
+                && site.role == OccurrenceRole::Write
+        })
+        .collect();
+    let [write] = writes.as_slice() else {
+        panic!("one authored member write");
+    };
+    assert!(matches!(write.target, OccurrenceTarget::Unresolved { .. }));
+    assert_eq!(write.enclosing, Some(owner.id));
+    assert!(!document.relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::Writes
+            && edge.subject == RelationEndpoint::Occurrence(write.id)
+            && edge.object == RelationEndpoint::Entity(target)
+    }));
     for start in [
         source.find("selected").unwrap() as u64,
         source.rfind("selected").unwrap() as u64,
