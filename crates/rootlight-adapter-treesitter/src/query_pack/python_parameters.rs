@@ -196,10 +196,13 @@ impl<'source> CaptureCache<'source> {
                             | "elif_clause"
                             | "else_clause"
                             | "for_statement"
+                            | "while_statement"
                             | "call"
                             | "argument_list"
                             | "keyword_argument"
                             | "attribute"
+                            | "subscript"
+                            | "slice"
                             | "lambda"
                             | "yield"
                             | "await"
@@ -258,13 +261,19 @@ impl<'source> CaptureCache<'source> {
                 if node.child_by_field_name("type").is_some() {
                     return Ok(None);
                 }
-                if node.kind() == "assignment" && target.kind() == "attribute" {
+                if node.kind() == "assignment" && matches!(target.kind(), "attribute" | "subscript")
+                {
                     let mut object = target;
-                    while object.kind() == "attribute" {
+                    while matches!(object.kind(), "attribute" | "subscript") {
                         if !self.visit(cancel)? {
                             return Ok(None);
                         }
-                        let Some(parent) = object.child_by_field_name("object") else {
+                        let receiver = if object.kind() == "attribute" {
+                            "object"
+                        } else {
+                            "value"
+                        };
+                        let Some(parent) = object.child_by_field_name(receiver) else {
                             return Ok(None);
                         };
                         object = parent;

@@ -1,4 +1,4 @@
-//! Source-backed INI declarations and written EditorConfig assignment values.
+//! Source-backed INI declarations and written configuration values.
 //! Plain INI dialect gaps and EditorConfig path-dependent settings remain bounded.
 
 use rootlight_adapter_sdk::{
@@ -19,7 +19,7 @@ const MAX_GAP_CODE_BYTES: usize = 40;
 const MAX_GAP_IR_BYTES: usize = 128;
 const MAX_GAP_ACCOUNTED_BYTES: usize = 256;
 
-/// Bounded native provider for INI declarations and written EditorConfig values.
+/// Bounded native provider for INI declarations and written configuration values.
 pub struct IniParseProvider {
     capabilities: ParseCapabilities,
 }
@@ -91,9 +91,10 @@ impl ParseProvider for IniParseProvider {
         cancellation: &Cancellation,
     ) -> Result<ParseReport, AdapterError> {
         let source = request.source();
+        let dialect = IniDialect::for_request(request);
         let parsed = scan_source(
             source.bytes(),
-            IniDialect::for_request(request),
+            dialect,
             request
                 .limits()
                 .max_syntax_nodes()
@@ -119,8 +120,11 @@ impl ParseProvider for IniParseProvider {
         for declaration in &parsed.declarations {
             cancellation.check()?;
             let id = next_id;
+            let values = u64::try_from(declaration.written_values.len())
+                .map_err(|_| failure("ini-syntax-node-limit"))?;
             next_id = next_id
-                .checked_add(2 + u64::from(declaration.written_value.is_some()))
+                .checked_add(2)
+                .and_then(|next| next.checked_add(values))
                 .ok_or_else(|| failure("ini-syntax-node-limit"))?;
             let (parent, depth, kind) = match declaration.kind {
                 DeclarationKind::Section => {
@@ -152,14 +156,19 @@ impl ParseProvider for IniParseProvider {
                     DeclarationKind::Key => "ini.key.definition",
                 }),
             ));
-            if let Some((start, end)) = declaration.written_value {
+            for (local_id, &(start, end)) in (id + 2..next_id).zip(&declaration.written_values) {
+                cancellation.check()?;
                 facts.push(SyntaxFact::new(
-                    id + 2,
+                    local_id,
                     Some(id),
                     SyntaxFactKind::StringLiteral,
                     source_span(file, start, end)?,
                     depth + 1,
-                    label("ini.editorconfig_value.string"),
+                    label(if dialect == IniDialect::Pytest {
+                        "ini.pytest_value.string"
+                    } else {
+                        "ini.editorconfig_value.string"
+                    }),
                 ));
             }
         }
@@ -245,6 +254,7 @@ impl ParseProvider for IniParseProvider {
 enum IniDialect {
     Plain,
     EditorConfig,
+    Pytest,
 }
 
 impl IniDialect {
@@ -252,6 +262,10 @@ impl IniDialect {
         let name = request.source().path().file_name();
         if name == ".editorconfig" || cfg!(windows) && name.eq_ignore_ascii_case(".editorconfig") {
             Self::EditorConfig
+        } else if ["pytest.ini", ".pytest.ini"].iter().any(|expected| {
+            name == *expected || cfg!(windows) && name.eq_ignore_ascii_case(expected)
+        }) {
+            Self::Pytest
         } else {
             Self::Plain
         }
@@ -260,14 +274,14 @@ impl IniDialect {
     fn trim_start(self, text: &str) -> &str {
         match self {
             Self::Plain => text.trim_ascii_start(),
-            Self::EditorConfig => text.trim_start(),
+            Self::EditorConfig | Self::Pytest => text.trim_start(),
         }
     }
 
     fn trim_end(self, text: &str) -> &str {
         match self {
             Self::Plain => text.trim_ascii_end(),
-            Self::EditorConfig => text.trim_end(),
+            Self::EditorConfig | Self::Pytest => text.trim_end(),
         }
     }
 }
@@ -284,7 +298,14 @@ struct Declaration {
     end: usize,
     name_start: usize,
     name_end: usize,
-    written_value: Option<(usize, usize)>,
+    written_values: Vec<(usize, usize)>,
+}
+
+#[derive(Clone, Copy)]
+enum Continuation {
+    None,
+    Backslash,
+    PytestValue(usize),
 }
 
 struct ParsedSource {
@@ -350,7 +371,8 @@ fn push_declaration(
 ) -> Result<usize, AdapterError> {
     let count = parsed
         .fact_count
-        .checked_add(2 + usize::from(declaration.written_value.is_some()))
+        .checked_add(2)
+        .and_then(|count| count.checked_add(declaration.written_values.len()))
         .filter(|count| *count <= max_syntax_nodes)
         .ok_or_else(|| failure("ini-syntax-node-limit"))?;
     parsed
@@ -383,7 +405,7 @@ fn scan_source(
     };
     let mut current_section = None;
     let mut unknown_section = false;
-    let mut continued_value = false;
+    let mut continued_value = Continuation::None;
     let mut line_start = 0;
     let limits = ScanLimits {
         max_syntax_nodes,
@@ -438,7 +460,7 @@ fn scan_line(
     offset: usize,
     current_section: &mut Option<usize>,
     unknown_section: &mut bool,
-    continued_value: &mut bool,
+    continued_value: &mut Continuation,
     parsed: &mut ParsedSource,
     limits: ScanLimits,
 ) -> Result<(), AdapterError> {
@@ -449,19 +471,45 @@ fn scan_line(
     let dialect = limits.dialect;
     let trimmed = dialect.trim_start(line);
     let leading = line.len() - trimmed.len();
-    if *continued_value {
+    if matches!(continued_value, Continuation::Backslash) {
         if !trimmed.is_empty() {
             record_gap(parsed, offset, end, GapKind::Continuation);
         }
         if leading != 0 {
-            *continued_value = trimmed.trim_ascii_end().ends_with('\\');
+            *continued_value = if trimmed.trim_ascii_end().ends_with('\\') {
+                Continuation::Backslash
+            } else {
+                Continuation::None
+            };
             return Ok(());
         }
-        *continued_value = false;
+        *continued_value = Continuation::None;
     }
     if trimmed.is_empty() || is_comment(trimmed) {
         return Ok(());
     }
+    if dialect == IniDialect::Pytest && leading != 0 {
+        if let Continuation::PytestValue(owner) = *continued_value {
+            let count = parsed
+                .fact_count
+                .checked_add(1)
+                .filter(|count| *count <= limits.max_syntax_nodes)
+                .ok_or_else(|| failure("ini-syntax-node-limit"))?;
+            let key = &mut parsed.declarations[owner];
+            key.written_values
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            let start = offset + leading;
+            key.written_values
+                .push((start, start + dialect.trim_end(trimmed).len()));
+            key.end = end;
+            parsed.fact_count = count;
+        } else {
+            record_gap(parsed, offset + leading, end, GapKind::Continuation);
+        }
+        return Ok(());
+    }
+    *continued_value = Continuation::None;
     if trimmed.starts_with('[') {
         if let Some(section) = current_section.take() {
             parsed.declarations[section].end = offset;
@@ -469,8 +517,8 @@ fn scan_line(
         let close = trimmed.find(']');
         if let Some(close) = close {
             let name = trimmed.get(1..close).unwrap_or_default();
-            // Spaces inside an EditorConfig section name participate in its glob.
-            let (name, name_leading) = if dialect == IniDialect::EditorConfig {
+            // EditorConfig glob names and pytest section names preserve their whitespace.
+            let (name, name_leading) = if dialect != IniDialect::Plain {
                 (name, 0)
             } else {
                 let without_leading = name.trim_ascii_start();
@@ -481,7 +529,7 @@ fn scan_line(
             };
             let suffix = dialect.trim_start(trimmed.get(close + 1..).unwrap_or_default());
             if static_name(name.as_bytes())
-                && (suffix.is_empty() || dialect == IniDialect::Plain && is_comment(suffix))
+                && (suffix.is_empty() || dialect != IniDialect::EditorConfig && is_comment(suffix))
             {
                 if name.len() > limits.max_name_bytes {
                     *unknown_section = true;
@@ -497,7 +545,7 @@ fn scan_line(
                         end,
                         name_start,
                         name_end: name_start + name.len(),
-                        written_value: None,
+                        written_values: Vec::new(),
                     },
                     limits.max_syntax_nodes,
                 )?;
@@ -514,7 +562,12 @@ fn scan_line(
         record_gap(parsed, offset + leading, end, GapKind::Statement);
         return Ok(());
     }
-    let Some(equal) = trimmed.find('=') else {
+    let delimiter = if dialect == IniDialect::Pytest {
+        trimmed.find(['=', ':'])
+    } else {
+        trimmed.find('=')
+    };
+    let Some(equal) = delimiter else {
         record_gap(parsed, offset + leading, end, GapKind::Statement);
         return Ok(());
     };
@@ -533,15 +586,19 @@ fn scan_line(
         record_gap(parsed, offset, end, GapKind::Indentation);
     }
     let value = trimmed.get(equal + 1..).unwrap_or_default();
-    let written_value = if dialect == IniDialect::EditorConfig {
+    let mut written_values = Vec::new();
+    if dialect != IniDialect::Plain {
         let without_leading = value.trim_start();
         let literal = without_leading.trim_end();
         let start = offset + leading + equal + 1 + value.len() - without_leading.len();
-        (!literal.is_empty()).then_some((start, start + literal.len()))
-    } else {
-        None
-    };
-    push_declaration(
+        if !literal.is_empty() {
+            written_values
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            written_values.push((start, start + literal.len()));
+        }
+    }
+    let key = push_declaration(
         parsed,
         Declaration {
             kind: DeclarationKind::Key,
@@ -549,13 +606,17 @@ fn scan_line(
             end,
             name_start: offset + leading,
             name_end: offset + leading + name.len(),
-            written_value,
+            written_values,
         },
         limits.max_syntax_nodes,
     )?;
-    if dialect == IniDialect::Plain && !value.trim_ascii().is_empty() {
+    if dialect == IniDialect::Pytest {
+        *continued_value = Continuation::PytestValue(key);
+    } else if dialect == IniDialect::Plain && !value.trim_ascii().is_empty() {
         record_gap(parsed, offset + leading + equal + 1, end, GapKind::Value);
-        *continued_value = value.trim_ascii_end().ends_with('\\');
+        if value.trim_ascii_end().ends_with('\\') {
+            *continued_value = Continuation::Backslash;
+        }
     }
     Ok(())
 }
@@ -784,6 +845,68 @@ mod tests {
         let cancelled = Cancellation::new();
         cancelled.cancel(rootlight_cancel::CancellationReason::ClientRequest);
         assert!(scan_source(source, dialect, 32, 128, &cancelled).is_err());
+    }
+
+    #[test]
+    fn pytest_continuations_keep_the_written_value_and_its_parent_field() {
+        let source = concat!(
+            "[pytest]\r\n",
+            "markers =\r\n",
+            "    physics: exercises the simulator\r\n",
+            "    with_equals = literal # marker text\r\n",
+            "addopts: -q\r\n",
+        );
+        for path in ["pytest.ini", ".pytest.ini"] {
+            let output = analyze(source.as_bytes(), path, 32).unwrap();
+            let document = output.document();
+            let values = document
+                .occurrences
+                .iter()
+                .filter(|row| row.role == OccurrenceRole::StringEvidence);
+            let expected = [
+                ("physics: exercises the simulator", "markers"),
+                ("with_equals = literal # marker text", "markers"),
+                ("-q", "addopts"),
+            ];
+            assert_eq!(values.clone().count(), expected.len());
+            for (written, expected_owner) in expected {
+                let start = source.find(written).unwrap();
+                let value = values
+                    .clone()
+                    .find(|value| {
+                        let span = value.source.span();
+                        (span.start_byte(), span.end_byte())
+                            == (start as u64, (start + written.len()) as u64)
+                    })
+                    .unwrap();
+                let owner = document
+                    .entities
+                    .iter()
+                    .find(|entity| Some(entity.id) == value.enclosing)
+                    .unwrap();
+                assert_eq!(owner.canonical_name, expected_owner);
+            }
+            assert!(
+                !document
+                    .entities
+                    .iter()
+                    .any(|entity| entity.canonical_name == "with_equals")
+            );
+            assert!(
+                !document
+                    .skipped_regions
+                    .iter()
+                    .any(|gap| gap.detail == "ini-statement-not-analyzed")
+            );
+        }
+        let plain = analyze(source.as_bytes(), "settings.ini", 32).unwrap();
+        assert!(
+            plain
+                .document()
+                .occurrences
+                .iter()
+                .all(|row| row.role != OccurrenceRole::StringEvidence)
+        );
     }
 
     #[test]

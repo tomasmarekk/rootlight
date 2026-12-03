@@ -4868,6 +4868,8 @@ impl QueryPack {
                 {
                     if role == StructuralRole::Reference {
                         candidate.syntax = "python.module_function";
+                    } else {
+                        candidate.syntax = "python.call";
                     }
                     candidate.required = true;
                 }

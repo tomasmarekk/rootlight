@@ -1240,6 +1240,20 @@ impl<'source> CaptureCache<'source> {
         if let Some(keep) = self.refine_local(root, node, role, candidate, cancel)? {
             return Ok(keep);
         }
+        if role == StructuralRole::Call && node.kind() == "identifier" && self.complete {
+            if self.conditional_scope.is_none() {
+                self.conditional_scope =
+                    Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+            }
+            if let Some(scope) = self.conditional_scope.take() {
+                let declared = scope.declares_callee(self, node, cancel);
+                self.conditional_scope = Some(scope);
+                if declared? {
+                    candidate.syntax = "python.declared_module_callable";
+                    return Ok(true);
+                }
+            }
+        }
         if role == StructuralRole::Signature && node.kind() == "module" {
             self.inspect(root, cancel)?;
             if !self.available || self.ambiguous {

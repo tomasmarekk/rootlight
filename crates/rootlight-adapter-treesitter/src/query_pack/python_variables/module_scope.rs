@@ -1,6 +1,5 @@
 //! Count written binders whose native lexical ownership reaches the module.
-//! This separate certificate admits conditional identity without changing the
-//! older direct-read census or certifying execution, values, Reads or Calls.
+//! The census distinguishes module definitions from unrelated class and function binders.
 
 use super::{CaptureCache, NameKey};
 use std::collections::{HashMap, HashSet};
@@ -16,12 +15,20 @@ pub(super) struct ModuleBindings {
     unknown: bool,
     bindings: HashMap<NameKey, u8>,
     directives: HashMap<usize, Directives>,
+    callables: HashMap<NameKey, usize>,
+    function_locals: HashMap<usize, LocalNames>,
 }
 
 #[derive(Default)]
 struct Directives {
     global: HashSet<NameKey>,
     nonlocal: HashSet<NameKey>,
+}
+
+#[derive(Default)]
+struct LocalNames {
+    unknown: bool,
+    names: HashSet<NameKey>,
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +54,30 @@ impl ModuleBindings {
     /// Admit one written binder only when ownership and uniqueness are complete.
     pub(super) fn is_unique(&self, key: NameKey) -> bool {
         self.complete && !self.unknown && self.bindings.get(&key) == Some(&1)
+    }
+
+    /// Certify the module binding visible to one bare callee, without claiming dispatch.
+    pub(super) fn declares_callee(
+        &self,
+        cache: &mut CaptureCache<'_>,
+        site: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        let Some(key) = cache.key(site, cancel)? else {
+            return Ok(false);
+        };
+        let Some(&declaration_end) = self.callables.get(&key).filter(|_| self.is_unique(key))
+        else {
+            return Ok(false);
+        };
+        Ok(match Self::owner(cache, site, Target::Ordinary, cancel)? {
+            Some(Owner::Module) => declaration_end <= site.start_byte(),
+            Some(Owner::Local(id)) => self
+                .function_locals
+                .get(&id)
+                .is_some_and(|locals| !locals.unknown && !locals.names.contains(&key)),
+            Some(Owner::Comprehension) | None => false,
+        })
     }
 
     /// Inspect native scope ownership without changing the older read census.
@@ -173,25 +204,35 @@ impl ModuleBindings {
         let Some(owner) = Self::owner(cache, node, target, cancel)? else {
             return Ok(());
         };
-        let global = match owner {
-            Owner::Module => None,
-            Owner::Local(id) => {
-                let Some(directives) = self.directives.get(&id) else {
-                    return Ok(());
-                };
-                if directives.global.is_empty() {
-                    return Ok(());
-                }
-                Some(&directives.global)
-            }
+        let (global, local) = match owner {
+            Owner::Module => (None, None),
+            Owner::Local(id) => (
+                self.directives
+                    .get(&id)
+                    .map(|d| &d.global)
+                    .filter(|names| !names.is_empty()),
+                self.function_locals.get_mut(&id),
+            ),
             Owner::Comprehension => return Ok(()),
         };
+        if matches!(owner, Owner::Local(_)) && global.is_none() && local.is_none() {
+            return Ok(());
+        }
         let Some(key) = cache.key(node, cancel)? else {
-            // An unreviewed spelling can normalize to a module ASCII name.
-            self.unknown = true;
+            if let Some(local) = local {
+                local.unknown = true;
+            }
+            self.unknown |= matches!(owner, Owner::Module) || global.is_some();
             return Ok(());
         };
-        if global.is_some_and(|names| !names.contains(&key)) {
+        if matches!(owner, Owner::Local(_)) && !global.is_some_and(|names| names.contains(&key)) {
+            if let Some(local) = local {
+                local
+                    .names
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                local.names.insert(key);
+            }
             return Ok(());
         }
         self.bindings
@@ -199,6 +240,78 @@ impl ModuleBindings {
             .map_err(|_| SinkError::AllocationFailed)?;
         let count = self.bindings.entry(key).or_default();
         *count = count.saturating_add(1).min(2);
+        Ok(())
+    }
+
+    fn declared_callable(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        declaration: Node<'_>,
+        name: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let Some(parent) = declaration.parent() else {
+            return Ok(());
+        };
+        if parent.kind() != "module" {
+            return Ok(());
+        }
+        if let Some(key) = cache.key(name, cancel)? {
+            self.callables
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.callables.insert(key, declaration.end_byte());
+        }
+        if declaration.kind() != "function_definition" {
+            return Ok(());
+        }
+        let Some(parameters) = declaration.child_by_field_name("parameters") else {
+            return Ok(());
+        };
+        let mut locals = LocalNames::default();
+        let mut cursor = parameters.walk();
+        for parameter in parameters.named_children(&mut cursor) {
+            if !cache.step(cancel)? {
+                return Ok(());
+            }
+            if matches!(
+                parameter.kind(),
+                "positional_separator" | "keyword_separator" | "comment"
+            ) {
+                continue;
+            }
+            let mut binder = Some(parameter);
+            while let Some(node) = binder {
+                if !cache.step(cancel)? {
+                    return Ok(());
+                }
+                match node.kind() {
+                    "identifier" => break,
+                    "default_parameter" | "typed_default_parameter" => {
+                        binder = node.child_by_field_name("name")
+                    }
+                    "typed_parameter" | "list_splat_pattern" | "dictionary_splat_pattern" => {
+                        binder = node.named_child(0)
+                    }
+                    _ => binder = None,
+                }
+            }
+            if let Some(binder) = binder {
+                if let Some(key) = cache.key(binder, cancel)? {
+                    locals
+                        .names
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    locals.names.insert(key);
+                    continue;
+                }
+            }
+            locals.unknown = true;
+        }
+        self.function_locals
+            .try_reserve(1)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        self.function_locals.insert(declaration.id(), locals);
         Ok(())
     }
 
@@ -542,6 +655,7 @@ impl ModuleBindings {
             "function_definition" | "class_definition" => {
                 if let Some(name) = node.child_by_field_name("name") {
                     self.name(cache, name, Target::Ordinary, cancel)?;
+                    self.declared_callable(cache, node, name, cancel)?;
                 } else {
                     self.unknown = true;
                 }
@@ -672,6 +786,50 @@ mod tests {
         ModuleBindings::build(&mut cache, root, &cancel)
             .unwrap()
             .is_unique(key)
+    }
+
+    #[test]
+    fn bare_callees_use_only_a_visible_unique_module_declaration() {
+        for (prefix, suffix, qualified) in [
+            ("", "def caller():\n    return route()\n", true),
+            ("", "answer = route()\n", true),
+            ("", "def caller(*, route):\n    return route()\n", false),
+            (
+                "",
+                "def caller():\n    answer = route()\n    route = callback\n    return answer\n",
+                false,
+            ),
+            (
+                "",
+                "class Box:\n    def route(self):\n        return 2\n    answer = route()\n",
+                false,
+            ),
+            (
+                "",
+                "def caller():\n    return [route() for route in callbacks]\n",
+                false,
+            ),
+            ("", "route = fallback\nanswer = route()\n", false),
+            ("answer = route()\n", "", false),
+        ] {
+            let source = format!("{prefix}def route():\n    return 3\n{suffix}");
+            let tree = tree(source.as_bytes());
+            let root = tree.root_node();
+            let start = if prefix.is_empty() {
+                source.rfind("route()").unwrap()
+            } else {
+                source.find("route()").unwrap()
+            };
+            let name = root.descendant_for_byte_range(start, start + 5).unwrap();
+            let cancel = Cancellation::new();
+            let mut cache = CaptureCache::new(source.as_bytes(), 16_384, true);
+            let scope = ModuleBindings::build(&mut cache, root, &cancel).unwrap();
+            assert_eq!(
+                scope.declares_callee(&mut cache, name, &cancel).unwrap(),
+                qualified,
+                "{source}"
+            );
+        }
     }
 
     #[test]

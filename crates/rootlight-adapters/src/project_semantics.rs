@@ -2326,6 +2326,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     php_bindings: BTreeMap<SourceSpan, php::Proof>,
     rust_local_symbols: BTreeSet<SymbolId>,
     python_local_symbols: BTreeSet<SymbolId>,
+    python_module_callables: BTreeSet<SymbolId>,
     typescript_owner_bound_symbols: BTreeSet<SymbolId>,
     python_local_targets: PythonScopedTargets,
     python_formal_targets: PythonScopedTargets,
@@ -2427,6 +2428,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             php_bindings: BTreeMap::new(),
             rust_local_symbols: BTreeSet::new(),
             python_local_symbols: BTreeSet::new(),
+            python_module_callables: BTreeSet::new(),
             typescript_owner_bound_symbols: BTreeSet::new(),
             python_local_targets: BTreeMap::new(),
             python_formal_targets: BTreeMap::new(),
@@ -5440,6 +5442,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             if draft.python_local {
                 self.python_local_symbols.insert(symbol);
             }
+            if self.analyzer.language == SemanticProjectLanguage::Python
+                && draft.parent_declaration.is_none()
+                && matches!(draft.kind, EntityKind::Function | EntityKind::Class)
+            {
+                self.python_module_callables.insert(symbol);
+            }
             if draft.typescript_class_expression
                 || draft.computed_method.is_some()
                 || draft.typescript_type_alias_field
@@ -5831,6 +5839,32 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         let definitions = self.definition_index()?;
         let import_targets = self.import_target_index()?;
         let mut definition_occurrences = BTreeMap::new();
+        let mut python_initializers = BTreeMap::new();
+        if self.analyzer.language == SemanticProjectLanguage::Python {
+            for (index, definition) in self.occurrences.iter().enumerate() {
+                check_periodically(index, self.cancellation)?;
+                if definition.role != OccurrenceRole::Definition
+                    || !matches!(
+                        definition.syntax_kind.as_str(),
+                        "python.local_variable_name.definition"
+                            | "python.conditional_module_variable_name.definition"
+                            | "python.module_variable_name.definition"
+                    )
+                {
+                    continue;
+                }
+                if let Some(symbol) = definition.enclosing_declaration.and_then(|declaration| {
+                    self.symbol_by_declaration
+                        .get(&(definition.file, declaration))
+                        .copied()
+                }) {
+                    python_initializers
+                        .entry(definition.source.span())
+                        .and_modify(|previous| *previous = None)
+                        .or_insert(Some((definition.source.clone(), symbol)));
+                }
+            }
+        }
 
         for index in 0..self.occurrences.len() {
             check_periodically(index, self.cancellation)?;
@@ -5923,7 +5957,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             };
             // An exact written lexical use takes precedence over same-named bindings
             // in sibling blocks, including arguments of generic calls in TSX.
-            let unbounded = if let Some(symbol) = lexical_target {
+            let initialized = if draft.role == OccurrenceRole::Write
+                && draft.syntax_kind == "python.written_store.reference"
+            {
+                python_initializers
+                    .get(&draft.source.span())
+                    .and_then(Option::as_ref)
+                    .filter(|(source, _)| source == &draft.source)
+                    .map(|(_, symbol)| *symbol)
+            } else {
+                None
+            };
+            let unbounded = if let Some(symbol) = lexical_target.or(initialized) {
                 ResolutionCandidates {
                     symbols: vec![symbol],
                     kind: ResolutionKind::Binding,
@@ -7702,6 +7747,20 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             });
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
+            && occurrence.syntax_kind == "python.declared_module_callable.call"
+        {
+            let candidates = definitions.get(&occurrence.name).into_iter().flatten();
+            let mut selected = candidates.filter(|entity| {
+                entity.file == occurrence.file
+                    && self.python_module_callables.contains(&entity.symbol)
+            });
+            let one = selected.next().filter(|_| selected.next().is_none());
+            return Ok(ResolutionCandidates {
+                symbols: one.into_iter().map(|entity| entity.symbol).collect(),
+                kind: ResolutionKind::Binding,
+            });
+        }
+        if self.analyzer.language == SemanticProjectLanguage::Python
             && python_module_target_unavailable(&occurrence.syntax_kind)
         {
             return Ok(ResolutionCandidates {
@@ -8435,6 +8494,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 RelationPredicate::Calls
             }
             OccurrenceRole::CallSite => RelationPredicate::DispatchCandidate,
+            OccurrenceRole::Write if occurrence.syntax_kind == "python.written_store.reference" => {
+                RelationPredicate::Writes
+            }
             _ => RelationPredicate::RefersTo,
         };
         for candidate in candidates {

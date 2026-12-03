@@ -2728,6 +2728,190 @@ fn python_written_effect_positions_distinguish_assignments_and_annotation_only()
 }
 
 #[test]
+fn python_initialization_retains_definition_and_exact_write_at_the_same_span() {
+    for (name, amount) in [("capacity", 5), ("retries", 9)] {
+        let module = format!("{name} = {amount}\n");
+        let body = format!("def choose(limit):\n    {name} = limit\n    return {name}\n");
+        let fixture = ProjectFixture::new(
+            ["config.py", "runtime.py"],
+            [module.as_str(), body.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        for (index, source) in [module.as_str(), body.as_str()].into_iter().enumerate() {
+            let start = source.find(name).unwrap();
+            let span = span(
+                fixture.sources[index].span().file(),
+                start,
+                start + name.len(),
+            );
+            let sites = document
+                .occurrences
+                .iter()
+                .filter(|site| site.source.span() == span);
+            let definition = sites
+                .clone()
+                .find(|site| site.role == OccurrenceRole::Definition)
+                .unwrap();
+            let writes = sites
+                .filter(|site| site.role == OccurrenceRole::Write)
+                .collect::<Vec<_>>();
+            let [write] = writes.as_slice() else {
+                panic!("expected one written initializer at {span:?}");
+            };
+            assert_ne!(write.id, definition.id);
+            assert_eq!(write.target, definition.target);
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("initializer lacks an exact local definition");
+            };
+            let variable = document
+                .entities
+                .iter()
+                .find(|entity| entity.id == symbol)
+                .unwrap();
+            assert_eq!(variable.kind, EntityKind::Variable);
+            let owner = document
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == write.enclosing)
+                .unwrap();
+            assert_eq!(
+                owner.kind,
+                if index == 0 {
+                    EntityKind::Module
+                } else {
+                    EntityKind::Function
+                }
+            );
+            assert!(document.relations.iter().any(|edge| {
+                edge.subject == rootlight_ir::RelationEndpoint::Occurrence(write.id)
+                    && edge.predicate == RelationPredicate::Writes
+                    && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+            }));
+        }
+    }
+}
+
+#[test]
+fn python_formal_reads_in_index_and_control_flow_keep_their_binding() {
+    for (receiver, bound) in [("values", "limit"), ("samples", "end_at")] {
+        let source = format!(
+            concat!(
+                "def select({receiver}, {bound}):\n",
+                "    head = {receiver}[:{bound}]\n",
+                "    {receiver}[0] = head\n",
+                "    while {bound} > 0:\n",
+                "        return {receiver}[{bound}]\n",
+                "    return {receiver}[-{bound}:]\n",
+            ),
+            receiver = receiver,
+            bound = bound,
+        );
+        let fixture = ProjectFixture::new(
+            ["written.py"],
+            [source.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let function = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "select")
+            .unwrap();
+        for name in [receiver, bound] {
+            let formal = document
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Parameter && entity.canonical_name == name
+                })
+                .unwrap();
+            let locations = source.match_indices(name).skip(1).map(|(start, _)| {
+                span(fixture.sources[0].span().file(), start, start + name.len())
+            });
+            for expected in locations {
+                let effects = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.source.span() == expected && site.role == OccurrenceRole::Read
+                    })
+                    .collect::<Vec<_>>();
+                let [read] = effects.as_slice() else {
+                    panic!("expected one read at {expected:?}")
+                };
+                assert_eq!(
+                    read.target,
+                    OccurrenceTarget::Resolved { symbol: formal.id }
+                );
+                assert_eq!(read.enclosing, Some(function.id));
+                assert!(document.relations.iter().any(|edge| {
+                    edge.predicate == RelationPredicate::Reads
+                        && edge.subject == rootlight_ir::RelationEndpoint::Entity(function.id)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(formal.id)
+                        && edge.evidence.source.as_ref() == Some(&read.source)
+                }));
+            }
+        }
+    }
+}
+
+#[test]
+fn python_direct_calls_exclude_unreachable_class_and_sibling_bindings() {
+    for (name, value) in [("adjust", 4), ("rebalance", 7)] {
+        let source = format!(
+            "def {name}():\n    return {value}\n\n\
+             class Steps:\n    def {name}(self):\n        return 2\n\n\
+             def other({name}):\n    return {name}\n\n\
+             def caller():\n    return {name}()\n\n\
+             answer = {name}()\n"
+        );
+        let fixture = ProjectFixture::new(
+            ["workflow.py"],
+            [source.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let provider = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == name)
+            .unwrap();
+        let caller = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "caller")
+            .unwrap();
+        for (prefix, enclosing) in [("    return ", Some(caller.id)), ("answer = ", None)] {
+            let start = source.find(&format!("{prefix}{name}()")).unwrap() + prefix.len();
+            let expected = span(fixture.sources[0].span().file(), start, start + name.len());
+            let sites = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::CallSite && site.source.span() == expected
+                })
+                .collect::<Vec<_>>();
+            let [call] = sites.as_slice() else {
+                panic!("expected one call at {expected:?}");
+            };
+            assert_eq!(
+                call.target,
+                OccurrenceTarget::Resolved {
+                    symbol: provider.id
+                }
+            );
+            if let Some(owner) = enclosing {
+                assert_eq!(call.enclosing, Some(owner));
+            }
+        }
+    }
+}
+
+#[test]
 fn bounded_python_syntax_retains_late_local_call_relationship() {
     let mut paths = vec!["Lib/search.py".to_owned()];
     let mut sources = vec![String::from(concat!(
