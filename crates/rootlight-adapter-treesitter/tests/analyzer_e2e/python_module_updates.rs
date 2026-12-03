@@ -573,8 +573,6 @@ fn ordinary_rebinding_shadow_and_dynamic_namespaces_still_refuse_binding() {
         "value = 1\nimport other as value\nvalue += 2\n",
         "value = 1\nif (value := 2):\n    value += 3\n",
         "value = 1\ndel value\nvalue += 2\n",
-        "value = 1\ndef owned():\n    global value\n    value += 2\n",
-        "value = 1\ndef outer():\n    value = 2\n    def inner():\n        nonlocal value\n        value += 3\n",
         "value = 1\nglobals()['value'] = 2\nvalue += 3\n",
     ] {
         let output = output(source.as_bytes());
@@ -591,7 +589,7 @@ fn ordinary_rebinding_shadow_and_dynamic_namespaces_still_refuse_binding() {
 }
 
 #[test]
-fn unproved_augmented_calls_and_lambda_shadow_stay_unresolved() {
+fn unproved_augmented_calls_stay_unresolved_and_lambda_has_its_written_parameter() {
     let source = b"value = 1\nvalue += 2\nvalue()\nshadow = lambda value: value\n";
     let output = output(source);
     let document = output.document();
@@ -600,22 +598,14 @@ fn unproved_augmented_calls_and_lambda_shadow_stay_unresolved() {
         .windows(7)
         .position(|bytes| bytes == b"value()")
         .unwrap();
-    let shadow = source
-        .windows(5)
-        .rposition(|bytes| bytes == b"value")
-        .unwrap();
-    for (start, role) in [
-        (call, OccurrenceRole::Reference),
-        (call, OccurrenceRole::CallSite),
-        (shadow, OccurrenceRole::Reference),
-    ] {
+    for role in [OccurrenceRole::Reference, OccurrenceRole::CallSite] {
         let sites: Vec<_> = document
             .occurrences
             .iter()
             .filter(|site| {
                 site.role == role
-                    && site.source.span().start_byte() == u64::try_from(start).unwrap()
-                    && site.source.span().end_byte() == u64::try_from(start + 5).unwrap()
+                    && site.source.span().start_byte() == u64::try_from(call).unwrap()
+                    && site.source.span().end_byte() == u64::try_from(call + 5).unwrap()
             })
             .collect();
         assert!(!sites.is_empty());
@@ -625,6 +615,45 @@ fn unproved_augmented_calls_and_lambda_shadow_stay_unresolved() {
                 .all(|site| matches!(site.target, OccurrenceTarget::Unresolved { .. }))
         );
     }
+    assert_written_lambda_parameter(document, std::str::from_utf8(source).unwrap());
+}
+
+fn assert_written_lambda_parameter(document: &rootlight_ir::NormalizedIrDocument, source: &str) {
+    let parameter = source.find("lambda value").unwrap() + "lambda ".len();
+    let read = source.rfind("value").unwrap();
+    let at = |start: usize, role| {
+        document
+            .occurrences
+            .iter()
+            .filter(move |site| {
+                site.role == role
+                    && site.source.span().start_byte() == start as u64
+                    && site.source.span().end_byte() == (start + "value".len()) as u64
+            })
+            .collect::<Vec<_>>()
+    };
+    let definitions = at(parameter, OccurrenceRole::Definition);
+    let sites = at(read, OccurrenceRole::Reference);
+    let [definition] = definitions.as_slice() else {
+        panic!("missing written lambda parameter")
+    };
+    let [site] = sites.as_slice() else {
+        panic!("missing written lambda use")
+    };
+    let OccurrenceTarget::Resolved { symbol } = definition.target else {
+        panic!("written lambda definition must have a symbol");
+    };
+    assert_eq!(site.target, definition.target);
+    let binder = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == symbol)
+        .unwrap();
+    assert_eq!(binder.kind, EntityKind::Parameter);
+    assert_eq!(
+        binder.container,
+        site.enclosing.map(rootlight_ir::ContainerRef::Entity)
+    );
 }
 
 #[test]
@@ -786,19 +815,28 @@ fn renamed_module_slots_resolve_flat_operands_without_calls_or_runtime_value_cla
                 .iter()
                 .any(|edge| edge.predicate == RelationPredicate::Calls)
         );
+        let reads: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Read
+                    && site.source.span().start_byte() == start as u64
+                    && site.source.span().end_byte() == (start + 6) as u64
+            })
+            .collect();
+        let [read] = reads.as_slice() else {
+            panic!("expected the exact typed operand")
+        };
         assert!(
-            !document
-                .occurrences
-                .iter()
-                .any(|site| site.role == OccurrenceRole::Read)
+            matches!(read.target, OccurrenceTarget::Unresolved { .. })
+                || read.target == OccurrenceTarget::Resolved { symbol: target }
         );
     }
 }
 
 #[test]
-fn module_name_spelling_does_not_qualify_lambda_member_call_subscript_or_conditional_uses() {
+fn module_name_spelling_does_not_qualify_member_call_subscript_or_conditional_uses() {
     for suffix in [
-        "copy = lambda value: value\n",
         "copy = holder.value\n",
         "copy = value()\n",
         "copy = value[0]\n",

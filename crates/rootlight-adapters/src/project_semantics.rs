@@ -1523,7 +1523,8 @@ fn is_identity_capture_fact(fact: &SyntaxFact) -> bool {
             | "typescript.computed_method_evaluation.signature"
             | PARAMETER_PROPERTY_SIGNATURE
             | STATIC_CLASS_FIELD_SIGNATURE
-    )
+    ) || rootlight_adapter_sdk::is_python_scope_target_marker(fact)
+        || rootlight_adapter_sdk::is_python_scope_directive(fact.syntax_kind().as_str())
 }
 
 fn rust_binding_name_fact(fact: &SyntaxFact) -> bool {
@@ -2331,6 +2332,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     typescript_owner_bound_symbols: BTreeSet<SymbolId>,
     python_local_targets: PythonScopedTargets,
     python_formal_targets: PythonScopedTargets,
+    python_directive_targets: BTreeMap<SourceSpan, u64>,
     occurrences: Vec<OccurrenceDraft>,
     module_by_file: BTreeMap<FileId, SymbolId>,
     path_by_file: BTreeMap<FileId, String>,
@@ -2433,6 +2435,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             typescript_owner_bound_symbols: BTreeSet::new(),
             python_local_targets: BTreeMap::new(),
             python_formal_targets: BTreeMap::new(),
+            python_directive_targets: BTreeMap::new(),
             occurrences: Vec::new(),
             module_by_file: BTreeMap::new(),
             path_by_file: BTreeMap::new(),
@@ -2849,6 +2852,28 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .as_ref()
                     .map_or_else(|| source_text(bytes, span), |source| source.text(span))
             };
+            if self.analyzer.language == SemanticProjectLanguage::Python
+                && facts
+                    .iter()
+                    .any(rootlight_adapter_sdk::is_python_scope_target_marker)
+            {
+                self.budget
+                    .expand(facts.len(), self.request.limits(), self.cancellation)?;
+                let targets = rootlight_adapter_sdk::python_scope_directive_targets(
+                    &facts,
+                    |span| {
+                        text_for(span)
+                            .ok_or_else(|| provider_failure("project-python-directive-source"))
+                    },
+                    self.cancellation,
+                )?;
+                self.python_directive_targets.extend(
+                    targets
+                        .into_iter()
+                        .map(|(span, (declaration, _))| (span, declaration)),
+                );
+                facts.retain(|fact| !rootlight_adapter_sdk::is_python_scope_target_marker(fact));
+            }
             let signature_owners = rootlight_adapter_sdk::TypeScriptSignatureParameterOwners::new(
                 &facts,
                 |span| {
@@ -3421,8 +3446,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     declaration.syntax_kind().as_str(),
                     "rust.local_variable.declaration" | "rust.parameter.declaration"
                 );
-                let python_local =
-                    declaration.syntax_kind().as_str() == "python.local_variable.declaration";
+                let python_local = matches!(
+                    declaration.syntax_kind().as_str(),
+                    "python.local_variable.declaration" | "python.directive_variable.declaration"
+                );
                 let anonymous =
                     declaration.syntax_kind().as_str() == "rust.anonymous_function.declaration";
                 let javascript_bound_constructor = self.analyzer.language
@@ -5896,6 +5923,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     || !matches!(
                         definition.syntax_kind.as_str(),
                         "python.local_variable_name.definition"
+                            | "python.directive_variable_name.definition"
                             | "python.conditional_module_variable_name.definition"
                             | "python.module_variable_name.definition"
                     )
@@ -6183,7 +6211,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
             };
             let target = occurrence_target(&draft.name, &resolution);
-            let python_call_gap = match draft.syntax_kind.as_str() {
+            let python_relation_gap = match draft.syntax_kind.as_str() {
                 "python.parameter_callee.call" => {
                     Some("python-parameter-call-dispatch-unavailable")
                 }
@@ -6191,9 +6219,15 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 "python.doctest_callee.call" => {
                     Some("python-doctest-namespace-binding-unavailable")
                 }
+                label
+                    if rootlight_adapter_sdk::is_python_scope_directive(label)
+                        && candidates.is_empty() =>
+                {
+                    Some("python-written-scope-directive-binding-unavailable")
+                }
                 _ => None,
             };
-            if let Some(detail) = python_call_gap {
+            if let Some(detail) = python_relation_gap {
                 let input = self.input_for_file(draft.file)?.clone();
                 self.push_relation_gap(&input, draft.source.span(), detail)?;
             }
@@ -7779,6 +7813,21 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         {
             return Ok(ResolutionCandidates {
                 symbols: self.python_formal_target(occurrence).into_iter().collect(),
+                kind: ResolutionKind::Binding,
+            });
+        }
+        if self.analyzer.language == SemanticProjectLanguage::Python
+            && rootlight_adapter_sdk::is_python_scope_directive(&occurrence.syntax_kind)
+        {
+            let target = self
+                .python_directive_targets
+                .get(&occurrence.source.span())
+                .and_then(|declaration| {
+                    self.symbol_by_declaration
+                        .get(&(occurrence.file, *declaration))
+                });
+            return Ok(ResolutionCandidates {
+                symbols: target.copied().into_iter().collect(),
                 kind: ResolutionKind::Binding,
             });
         }

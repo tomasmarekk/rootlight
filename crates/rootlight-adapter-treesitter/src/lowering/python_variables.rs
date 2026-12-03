@@ -33,6 +33,35 @@ fn same_source(left: &SourceRef, right: &SourceRef) -> bool {
         && left.span().file() == right.span().file()
 }
 
+pub(super) fn directive(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && rootlight_adapter_sdk::is_python_scope_directive(fact.syntax_kind().as_str())
+}
+
+pub(super) fn admits_directive_target(
+    target: &MaterializedEntity,
+    definition: u64,
+    reference: &OccurrenceRecord,
+    text: &str,
+) -> bool {
+    reference.role == OccurrenceRole::Reference
+        && reference.enclosing.is_some()
+        && matches!(reference.target, OccurrenceTarget::Unresolved { .. })
+        && target.record.kind == EntityKind::Variable
+        && target.record.language == "python"
+        && target.record.repository == reference.repository
+        && target.record.generation == reference.generation
+        && target.record.provenance == reference.provenance
+        && target.definition_local_id == Some(definition)
+        && target.record.canonical_name == text
+        && target
+            .record
+            .evidence
+            .source
+            .as_ref()
+            .is_some_and(|source| same_source(source, &reference.source))
+}
+
 impl<'a> LocalTargets<'a> {
     /// Index only native local declarations; duplicate owner/name pairs refuse adoption.
     /// Allocation and cancellation failures prevent publication of a partial index.
@@ -60,7 +89,10 @@ impl<'a> LocalTargets<'a> {
         for fact in facts {
             cancel.check()?;
             if fact.kind() != SyntaxFactKind::Declaration
-                || fact.syntax_kind().as_str() != "python.local_variable.declaration"
+                || !matches!(
+                    fact.syntax_kind().as_str(),
+                    "python.local_variable.declaration" | "python.directive_variable.declaration"
+                )
             {
                 continue;
             }
@@ -170,6 +202,9 @@ impl<'a> LocalTargets<'a> {
 }
 
 pub(super) fn metadata(fact: &SyntaxFact) -> bool {
+    if rootlight_adapter_sdk::is_python_scope_target_marker(fact) {
+        return true;
+    }
     fact.kind() == SyntaxFactKind::Signature
         && matches!(
             fact.syntax_kind().as_str(),
@@ -221,7 +256,7 @@ pub(super) fn gaps(fact: &SyntaxFact) -> impl Iterator<Item = (FactDomain, &'sta
         Some(
             "python-module-read-proof-is-lexical-only-values-calls-and-dynamic-namespace-semantics-unqualified",
         )
-    } else if metadata(fact) {
+    } else if metadata(fact) && !rootlight_adapter_sdk::is_python_scope_target_marker(fact) {
         Some("python-module-assignment-name-uniqueness-syntax-or-complete-native-proof-unavailable")
     } else if fact.kind() == SyntaxFactKind::Declaration
         && fact.syntax_kind().as_str() == "python.module_variable.declaration"

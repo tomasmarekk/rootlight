@@ -22,6 +22,7 @@ mod powershell_names;
 mod prolog_names;
 pub mod pwct;
 mod python_expression_scopes;
+mod python_scope_directives;
 mod r_names;
 mod report;
 mod request;
@@ -74,6 +75,9 @@ pub use prolog_names::{
 pub use python_expression_scopes::{
     PythonExpressionScope, PythonExpressionScopes, is_python_anonymous_scope,
     python_expression_scopes,
+};
+pub use python_scope_directives::{
+    is_python_scope_directive, is_python_scope_target_marker, python_scope_directive_targets,
 };
 pub use report::{
     AnalysisReport, CoverageReport, DomainCoverage, ParseReport, ProjectAnalysisReport,

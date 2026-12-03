@@ -442,6 +442,20 @@ struct Binding {
     spelling: ContentHash,
 }
 
+fn compatible_effect(
+    effects: &HashMap<SourceSpan, Option<&SyntaxFact>>,
+    fact: &SyntaxFact,
+    expected: &str,
+) -> bool {
+    match effects.get(&fact.span()) {
+        None => true,
+        Some(Some(effect)) => {
+            effect.syntax_kind().as_str() == expected && effect.parent() == fact.parent()
+        }
+        Some(None) => false,
+    }
+}
+
 pub(super) struct ModuleTargets {
     source: SourceRef,
     bindings: HashMap<u64, Binding>,
@@ -470,6 +484,7 @@ impl ModuleTargets {
         }
         let mut ids = HashMap::new();
         let mut counts = HashMap::new();
+        let mut effects = HashMap::new();
         let mut definitions = HashMap::new();
         let mut markers = HashMap::new();
         let mut assignment_signatures = HashMap::new();
@@ -492,6 +507,9 @@ impl ModuleTargets {
         counts
             .try_reserve(facts.len())
             .map_err(|_| SinkError::AllocationFailed)?;
+        effects
+            .try_reserve(capacities.definitions.saturating_add(capacities.references))
+            .map_err(|_| SinkError::AllocationFailed)?;
         roots
             .try_reserve(1)
             .map_err(|_| SinkError::AllocationFailed)?;
@@ -508,10 +526,24 @@ impl ModuleTargets {
             {
                 return Ok(output);
             }
-            counts
-                .entry((fact.kind(), fact.span()))
-                .and_modify(|count| *count = 2_usize)
-                .or_insert(1);
+            // Typed effects can occupy the same authored name as a Definition
+            // or Reference. They supply no binding authority of their own.
+            if fact.kind() == SyntaxFactKind::Occurrence
+                && matches!(
+                    fact.syntax_kind().as_str(),
+                    "python.written_store.reference" | "python.written_name_load.reference"
+                )
+            {
+                effects
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                unique(&mut effects, fact.span(), fact);
+            } else {
+                counts
+                    .entry((fact.kind(), fact.span()))
+                    .and_modify(|count| *count = 2_usize)
+                    .or_insert(1);
+            }
             if fact.kind() == SyntaxFactKind::Root {
                 if !roots.is_empty() {
                     return Ok(output);
@@ -638,6 +670,7 @@ impl ModuleTargets {
                 || definition.syntax_kind().as_str() != "python.module_variable_name.definition"
                 || definition.parent() != Some(*local)
                 || counts.get(&(definition.kind(), definition.span())) != Some(&1)
+                || !compatible_effect(&effects, definition, "python.written_store.reference")
                 || entity.definition_local_id != Some(definition.local_id())
                 || declaration.span().start_byte() != definition.span().start_byte()
                 || !super::span_contains(declaration.span(), definition.span())
@@ -741,6 +774,9 @@ impl ModuleTargets {
             .map_err(|_| SinkError::AllocationFailed)?;
         for reference in facts.iter().filter(|fact| required(fact)) {
             cancel.check()?;
+            if !compatible_effect(&effects, reference, "python.written_name_load.reference") {
+                continue;
+            }
             let Some(owner_id) = reference.parent() else {
                 continue;
             };
@@ -1273,6 +1309,62 @@ mod tests {
             !words.contains(&(9, 14)),
             "a suffix spelling cannot replace a complete identifier token"
         );
+    }
+
+    #[test]
+    fn module_read_certificates_admit_only_their_distinct_typed_effects() {
+        let mut facts = raw();
+        let records = entities();
+        let read = TEXT.find("value / 2").unwrap();
+        facts.push(fact(
+            98,
+            Some(4),
+            SyntaxFactKind::Occurrence,
+            0,
+            5,
+            "python.written_store.reference",
+        ));
+        facts.push(fact(
+            99,
+            Some(7),
+            SyntaxFactKind::Occurrence,
+            read,
+            read + 5,
+            "python.written_name_load.reference",
+        ));
+        let reference = facts[9].clone();
+        let occurrence = site(&reference, records[&7].record.id);
+        let resolve = |facts: &[SyntaxFact]| {
+            targets(facts, &records)
+                .resolve(
+                    &reference,
+                    reference.span(),
+                    &occurrence,
+                    &Cancellation::new(),
+                )
+                .unwrap()
+        };
+        assert_eq!(resolve(&facts), Some(records[&4].record.id));
+        facts.push(fact(
+            100,
+            Some(7),
+            SyntaxFactKind::Occurrence,
+            read,
+            read + 5,
+            "python.written_name_load.reference",
+        ));
+        assert_eq!(resolve(&facts), None);
+        facts.pop();
+        let companion = facts.last_mut().unwrap();
+        *companion = fact(
+            99,
+            Some(4),
+            SyntaxFactKind::Occurrence,
+            read,
+            read + 5,
+            "python.written_name_load.reference",
+        );
+        assert_eq!(resolve(&facts), None);
     }
 
     #[test]

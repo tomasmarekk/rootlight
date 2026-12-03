@@ -1,5 +1,4 @@
-//! Count written binders whose native lexical ownership reaches the module.
-//! The census distinguishes module definitions from unrelated class and function binders.
+//! Certify written bindings using a complete census of native lexical scopes.
 
 use super::{CaptureCache, NameKey};
 use std::collections::{HashMap, HashSet};
@@ -17,6 +16,10 @@ pub(super) struct ModuleBindings {
     directives: HashMap<usize, Directives>,
     callables: HashMap<NameKey, usize>,
     function_locals: HashMap<usize, LocalNames>,
+    directive_names: HashSet<NameKey>,
+    directive_slots: HashMap<(Option<usize>, NameKey), Option<(usize, usize)>>,
+    directive_definitions: HashSet<usize>,
+    directive_unknown: bool,
 }
 
 #[derive(Default)]
@@ -48,6 +51,7 @@ enum Target {
 enum Pass {
     Directives,
     Bindings,
+    DirectiveTargets,
 }
 
 impl ModuleBindings {
@@ -109,6 +113,13 @@ impl ModuleBindings {
         if !proof.unknown && !cache.exhausted() {
             proof.walk(cache, root, Pass::Bindings, cancel)?;
         }
+        if !proof.unknown
+            && !proof.directive_unknown
+            && !proof.directive_names.is_empty()
+            && !cache.exhausted()
+        {
+            proof.walk(cache, root, Pass::DirectiveTargets, cancel)?;
+        }
         cancel.check()?;
         proof.complete = !cache.exhausted();
         Ok(proof)
@@ -167,10 +178,17 @@ impl ModuleBindings {
         };
         let mut names = node.walk();
         for name in node.named_children(&mut names) {
+            if name.kind() == "comment" {
+                continue;
+            }
             let Some(key) = cache.key(name, cancel)? else {
                 self.unknown = true;
                 return Ok(());
             };
+            self.directive_names
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.directive_names.insert(key);
             let Some(id) = local else {
                 continue;
             };
@@ -194,6 +212,171 @@ impl ModuleBindings {
         Ok(())
     }
 
+    fn record_directive_slot(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        owner: Owner,
+        node: Node<'_>,
+        site: Option<(usize, usize)>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        if self.directive_names.is_empty() || matches!(owner, Owner::Comprehension) {
+            return Ok(());
+        }
+        let Some(key) = cache.key(node, cancel)? else {
+            self.directive_unknown = true;
+            return Ok(());
+        };
+        // A class-private spelling can collide with an explicitly mangled name.
+        if cache
+            .source
+            .get(node.byte_range())
+            .is_some_and(|raw| raw.starts_with(b"__") && !raw.ends_with(b"__"))
+            && matches!(owner, Owner::Local(_))
+        {
+            self.directive_unknown = true;
+        }
+        let local = match owner {
+            Owner::Local(id) => Some(id),
+            Owner::Module => None,
+            Owner::Comprehension => return Ok(()),
+        };
+        if !self.directive_names.contains(&key)
+            || local
+                .and_then(|id| self.directives.get(&id))
+                .is_some_and(|directives| {
+                    directives.global.contains(&key) || directives.nonlocal.contains(&key)
+                })
+        {
+            return Ok(());
+        }
+        self.directive_slots
+            .try_reserve(1)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        self.directive_slots
+            .entry((local, key))
+            .and_modify(|slot| *slot = None)
+            .or_insert(site);
+        Ok(())
+    }
+
+    fn record_formals(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        function: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let Some(parameters) = function.child_by_field_name("parameters") else {
+            return Ok(());
+        };
+        let mut cursor = parameters.walk();
+        for mut parameter in parameters.named_children(&mut cursor) {
+            loop {
+                if !cache.step(cancel)? {
+                    return Ok(());
+                }
+                let binder = match parameter.kind() {
+                    "identifier" => Some(parameter),
+                    "default_parameter" | "typed_default_parameter" => {
+                        parameter.child_by_field_name("name")
+                    }
+                    "typed_parameter" | "list_splat_pattern" | "dictionary_splat_pattern" => {
+                        if let Some(first) = parameter.named_child(0) {
+                            parameter = first;
+                            continue;
+                        }
+                        None
+                    }
+                    "positional_separator" | "keyword_separator" | "comment" => break,
+                    _ => None,
+                };
+                if let Some(binder) = binder {
+                    self.record_directive_slot(
+                        cache,
+                        Owner::Local(function.id()),
+                        binder,
+                        None,
+                        cancel,
+                    )?;
+                } else {
+                    self.directive_unknown = true;
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn directive_target(
+        &self,
+        cache: &mut CaptureCache<'_>,
+        kind: &str,
+        name: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<(usize, usize)>, AdapterError> {
+        if self.unknown
+            || self.directive_unknown
+            || cache
+                .source
+                .get(name.byte_range())
+                .is_some_and(|raw| raw.starts_with(b"__") && !raw.ends_with(b"__"))
+        {
+            return Ok(None);
+        }
+        let Some(key) = cache.key(name, cancel)? else {
+            return Ok(None);
+        };
+        if kind == "global_statement" {
+            return Ok(self.directive_slots.get(&(None, key)).copied().flatten());
+        }
+        let mut current = name;
+        let mut inside_declaring_scope = true;
+        while let Some(parent) = current.parent() {
+            if !cache.step(cancel)? {
+                return Ok(None);
+            }
+            if matches!(parent.kind(), "function_definition" | "class_definition")
+                && parent.child_by_field_name("body") == Some(current)
+            {
+                if inside_declaring_scope {
+                    inside_declaring_scope = false;
+                } else if parent.kind() == "function_definition" {
+                    if self
+                        .directives
+                        .get(&parent.id())
+                        .is_some_and(|directives| directives.global.contains(&key))
+                    {
+                        return Ok(None);
+                    }
+                    if let Some(slot) = self.directive_slots.get(&(Some(parent.id()), key)) {
+                        return Ok(*slot);
+                    }
+                }
+            }
+            current = parent;
+        }
+        Ok(None)
+    }
+
+    pub(super) fn selected_directive_target(
+        &self,
+        cache: &mut CaptureCache<'_>,
+        kind: &str,
+        name: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<usize>, AdapterError> {
+        if !self.complete {
+            return Ok(None);
+        }
+        Ok(self
+            .directive_target(cache, kind, name, cancel)?
+            .map(|(_, start)| start))
+    }
+
+    pub(super) fn defines_directive_slot(&self, assignment: Node<'_>) -> bool {
+        self.complete && self.directive_definitions.contains(&assignment.id())
+    }
+
     fn name(
         &mut self,
         cache: &mut CaptureCache<'_>,
@@ -204,6 +387,13 @@ impl ModuleBindings {
         let Some(owner) = Self::owner(cache, node, target, cancel)? else {
             return Ok(());
         };
+        let site = node
+            .parent()
+            .filter(|parent| {
+                parent.kind() == "assignment" && parent.child_by_field_name("left") == Some(node)
+            })
+            .map(|assignment| (assignment.id(), node.start_byte()));
+        self.record_directive_slot(cache, owner, node, site, cancel)?;
         let (global, local) = match owner {
             Owner::Module => (None, None),
             Owner::Local(id) => (
@@ -660,6 +850,9 @@ impl ModuleBindings {
                     self.unknown = true;
                 }
                 self.captured_fields(cache, node, &["return_type"], cancel)?;
+                if !self.directive_names.is_empty() && node.kind() == "function_definition" {
+                    self.record_formals(cache, node, cancel)?;
+                }
             }
             "as_pattern" => {
                 if let Some(alias) = node.child_by_field_name("alias") {
@@ -740,6 +933,25 @@ impl ModuleBindings {
                     _ => {}
                 },
                 Pass::Bindings => self.bindings(cache, node, cancel)?,
+                Pass::DirectiveTargets
+                    if matches!(node.kind(), "global_statement" | "nonlocal_statement") =>
+                {
+                    let mut children = node.walk();
+                    for name in node
+                        .named_children(&mut children)
+                        .filter(|name| name.kind() == "identifier")
+                    {
+                        if let Some((assignment, _)) =
+                            self.directive_target(cache, node.kind(), name, cancel)?
+                        {
+                            self.directive_definitions
+                                .try_reserve(1)
+                                .map_err(|_| SinkError::AllocationFailed)?;
+                            self.directive_definitions.insert(assignment);
+                        }
+                    }
+                }
+                Pass::DirectiveTargets => {}
             }
             if walk.goto_first_child() {
                 continue;

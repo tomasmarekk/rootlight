@@ -3080,6 +3080,95 @@ fn python_generic_declarations_keep_their_own_type_parameter_definitions() {
 }
 
 #[test]
+fn python_scope_directives_keep_the_written_module_and_enclosing_function_bindings() {
+    let source = "\
+def publish():
+    global state, missing
+    return state
+
+if __name__ == '__main__':
+    state: int = 0
+
+def wrapper():
+    limit: int = 1
+    class Shadow:
+        limit = 2
+        def capture(self):
+            nonlocal limit
+            return limit
+    return Shadow
+";
+    let fixture = ProjectFixture::new(
+        ["directives.py", "peer.py"],
+        [source, "state = 10\nmissing = 20\nlimit = 30\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.sources[0].span().file();
+    let at = |text: &str, prefix: &str, name: &str| {
+        let start = text.find(prefix).expect("fixture syntax") + prefix.len();
+        assert_eq!(&text[start..start + name.len()], name);
+        span(file, start, start + name.len())
+    };
+    for (name, directive, owner) in [
+        ("state", "global ", "publish"),
+        ("limit", "nonlocal ", "capture"),
+    ] {
+        let declaration = format!("\n    {name}:");
+        let start = source.find(&declaration).unwrap() + "\n    ".len();
+        let binding_span = span(file, start, start + name.len());
+        let site_span = at(source, directive, name);
+        let references = document
+            .occurrences
+            .iter()
+            .filter(|row| row.role == OccurrenceRole::Reference && row.source.span() == site_span)
+            .collect::<Vec<_>>();
+        let [reference] = references.as_slice() else {
+            panic!("expected exactly one reference for {directive}{name}");
+        };
+        let binding = document
+            .occurrences
+            .iter()
+            .find(|row| row.role == OccurrenceRole::Definition && row.source.span() == binding_span)
+            .expect("written binding definition");
+        let OccurrenceTarget::Resolved { symbol } = binding.target else {
+            panic!("the written binding needs an exact symbol");
+        };
+        let owning_callable = document
+            .entities
+            .iter()
+            .find(|row| row.canonical_name == owner)
+            .unwrap();
+        assert_eq!(reference.enclosing, Some(owning_callable.id));
+        assert_eq!(reference.target, binding.target, "{directive}{name}");
+        assert_eq!(
+            document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::RefersTo
+                        && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(reference.id)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                        && edge.evidence.source.as_ref() == Some(&reference.source)
+                })
+                .count(),
+            1
+        );
+    }
+    let unresolved_span = at(source, "global state, ", "missing");
+    let unresolved = document
+        .occurrences
+        .iter()
+        .find(|row| row.role == OccurrenceRole::Reference && row.source.span() == unresolved_span)
+        .unwrap();
+    assert!(matches!(
+        unresolved.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+}
+
+#[test]
 fn python_formal_callee_preserves_the_lexical_read_and_leaves_dispatch_unresolved() {
     for (name, foreign) in [("transform", "return 42"), ("project", "return None")] {
         let provider = format!("def {name}(item):\n    {foreign}\n");

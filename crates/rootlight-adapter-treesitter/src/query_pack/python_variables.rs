@@ -1237,6 +1237,9 @@ impl<'source> CaptureCache<'source> {
         cancel: &Cancellation,
     ) -> Result<bool, AdapterError> {
         cancel.check()?;
+        if let Some(keep) = self.refine_directive(root, node, role, candidate, cancel)? {
+            return Ok(keep);
+        }
         if let Some(keep) = self.refine_local(root, node, role, candidate, cancel)? {
             return Ok(keep);
         }
@@ -1426,6 +1429,89 @@ impl<'source> CaptureCache<'source> {
         }
         candidate.required = true;
         Ok(true)
+    }
+
+    fn refine_directive(
+        &mut self,
+        root: Node<'_>,
+        node: Node<'_>,
+        role: StructuralRole,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<bool>, AdapterError> {
+        let parent = node.parent();
+        let directive = if node.kind() == "identifier"
+            && matches!(role, StructuralRole::Scope | StructuralRole::Reference)
+        {
+            parent
+                .filter(|parent| matches!(parent.kind(), "global_statement" | "nonlocal_statement"))
+        } else {
+            None
+        };
+        let assignment = match role {
+            StructuralRole::Declaration if node.kind() == "assignment" => Some(node),
+            StructuralRole::Definition | StructuralRole::Reference
+                if node.kind() == "identifier" =>
+            {
+                parent.filter(|parent| {
+                    parent.kind() == "assignment"
+                        && parent.child_by_field_name("left") == Some(node)
+                })
+            }
+            _ => None,
+        };
+        if directive.is_none() && assignment.is_none() {
+            return Ok(None);
+        }
+        if self.conditional_scope.is_none() {
+            self.conditional_scope = Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+        }
+        let Some(scope) = self.conditional_scope.take() else {
+            return Ok(None);
+        };
+        let target = directive
+            .map(|directive| scope.selected_directive_target(self, directive.kind(), node, cancel));
+        let selected =
+            assignment.is_some_and(|assignment| scope.defines_directive_slot(assignment));
+        self.conditional_scope = Some(scope);
+        if let Some(directive) = directive {
+            let target = target.transpose()?.flatten();
+            candidate.required = true;
+            if role == StructuralRole::Reference {
+                candidate.syntax = match (directive.kind(), target) {
+                    ("global_statement", Some(_)) => "python.global_directive",
+                    ("nonlocal_statement", Some(_)) => "python.nonlocal_directive",
+                    _ => "python.scope_directive_unavailable",
+                };
+                return Ok(Some(true));
+            }
+            let Some(start) = target else {
+                return Ok(Some(false));
+            };
+            candidate.role = StructuralRole::Signature;
+            let length = node.end_byte() - node.start_byte();
+            if start < node.start_byte() {
+                candidate.syntax = "python.scope_target_before";
+                candidate.start = start;
+            } else {
+                candidate.syntax = "python.scope_target_after";
+                candidate.end = start + length;
+            }
+            return Ok(Some(true));
+        }
+        if !selected {
+            return Ok(None);
+        }
+        if role == StructuralRole::Reference {
+            return Ok(Some(false));
+        }
+        candidate.syntax = if role == StructuralRole::Declaration {
+            "python.directive_variable"
+        } else {
+            "python.directive_variable_name"
+        };
+        candidate.required = true;
+        Ok(Some(true))
     }
 }
 

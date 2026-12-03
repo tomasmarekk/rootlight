@@ -1070,6 +1070,7 @@ fn required_syntax_fact_count_from_output(
             || ruby_formal_receivers::required(fact)
             || python_module_reads::required(fact)
             || python_variables::required(fact)
+            || python_variables::directive(fact)
             || python_module_functions::required(fact)
             || (fact.kind() == SyntaxFactKind::Occurrence
                 && fact.syntax_kind().as_str() == "python.call.call"
@@ -2179,7 +2180,8 @@ fn preflight_lowering_limits(
                         && u64::try_from(request.source().bytes().len()).ok()
                             == Some(request.source().source_ref().span().end_byte())
                         && (python_module_reads::required(fact)
-                            || python_module_functions::required(fact)))
+                            || python_module_functions::required(fact)
+                            || python_variables::directive(fact)))
                     || (request.language().as_str() == "bash"
                         && request.included_ranges().is_empty()
                         && parse_output.report().coverage().status() == CoverageStatus::Complete
@@ -4035,6 +4037,24 @@ impl<'context, 'source> Lowering<'context, 'source> {
             )?)
         } else {
             None
+        };
+        let python_directives = if self.request.language().as_str() == "python"
+            && self.request.included_ranges().is_empty()
+            && matches!(
+                self.parse_output.report().coverage().status(),
+                CoverageStatus::Complete | CoverageStatus::Bounded
+            )
+            && self.full_source.span().start_byte() == 0
+            && u64::try_from(self.request.source().bytes().len()).ok()
+                == Some(self.full_source.span().end_byte())
+        {
+            rootlight_adapter_sdk::python_scope_directive_targets(
+                self.coordinates.facts(),
+                |span| self.text_for_span(span),
+                cancellation,
+            )?
+        } else {
+            HashMap::new()
         };
         let python_parameters = if python_parameters::available(
             self.request,
@@ -6640,6 +6660,19 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("cmake-local-reference-identity"))?;
+                    let relation = lexical_reference_relation(&occurrence, symbol)?;
+                    relations.insert(relation.id, relation);
+                }
+                if python_variables::directive(fact)
+                    && let Some(&(declaration, name)) = python_directives.get(&fact.span())
+                    && let Some(target) = materialized.get(&declaration).filter(|target| {
+                        python_variables::admits_directive_target(target, name, &occurrence, text)
+                    })
+                {
+                    let symbol = target.record.id;
+                    occurrence.target = OccurrenceTarget::Resolved { symbol };
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("python-directive-occurrence-identity"))?;
                     let relation = lexical_reference_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
                 }
@@ -19595,6 +19628,9 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     }
     if python_variables::required(fact) {
         return Some("python-native-function-local-read-binding-unavailable");
+    }
+    if python_variables::directive(fact) {
+        return Some("python-written-scope-directive-binding-unavailable");
     }
     if python_parameters::certified(fact) {
         return Some("python-ordinary-parameter-binding-unavailable");

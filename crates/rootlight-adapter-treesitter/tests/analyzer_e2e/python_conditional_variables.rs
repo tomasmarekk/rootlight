@@ -36,6 +36,93 @@ fn output(bytes: &[u8]) -> AnalysisOutput {
     output
 }
 
+#[test]
+fn python_written_directives_resolve_inside_their_lexical_namespace() {
+    let source = b"volume = 1
+def adjust():
+    global volume
+    volume += 2
+
+def producer():
+    def relay():
+        nonlocal capacity
+        return capacity
+    capacity = 6
+    return relay
+";
+    let parsed = output(source);
+    let document = parsed.document();
+    for (prefix, name, binder, owner, destination) in [
+        ("global ", "volume", "volume = ", "adjust", None),
+        (
+            "nonlocal ",
+            "capacity",
+            "capacity = ",
+            "relay",
+            Some("producer"),
+        ),
+    ] {
+        let text = std::str::from_utf8(source).unwrap();
+        let start = text.find(prefix).unwrap() + prefix.len();
+        let anchor = text.find(binder).unwrap();
+        let sites = |start: usize, role| {
+            document
+                .occurrences
+                .iter()
+                .filter(move |site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start as u64
+                        && site.source.span().end_byte() == (start + name.len()) as u64
+                })
+                .collect::<Vec<_>>()
+        };
+        let definitions = sites(anchor, OccurrenceRole::Definition);
+        let references = sites(start, OccurrenceRole::Reference);
+        let [definition] = definitions.as_slice() else {
+            panic!("missing definition of {name}")
+        };
+        let [reference] = references.as_slice() else {
+            panic!("missing directive reference to {name}")
+        };
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("expected written variable {name}");
+        };
+        assert_eq!(reference.target, definition.target);
+        assert!(document.entities.iter().any(|entity| {
+            Some(entity.id) == reference.enclosing && entity.canonical_name == owner
+        }));
+        let variable = document
+            .entities
+            .iter()
+            .find(|entity| entity.id == symbol)
+            .unwrap();
+        let destination = document
+            .entities
+            .iter()
+            .find(|entity| {
+                destination.map_or(entity.kind == EntityKind::Module, |name| {
+                    entity.canonical_name == name
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            variable.container,
+            Some(rootlight_ir::ContainerRef::Entity(destination.id))
+        );
+        assert!(document.relations.iter().any(|relation| {
+            relation.predicate == RelationPredicate::RefersTo
+                && relation.subject == RelationEndpoint::Occurrence(reference.id)
+                && relation.object == RelationEndpoint::Entity(symbol)
+        }));
+        let marker_start = start.min(anchor) as u64;
+        let marker_end = (start.max(anchor) + name.len()) as u64;
+        assert!(!document.skipped_regions.iter().any(|gap| {
+            gap.source.span().start_byte() == marker_start
+                && gap.source.span().end_byte() == marker_end
+        }));
+    }
+}
+
 fn definition(
     document: &rootlight_ir::NormalizedIrDocument,
     source: &[u8],
@@ -176,15 +263,48 @@ fn conditional_uses_stay_unresolved_while_unrelated_direct_reads_remain_certifie
         })
         .collect();
     assert!(uses.len() >= 5);
+    let text = std::str::from_utf8(source).unwrap();
+    let lambda_formal = text.find("lambda guarded").unwrap() + "lambda ".len();
+    let lambda_read = text.find(": guarded\nitems").unwrap() + ": ".len();
+    let formal = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span().start_byte() == lambda_formal as u64
+                && site.source.span().end_byte() == (lambda_formal + "guarded".len()) as u64
+        })
+        .unwrap();
+    let OccurrenceTarget::Resolved { symbol } = formal.target else {
+        panic!("written lambda parameter has an exact definition");
+    };
+    assert!(
+        document
+            .entities
+            .iter()
+            .any(|entity| { entity.id == symbol && entity.kind == EntityKind::Parameter })
+    );
+    let mut lambda_roles = Vec::new();
     for site in uses {
-        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
-        assert!(!document.relations.iter().any(|edge| {
-            matches!(
-                edge.predicate,
-                RelationPredicate::RefersTo | RelationPredicate::Calls
-            ) && edge.subject == RelationEndpoint::Occurrence(site.id)
-        }));
+        if site.source.span().start_byte() == lambda_read as u64 {
+            assert_eq!(site.target, formal.target);
+            lambda_roles.push(site.role);
+        } else {
+            assert!(
+                matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                "{site:?}"
+            );
+            assert!(!document.relations.iter().any(|edge| {
+                matches!(
+                    edge.predicate,
+                    RelationPredicate::RefersTo | RelationPredicate::Calls
+                ) && edge.subject == RelationEndpoint::Occurrence(site.id)
+            }));
+        }
     }
+    assert_eq!(lambda_roles.len(), 2);
+    assert!(lambda_roles.contains(&OccurrenceRole::Reference));
+    assert!(lambda_roles.contains(&OccurrenceRole::Read));
     assert!(!document.relations.iter().any(|edge| {
         matches!(
             edge.predicate,
