@@ -441,7 +441,7 @@ impl<'source> CaptureCache<'source> {
         }
     }
 
-    /// Refine only complete native body reads; all other captures keep old roles.
+    /// Certify native body reads and identify calls through written formals.
     /// Work exhaustion is reported to the query loop before any candidate is kept.
     pub(super) fn refine(
         &mut self,
@@ -456,7 +456,10 @@ impl<'source> CaptureCache<'source> {
             candidate.required = true;
             return Ok(());
         }
-        if role != StructuralRole::Reference || node.kind() != "identifier" {
+        let callee = role == StructuralRole::Call;
+        if !matches!(role, StructuralRole::Reference | StructuralRole::Call)
+            || node.kind() != "identifier"
+        {
             return Ok(());
         }
         if node.parent().is_some_and(|parent| {
@@ -501,7 +504,7 @@ impl<'source> CaptureCache<'source> {
         if node.start_byte() < body.start_byte() || node.end_byte() > body.end_byte() {
             return Ok(());
         }
-        if !self.parameters.contains_key(&function.id()) {
+        if !callee && !self.parameters.contains_key(&function.id()) {
             let inspected = self.inspect(function, cancel)?;
             self.parameters
                 .try_reserve(1)
@@ -511,11 +514,12 @@ impl<'source> CaptureCache<'source> {
         let Some(name) = self.name(node, cancel)? else {
             return Ok(());
         };
-        if self
-            .parameters
-            .get(&function.id())
-            .and_then(Option::as_ref)
-            .is_some_and(|names| names.contains(name))
+        if !callee
+            && self
+                .parameters
+                .get(&function.id())
+                .and_then(Option::as_ref)
+                .is_some_and(|names| names.contains(name))
         {
             candidate.syntax = "python.parameter_body";
             return Ok(());
@@ -536,7 +540,11 @@ impl<'source> CaptureCache<'source> {
             .and_then(Option::as_ref)
             .is_some_and(|names| names.contains(name))
         {
-            candidate.syntax = "python.parameter_body";
+            candidate.syntax = if callee {
+                "python.parameter_callee"
+            } else {
+                "python.parameter_body"
+            };
         }
         Ok(())
     }
@@ -544,6 +552,52 @@ impl<'source> CaptureCache<'source> {
 
 fn private_name(name: &str) -> bool {
     name.starts_with("__") && !name.ends_with("__")
+}
+
+/// Identify the declared token before a bound or under a variadic marker.
+pub(super) fn type_parameter_binder(parameter: Node<'_>) -> Option<Node<'_>> {
+    if parameter.kind() != "type" || parameter.has_error() || parameter.is_missing() {
+        return None;
+    }
+    let parameters = parameter.parent()?;
+    let owner = parameters.parent()?;
+    if parameters.kind() != "type_parameter"
+        || !matches!(owner.kind(), "function_definition" | "class_definition")
+        || owner.child_by_field_name("type_parameters") != Some(parameters)
+    {
+        return None;
+    }
+    let first = first_code_child(parameter)?;
+    let binder = match first.kind() {
+        "constrained_type" => first_code_child(first_code_child(first)?)?,
+        "splat_type" => first_code_child(first)?,
+        _ => first,
+    };
+    (binder.kind() == "identifier" && !binder.is_missing()).then_some(binder)
+}
+
+fn first_code_child(node: Node<'_>) -> Option<Node<'_>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .find(|child| child.kind() != "comment")
+}
+
+pub(super) fn is_type_parameter_name(
+    identifier: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let mut current = identifier;
+    while let Some(parent) = current
+        .parent()
+        .filter(|parent| matches!(parent.kind(), "type" | "constrained_type" | "splat_type"))
+    {
+        cancellation.check()?;
+        if type_parameter_binder(parent) == Some(identifier) {
+            return Ok(true);
+        }
+        current = parent;
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

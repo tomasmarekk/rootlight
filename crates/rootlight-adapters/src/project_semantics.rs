@@ -6183,20 +6183,19 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
             };
             let target = occurrence_target(&draft.name, &resolution);
-            if matches!(
-                draft.syntax_kind.as_str(),
-                "python.computed_callee.call" | "python.doctest_callee.call"
-            ) {
+            let python_call_gap = match draft.syntax_kind.as_str() {
+                "python.parameter_callee.call" => {
+                    Some("python-parameter-call-dispatch-unavailable")
+                }
+                "python.computed_callee.call" => Some("python-computed-call-target-unavailable"),
+                "python.doctest_callee.call" => {
+                    Some("python-doctest-namespace-binding-unavailable")
+                }
+                _ => None,
+            };
+            if let Some(detail) = python_call_gap {
                 let input = self.input_for_file(draft.file)?.clone();
-                self.push_relation_gap(
-                    &input,
-                    draft.source.span(),
-                    if draft.syntax_kind == "python.doctest_callee.call" {
-                        "python-doctest-namespace-binding-unavailable"
-                    } else {
-                        "python-computed-call-target-unavailable"
-                    },
-                )?;
+                self.push_relation_gap(&input, draft.source.span(), detail)?;
             }
             self.materialize_rust_direct_call(&draft)?;
             if self.rust_trait_calls.contains_key(&draft.source.span()) {
@@ -9773,6 +9772,7 @@ fn python_module_target_unavailable(label: &str) -> bool {
                 | "python.module_call_unavailable.call"
                 | "python.local_binding_unavailable.reference"
                 | "python.local_call_unavailable.call"
+                | "python.parameter_callee.call"
                 | "python.computed_callee.call"
                 | "python.doctest_callee.call"
         )

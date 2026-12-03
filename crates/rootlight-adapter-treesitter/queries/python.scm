@@ -50,6 +50,8 @@
     (typed_parameter
       (dictionary_splat_pattern (identifier) @definition)) @declaration))
 
+(type_parameter (type) @declaration @definition)
+
 (lambda) @declaration
 (lambda "lambda" @definition)
 

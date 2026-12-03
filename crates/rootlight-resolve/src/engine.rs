@@ -2498,6 +2498,7 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.written_expression_load.reference"
             | "python.written_name_load.reference"
             | "python.augmented_target_load.reference"
+            | "python.parameter_callee.call"
             | "python.computed_callee.call"
             | "python.doctest_callee.call"
             | "typescript.const_value.reference"
@@ -4492,6 +4493,7 @@ mod python_parameter_source_tests {
                 "python.augmented_target_load.reference",
                 OccurrenceRole::Read,
             ),
+            ("python.parameter_callee.call", OccurrenceRole::CallSite),
             ("python.computed_callee.call", OccurrenceRole::CallSite),
             ("python.doctest_callee.call", OccurrenceRole::CallSite),
         ] {

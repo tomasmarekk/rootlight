@@ -2303,6 +2303,25 @@ impl QueryPack {
                 if input.family == GrammarFamily::Python && role == StructuralRole::Call {
                     capture.node = python_call_expression(capture.node, input.cancellation)?;
                 }
+                if input.family == GrammarFamily::Python
+                    && capture.node.kind() == "type"
+                    && matches!(
+                        role,
+                        StructuralRole::Declaration | StructuralRole::Definition
+                    )
+                {
+                    if let Some(binder) = python_parameters::type_parameter_binder(capture.node) {
+                        retain(QueryCandidate {
+                            start: binder.start_byte(),
+                            end: binder.end_byte(),
+                            role,
+                            syntax: "python.type_parameter",
+                            required: true,
+                            native_depth: 0,
+                        })?;
+                    }
+                    continue;
+                }
                 if input.family == GrammarFamily::Go
                     && go_parameters::is_parameter_capture(capture.node, role)
                 {
@@ -4832,6 +4851,15 @@ impl QueryPack {
                     }
                 }
                 if input.family == GrammarFamily::Python {
+                    if role == StructuralRole::Reference
+                        && capture.node.kind() == "identifier"
+                        && python_parameters::is_type_parameter_name(
+                            capture.node,
+                            input.cancellation,
+                        )?
+                    {
+                        continue;
+                    }
                     let keep = python_variables.refine(
                         input.tree.root_node(),
                         capture.node,

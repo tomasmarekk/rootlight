@@ -3002,6 +3002,139 @@ fn python_docstring_code_retains_each_call_at_its_authored_bytes() {
 }
 
 #[test]
+fn python_generic_declarations_keep_their_own_type_parameter_definitions() {
+    for (header, owner, parameter, signature) in [
+        ("class Registry[Item]:", "Registry", "Item", "class"),
+        (
+            "def transfer[Item: Model](value: Item) -> Item:",
+            "transfer",
+            "Item",
+            "def",
+        ),
+        (
+            "def collect[*Items](*values: *Items):",
+            "collect",
+            "Items",
+            "def",
+        ),
+        (
+            "def invoke[**Inputs](callable: Callable[Inputs, None]):",
+            "invoke",
+            "Inputs",
+            "def",
+        ),
+    ] {
+        let source = format!("{header}\n    pass\n");
+        let fixture = ProjectFixture::new(
+            ["generic.py"],
+            [source.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[0].span().file();
+        let opening = source.find('[').unwrap();
+        let start = opening + source[opening..].find(parameter).unwrap();
+        let parameter_span = span(file, start, start + parameter.len());
+        let matches = document
+            .occurrences
+            .iter()
+            .filter(|row| row.source.span() == parameter_span)
+            .collect::<Vec<_>>();
+        let [definition] = matches.as_slice() else {
+            panic!("expected one authored type parameter at {parameter_span:?}, {source}");
+        };
+        assert_eq!(definition.role, OccurrenceRole::Definition, "{source}");
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("written type parameter was not identified, {source}");
+        };
+        let entity = document
+            .entities
+            .iter()
+            .find(|row| row.id == symbol)
+            .unwrap();
+        let owner_start = signature.len() + 1;
+        let written_owner = document
+            .occurrences
+            .iter()
+            .find(|row| {
+                row.role == OccurrenceRole::Definition
+                    && row.source.span() == span(file, owner_start, owner_start + owner.len())
+            })
+            .unwrap();
+        let OccurrenceTarget::Resolved { symbol: owner } = written_owner.target else {
+            panic!("written generic has no identity");
+        };
+        assert_eq!(entity.kind, EntityKind::TypeParameter);
+        assert_eq!(entity.canonical_name, parameter);
+        assert_eq!(
+            entity.container,
+            Some(rootlight_ir::ContainerRef::Entity(owner))
+        );
+        assert_real_parser_symbol_identity(
+            &fixture,
+            "python",
+            &[(EntityKind::TypeParameter, parameter)],
+        );
+    }
+}
+
+#[test]
+fn python_formal_callee_preserves_the_lexical_read_and_leaves_dispatch_unresolved() {
+    for (name, foreign) in [("transform", "return 42"), ("project", "return None")] {
+        let provider = format!("def {name}(item):\n    {foreign}\n");
+        let source =
+            format!("from peer import {name}\n\ndef invoke({name}):\n    return {name}(42)\n");
+        let fixture = ProjectFixture::new(
+            ["peer.py", "sample.py"],
+            [provider.as_str(), source.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[1].span().file();
+        let argument = source.find("def invoke(").unwrap() + "def invoke(".len();
+        let callee = source.rfind(name).unwrap();
+        let site = span(file, callee, callee + name.len());
+        let formal = document
+            .occurrences
+            .iter()
+            .find(|row| {
+                row.role == OccurrenceRole::Definition
+                    && row.source.span() == span(file, argument, argument + name.len())
+            })
+            .unwrap();
+        let reads: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|row| row.role == OccurrenceRole::Read && row.source.span() == site)
+            .collect();
+        let calls: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|row| row.role == OccurrenceRole::CallSite && row.source.span() == site)
+            .collect();
+        let [read] = reads.as_slice() else {
+            panic!("expected one lexical read at {site:?}");
+        };
+        let [call] = calls.as_slice() else {
+            panic!("expected one call at {site:?}");
+        };
+        assert_eq!(read.target, formal.target);
+        assert_eq!(read.enclosing, call.enclosing);
+        assert!(matches!(read.target, OccurrenceTarget::Resolved { .. }));
+        assert!(
+            matches!(call.target, OccurrenceTarget::Unresolved { .. }),
+            "{call:?}"
+        );
+        assert!(!document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&call.source)
+        }));
+    }
+}
+
+#[test]
 fn python_formal_reads_keep_their_lexical_binding_after_reassignment() {
     for (name, body) in [
         ("initial", "    initial >>= 1\n    return initial\n"),
