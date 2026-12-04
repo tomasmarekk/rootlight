@@ -3386,6 +3386,7 @@ fn remove_shadowed_candidates(
                         | "nix.inherited_attribute"
                         | "perl.package_context"
                         | "php.ordinary_unproved_variable"
+                        | "bash.assignment_write"
                         | "python.import_binding"
                         | "python.written_store"
                         | "python.doctest_write"

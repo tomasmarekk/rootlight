@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rootlight_adapter_sdk::{AdapterError, SinkError};
+use rootlight_adapter_sdk::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind};
 use rootlight_cancel::Cancellation;
 use rootlight_ids::SymbolId;
 use rootlight_ir::{
@@ -15,6 +15,11 @@ use rootlight_ir::{
 use super::{
     MaterializedEntity, derive_relation_record_id, lexical_reference_relation, provider_failure,
 };
+
+pub(super) fn assignment_write(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && fact.syntax_kind().as_str() == "bash.assignment_write.reference"
+}
 
 pub(super) struct Bindings<'a> {
     names: HashMap<&'a str, Option<&'a MaterializedEntity>>,
@@ -75,6 +80,35 @@ impl<'a> Bindings<'a> {
             && source.span().file() == site.source.span().file()
             && source.span().end_byte() <= site.source.span().start_byte())
         .then_some(target.record.id))
+    }
+
+    pub(super) fn assignment_owner(
+        &self,
+        variable: &MaterializedEntity,
+        site: &OccurrenceRecord,
+        cancel: &Cancellation,
+    ) -> Result<Option<SymbolId>, AdapterError> {
+        cancel.check()?;
+        let ContainerRef::Entity(owner) = variable.direct_parent else {
+            return Ok(None);
+        };
+        let source = variable.record.evidence.source.as_ref();
+        let exact = self.modules.contains(&owner)
+            && self
+                .names
+                .get(variable.record.canonical_name.as_str())
+                .copied()
+                .flatten()
+                .is_some_and(|target| target.record.id == variable.record.id)
+            && source.is_some_and(|source| {
+                source.repository() == site.repository
+                    && source.generation() == site.generation
+                    && source.content_hash() == site.source.content_hash()
+                    && source.span().file() == site.file
+                    && source.span().start_byte() == site.source.span().start_byte()
+                    && site.source.span().end_byte() < source.span().end_byte()
+            });
+        Ok(exact.then_some(owner))
     }
 
     /// Derive a dependency only for a source-owned variable value containing the read.
@@ -239,12 +273,19 @@ mod tests {
             .iter()
             .filter(|fact| structural_entity_kind(fact).is_some())
             .count();
+        let writes = parsed
+            .facts()
+            .iter()
+            .filter(|fact| super::assignment_write(fact))
+            .count();
+        assert_eq!(writes, 2);
+        let relations_without_read = entity_count + writes;
         for per_record in [true, false] {
             let mut ir = IrLimits::default();
             if per_record {
                 ir.max_nested_items_per_record = 2;
             } else {
-                ir.max_relations = entity_count;
+                ir.max_relations = relations_without_read;
             }
             let budget = limits(ir);
             let request = AnalysisRequest::new(
@@ -275,7 +316,7 @@ mod tests {
                 ));
             } else {
                 assert!(
-                    matches!(rejected, Err(AdapterError::Sink(SinkError::StreamLimit {resource: ResourceKind::Records, observed, limit})) if observed == entity_count + 1 && limit == entity_count)
+                    matches!(rejected, Err(AdapterError::Sink(SinkError::StreamLimit {resource: ResourceKind::Records, observed, limit})) if observed == relations_without_read + 1 && limit == relations_without_read)
                 );
             }
         }

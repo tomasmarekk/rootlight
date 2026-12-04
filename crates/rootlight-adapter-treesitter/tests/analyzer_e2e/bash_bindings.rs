@@ -113,6 +113,101 @@ fn original_module_assignment_reads_inherited_binding_and_keeps_dependency() {
 }
 
 #[test]
+fn bash_standalone_assignments_write_their_exact_declared_variables() {
+    let source = concat!(
+        "origin=initial\n",
+        "copy=$(printf '%s' \"$origin\")\n",
+        "transient=copy printf '%s' \"$copy\"\n",
+    );
+    let output = run(source);
+    let document = output.document();
+    let module = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module)
+        .unwrap();
+    for name in ["origin", "copy"] {
+        let start = u64::try_from(source.find(&format!("{name}=")).unwrap()).unwrap();
+        let end = start + u64::try_from(name.len()).unwrap();
+        let mut sites = document.occurrences.iter().filter(|site| {
+            site.source.span().start_byte() == start && site.source.span().end_byte() == end
+        });
+        let definition = sites
+            .clone()
+            .find(|site| site.role == OccurrenceRole::Definition)
+            .unwrap();
+        let writes = sites
+            .by_ref()
+            .filter(|site| site.role == OccurrenceRole::Write)
+            .collect::<Vec<_>>();
+        let [write] = writes.as_slice() else {
+            panic!("one exact Write for {name}");
+        };
+        assert_eq!(write.target, definition.target);
+        assert_eq!(write.enclosing, Some(module.id));
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("the standalone assignment declares a variable");
+        };
+        assert_eq!(
+            document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Writes
+                        && edge.subject == RelationEndpoint::Occurrence(write.id)
+                        && edge.object == RelationEndpoint::Entity(symbol)
+                        && edge.evidence.source.as_ref() == Some(&write.source)
+                })
+                .count(),
+            1
+        );
+    }
+    let command_environment = u64::try_from(source.find("transient=").unwrap()).unwrap();
+    assert!(document.occurrences.iter().all(|site| {
+        site.source.span().start_byte() != command_environment
+            || site.role != OccurrenceRole::Write
+            || site.enclosing != Some(module.id)
+    }));
+}
+
+#[test]
+fn bash_default_parameter_expansions_keep_both_written_unbound_reads() {
+    let source = concat!(
+        "printf '%s' \"${selection:-$fallback}\"\n",
+        "printf '%s' '${selection:-$fallback}'\n",
+    );
+    let output = run(source);
+    let document = output.document();
+    let module = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module)
+        .unwrap();
+    for name in ["selection", "fallback"] {
+        let start = u64::try_from(source.find(name).unwrap()).unwrap();
+        let end = start + u64::try_from(name.len()).unwrap();
+        let effects = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span().start_byte() == start && site.source.span().end_byte() == end
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(effects.len(), 2, "one Read and one Reference for {name}");
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let site = effects.iter().find(|site| site.role == role).unwrap();
+            assert_eq!(site.enclosing, Some(module.id));
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        }
+        let protected = u64::try_from(source.rfind(name).unwrap()).unwrap();
+        assert!(document.occurrences.iter().all(|site| {
+            site.source.span().start_byte() != protected
+                || !matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Reference)
+        }));
+    }
+}
+
+#[test]
 fn dynamic_scope_and_mutations_never_become_exact_module_bindings() {
     for source in [
         "REPO=outer\ncallee(){ prs=$REPO; }\ncaller(){ local REPO=inner; callee; }\ncaller\n",

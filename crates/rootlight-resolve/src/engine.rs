@@ -2436,7 +2436,11 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
     if (occurrence.syntax_kind.starts_with("bash.module_reference.")
         || occurrence
             .syntax_kind
-            .starts_with("bash.unproven_module_reference."))
+            .starts_with("bash.unproven_module_reference.")
+        || matches!(
+            occurrence.syntax_kind.as_str(),
+            "bash.assignment_write.reference" | "bash.default_parameter_read.reference"
+        ))
         && !matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
     {
         return false;

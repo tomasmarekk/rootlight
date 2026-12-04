@@ -46,6 +46,38 @@ impl<'source> CaptureCache<'source> {
         self.exhausted
     }
 
+    pub(super) fn standalone_assignment_name(&self, name: Node<'_>) -> bool {
+        name.kind() == "variable_name"
+            && self.name(name).is_some()
+            && name.parent().is_some_and(|assignment| {
+                assignment.kind() == "variable_assignment"
+                    && assignment.child_by_field_name("name") == Some(name)
+                    && assignment
+                        .parent()
+                        .is_some_and(|owner| owner.kind() == "program")
+                    && assignment
+                        .next_sibling()
+                        .is_none_or(|next| next.kind() != "&")
+                    && self.source.get(name.end_byte()) == Some(&b'=')
+                    && assignment
+                        .child_by_field_name("value")
+                        .is_none_or(|value| value.kind() != "array")
+            })
+    }
+
+    pub(super) fn default_parameter(&self, name: Node<'_>) -> bool {
+        name.kind() == "variable_name"
+            && self.name(name).is_some()
+            && name.parent().is_some_and(|expansion| {
+                expansion.kind() == "expansion"
+                    && expansion.named_child(0) == Some(name)
+                    && expansion
+                        .child_by_field_name("operator")
+                        .and_then(|operator| self.text(operator))
+                        .is_some_and(|operator| matches!(operator, "-" | ":-"))
+            })
+    }
+
     fn text(&self, node: Node<'_>) -> Option<&'source str> {
         std::str::from_utf8(self.source.get(node.byte_range())?).ok()
     }
@@ -218,6 +250,9 @@ impl<'source> CaptureCache<'source> {
         let Some(parent) = node.parent() else {
             return Ok(None);
         };
+        if self.default_parameter(node) {
+            return Ok(Some("bash.default_parameter_read"));
+        }
         let simple = parent.kind() == "simple_expansion"
             || (parent.kind() == "expansion"
                 && parent.named_child_count() == 1

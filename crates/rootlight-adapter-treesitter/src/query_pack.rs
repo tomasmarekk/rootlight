@@ -997,6 +997,7 @@ impl QueryPack {
                     | GrammarFamily::Eiffel
                     | GrammarFamily::Cpp
                     | GrammarFamily::Cuda
+                    | GrammarFamily::Bash
                     | GrammarFamily::Php
                     | GrammarFamily::Liquid
                     | GrammarFamily::Handlebars
@@ -1269,7 +1270,10 @@ impl QueryPack {
                         && candidate.role == StructuralRole::Reference
                         && matches!(
                             candidate.syntax,
-                            "bash.module_reference" | "bash.unproven_module_reference"
+                            "bash.module_reference"
+                                | "bash.unproven_module_reference"
+                                | "bash.assignment_write"
+                                | "bash.default_parameter_read"
                         ))
                     || (family == GrammarFamily::Html
                         && candidate.required
@@ -5288,6 +5292,7 @@ impl QueryPack {
                 if input.family == GrammarFamily::Bash && role == StructuralRole::Reference {
                     if let Some(syntax) = bash_reads.syntax(capture.node, input.cancellation)? {
                         candidate.syntax = syntax;
+                        candidate.required |= syntax == "bash.default_parameter_read";
                     }
                     if bash_reads.exhausted() {
                         refusal = Some(IdentityRefusal::helper(RefusalOrigin::BashReads));
@@ -5339,11 +5344,19 @@ impl QueryPack {
                     && role == StructuralRole::Signature
                     && capture.node.kind() == "variable_name"
                 {
-                    let syntax = bash_module_references.syntax(
-                        input.tree.root_node(),
-                        capture.node,
-                        input.cancellation,
-                    )?;
+                    let syntax = if complete_file_input
+                        && bash_reads.standalone_assignment_name(capture.node)
+                    {
+                        Some("bash.assignment_write")
+                    } else if bash_reads.default_parameter(capture.node) {
+                        Some("bash.unproven_module_reference")
+                    } else {
+                        bash_module_references.syntax(
+                            input.tree.root_node(),
+                            capture.node,
+                            input.cancellation,
+                        )?
+                    };
                     if bash_module_references.exhausted() {
                         refusal = Some(IdentityRefusal::helper(RefusalOrigin::BashReads));
                         limit = Some(QueryLimit::Capture);

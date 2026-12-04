@@ -431,6 +431,12 @@ fn real_companion_fact_has_separate_relation_record_string_and_nested_admission(
         .iter()
         .filter(|fact| structural_entity_kind(fact).is_some())
         .count();
+    let writes = parsed
+        .facts()
+        .iter()
+        .filter(|fact| crate::lowering::bash::assignment_write(fact))
+        .count();
+    assert_eq!(writes, 1);
     let baseline = preflight_lowering_limits(
         &request,
         &parsed,
@@ -444,7 +450,7 @@ fn real_companion_fact_has_separate_relation_record_string_and_nested_admission(
         for exact in [false, true] {
             let mut ir = IrLimits::default();
             match resource {
-                0 => ir.max_relations = entities + if exact { 2 } else { 1 },
+                0 => ir.max_relations = entities + writes + if exact { 2 } else { 1 },
                 1 => ir.max_total_records = baseline.records - usize::from(!exact),
                 2 => ir.max_total_string_bytes = baseline.string_bytes - usize::from(!exact),
                 _ => ir.max_total_nested_items = baseline.nested_items - usize::from(!exact),
