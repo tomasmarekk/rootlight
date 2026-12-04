@@ -1356,6 +1356,8 @@ impl QueryPack {
                                 | "python.local_value_read"
                                 | "python.captured_local_read"
                                 | "python.captured_local_value_read"
+                                | "python.import_annotation_read"
+                                | "python.import_annotation_value_read"
                         ))
                     || (family == GrammarFamily::Python
                         && candidate.required

@@ -5084,8 +5084,22 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     | "python.module_context_value_read.reference"
                                     | "python.module_context_write.reference"
                             ) && self.python_scope_targets.contains_key(&(fact.span(), role));
+                        let import_annotation_owner =
+                            rootlight_adapter_sdk::python_import_annotation_role(
+                                fact.syntax_kind().as_str(),
+                            )
+                            .and_then(|_| self.python_scope_targets.get(&(fact.span(), role)))
+                            .and_then(|definition| facts_by_id.get(definition))
+                            .and_then(|definition| {
+                                enclosing_callable_declaration(
+                                    definition,
+                                    &facts_by_id,
+                                    &declaration_kinds,
+                                )
+                            });
                         let python_written_owner = scoped_module_binding
                             || python_lexical_import
+                            || import_annotation_owner.is_some()
                             || python_effect.is_some()
                             || (matches!(
                                 role,
@@ -5099,7 +5113,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 }))
                             || fact.syntax_kind().as_str()
                                 == "python.module_context_read.reference";
-                        let enclosing_declaration = if scoped_module_binding {
+                        let enclosing_declaration = if import_annotation_owner.is_some() {
+                            import_annotation_owner
+                        } else if scoped_module_binding {
                             None
                         } else if python_written_owner {
                             enclosing_declaration_matching(

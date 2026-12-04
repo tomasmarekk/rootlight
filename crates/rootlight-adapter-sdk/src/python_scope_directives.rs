@@ -61,7 +61,18 @@ pub fn python_captured_binding_role(label: &str) -> Option<OccurrenceRole> {
     match label {
         "python.captured_local_read.reference" => Some(OccurrenceRole::Reference),
         "python.captured_local_value_read.reference" => Some(OccurrenceRole::Read),
-        _ => python_captured_formal_role(label).or_else(|| python_captured_callable_role(label)),
+        _ => python_captured_formal_role(label)
+            .or_else(|| python_captured_callable_role(label))
+            .or_else(|| python_import_annotation_role(label)),
+    }
+}
+
+/// Identify lexical uses of a surrounding import in a nested function annotation.
+pub fn python_import_annotation_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.import_annotation_read.reference" => Some(OccurrenceRole::Reference),
+        "python.import_annotation_value_read.reference" => Some(OccurrenceRole::Read),
+        _ => None,
     }
 }
 
@@ -661,12 +672,25 @@ fn scope_targets<'src>(
             else {
                 continue;
             };
-            if destination.syntax_kind().as_str() != "python.function.declaration"
-                || !inside_function_body(&boundaries_by_scope, reader, span)
-            {
+            if destination.syntax_kind().as_str() != "python.function.declaration" {
                 continue;
             }
-            current = owner(&ids, reader, false, cancel)?;
+            let parent = owner(&ids, reader, false, cancel)?;
+            if python_import_annotation_role(label).is_some() {
+                if inside_function_body(&boundaries_by_scope, reader, span)
+                    || !boundaries_by_scope
+                        .get(&reader.local_id())
+                        .is_some_and(Option::is_some)
+                    || parent.is_none_or(|parent| parent.local_id() != destination.local_id())
+                    || !inside_function_body(&boundaries_by_scope, destination, span)
+                    || binding.end_byte() > span.start_byte()
+                {
+                    continue;
+                }
+            } else if !inside_function_body(&boundaries_by_scope, reader, span) {
+                continue;
+            }
+            current = parent;
         } else if type_use.is_some() {
             if destination.kind() != SyntaxFactKind::Declaration {
                 continue;

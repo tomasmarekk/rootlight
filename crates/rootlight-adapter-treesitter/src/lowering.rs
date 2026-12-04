@@ -6773,7 +6773,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     })
                 {
                     let symbol = target.record.id;
-                    if matches!(
+                    if (matches!(
                         occurrence.syntax_kind.as_str(),
                         "python.comprehension_write.reference"
                             | "python.local_iteration_read.reference"
@@ -6786,7 +6786,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             | "python.module_read.reference"
                             | "python.module_context_value_read.reference"
                             | "python.module_context_write.reference"
-                    ) && let ContainerRef::Entity(owner) = target.direct_parent
+                    ) || rootlight_adapter_sdk::python_import_annotation_role(
+                        &occurrence.syntax_kind,
+                    )
+                    .is_some())
+                        && let ContainerRef::Entity(owner) = target.direct_parent
                     {
                         // These uses have a verified owner shared with their written slot.
                         occurrence.enclosing = Some(owner);

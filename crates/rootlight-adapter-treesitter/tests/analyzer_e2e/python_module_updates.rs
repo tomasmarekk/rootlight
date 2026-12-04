@@ -393,6 +393,67 @@ fn python_match_capture_alternatives_and_parameters_share_the_written_slot() {
 }
 
 #[test]
+fn python_function_annotations_read_the_enclosing_import() {
+    let source = concat!(
+        "def make():\n",
+        "    from collections import Counter as Slot\n",
+        "    def typed(value: Slot, fallback: list[Slot] | None = None) -> Slot:\n",
+        "        return value\n",
+        "    class Different:\n",
+        "        Slot = int\n",
+        "        def typed(self, value: Slot):\n",
+        "            return value\n",
+        "    def generic[Slot](value: Slot):\n",
+        "        return value\n",
+        "    return typed\n",
+    );
+    let analysis = output(source.as_bytes());
+    let doc = analysis.document();
+    let binder = (source.find("as Slot").unwrap() + "as ".len()) as u64;
+    let target = definition(doc, "Slot", binder, binder + 4);
+    let owner = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "make")
+        .unwrap()
+        .id;
+    for (marker, prefix) in [
+        ("typed(value: Slot", "typed(value: "),
+        ("list[Slot]", "list["),
+        ("-> Slot", "-> "),
+    ] {
+        let start = (source.find(marker).unwrap() + prefix.len()) as u64;
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let hits: Vec<_> = doc
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + 4
+                })
+                .collect();
+            let [site] = hits.as_slice() else {
+                panic!("expected unique {role:?} at {marker}")
+            };
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+            assert_eq!(site.enclosing, Some(owner));
+        }
+    }
+    for (marker, prefix) in [
+        ("typed(self, value: Slot", "typed(self, value: "),
+        ("generic[Slot](value: Slot", "generic[Slot](value: "),
+    ] {
+        let start = (source.find(marker).unwrap() + prefix.len()) as u64;
+        assert!(!doc.occurrences.iter().any(|site| {
+            site.source.span().start_byte() == start
+                && site.source.span().end_byte() == start + 4
+                && site.target == (OccurrenceTarget::Resolved { symbol: target })
+        }));
+    }
+}
+
+#[test]
 fn python_function_import_uses_keep_their_lexical_binding() {
     let source = concat!(
         "def make():\n",

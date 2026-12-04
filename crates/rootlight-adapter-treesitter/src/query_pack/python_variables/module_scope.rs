@@ -34,6 +34,7 @@ struct LocalScopeBindings {
     formals: HashMap<NameKey, Option<usize>>,
     first_reads: HashMap<NameKey, usize>,
     assignment_targets: HashMap<NameKey, (usize, usize)>,
+    imports: HashSet<NameKey>,
     repeated_assignments: HashMap<NameKey, Option<RepeatedAssignment>>,
     iterations: HashMap<NameKey, usize>,
     callables: HashMap<NameKey, WrittenLocalCallable>,
@@ -272,6 +273,11 @@ impl ModuleBindings {
         let binding = self.local.as_ref()?.assignment_targets.get(&key).copied()?;
         self.unique_local_initializer(key, binding.1)
             .then_some(binding)
+    }
+
+    pub(super) fn unique_written_import(&self, key: NameKey) -> Option<(usize, usize)> {
+        self.local.as_ref()?.imports.contains(&key).then_some(())?;
+        self.unique_written_assignment(key)
     }
 
     pub(super) fn repeated_assignment(&self, key: NameKey) -> Option<usize> {
@@ -764,6 +770,13 @@ impl ModuleBindings {
                         local
                             .assignment_targets
                             .insert(key, (node.start_byte(), end));
+                    }
+                    if matches!(target, Target::Import(_)) {
+                        local
+                            .imports
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        local.imports.insert(key);
                     }
                     local
                         .repeated_assignments

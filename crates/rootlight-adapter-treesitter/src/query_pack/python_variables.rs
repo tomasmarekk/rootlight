@@ -20,6 +20,7 @@ pub(super) fn local_value_read_syntax(syntax: &str) -> Option<&'static str> {
     match syntax {
         "python.local_read" => Some("python.local_value_read"),
         "python.captured_local_read" => Some("python.captured_local_value_read"),
+        "python.import_annotation_read" => Some("python.import_annotation_value_read"),
         _ => None,
     }
 }
@@ -130,6 +131,7 @@ pub(super) struct CaptureCache<'source> {
     conditional_scope: Option<module_scope::ModuleBindings>,
     possible_directives: Option<bool>,
     possible_module_contexts: Option<bool>,
+    stringified_annotations: Option<bool>,
     initial_assignments: HashMap<NameKey, Option<(usize, usize)>>,
     flat_rhs: HashMap<usize, bool>,
     iterable_headers: HashMap<usize, Option<usize>>,
@@ -159,6 +161,7 @@ impl<'source> CaptureCache<'source> {
             conditional_scope: None,
             possible_directives: None,
             possible_module_contexts: None,
+            stringified_annotations: None,
             initial_assignments: HashMap::new(),
             flat_rhs: HashMap::new(),
             iterable_headers: HashMap::new(),
@@ -1680,7 +1683,7 @@ impl<'source> CaptureCache<'source> {
                 .local_functions
                 .get(&function.id())
                 .and_then(Option::as_ref)
-                .and_then(|locals| locals.proof.unique_written_assignment(key));
+                .and_then(|locals| locals.proof.unique_written_import(key));
             if binding.is_none_or(|(start, _)| start != name.start_byte()) {
                 continue;
             }
@@ -1701,6 +1704,131 @@ impl<'source> CaptureCache<'source> {
             })?;
         }
         Ok(())
+    }
+
+    fn annotation_header<'tree>(
+        &mut self,
+        mut node: Node<'tree>,
+        cancel: &Cancellation,
+    ) -> Result<Option<Node<'tree>>, AdapterError> {
+        while let Some(parent) = node.parent() {
+            if !self.step(cancel)? {
+                return Ok(None);
+            }
+            match parent.kind() {
+                "type" | "generic_type" | "type_parameter" | "union_type" | "member_type"
+                | "splat_type" => node = parent,
+                "typed_parameter" | "typed_default_parameter"
+                    if parent.child_by_field_name("type") == Some(node) =>
+                {
+                    return Ok(parent
+                        .parent()
+                        .filter(|parameters| parameters.kind() == "parameters")
+                        .and_then(|parameters| {
+                            parameters.parent().filter(|function| {
+                                function.kind() == "function_definition"
+                                    && function.child_by_field_name("parameters")
+                                        == Some(parameters)
+                            })
+                        }));
+                }
+                "function_definition"
+                    if parent.child_by_field_name("return_type") == Some(node) =>
+                {
+                    return Ok(Some(parent));
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    fn stringified_annotations(
+        &mut self,
+        root: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        if let Some(stringified) = self.stringified_annotations {
+            return Ok(stringified);
+        }
+        let mut children = root.walk();
+        for statement in root.named_children(&mut children) {
+            if !self.step(cancel)? {
+                return Ok(true);
+            }
+            if statement.kind() != "future_import_statement" {
+                continue;
+            }
+            let mut names = statement.walk();
+            for name in statement.children_by_field_name("name", &mut names) {
+                if !self.step(cancel)? {
+                    return Ok(true);
+                }
+                let imported = if name.kind() == "aliased_import" {
+                    name.child_by_field_name("name")
+                } else {
+                    Some(name)
+                };
+                if imported
+                    .is_some_and(|node| self.source.get(node.byte_range()) == Some(b"annotations"))
+                {
+                    self.stringified_annotations = Some(true);
+                    return Ok(true);
+                }
+            }
+        }
+        self.stringified_annotations = Some(false);
+        Ok(false)
+    }
+
+    fn refine_import_annotation(
+        &mut self,
+        root: Node<'_>,
+        name: Node<'_>,
+        role: StructuralRole,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<bool>, AdapterError> {
+        if !matches!(role, StructuralRole::Scope | StructuralRole::Reference)
+            || name.kind() != "identifier"
+            || !name.parent().is_some_and(|parent| {
+                matches!(parent.kind(), "type" | "generic_type" | "splat_type")
+            })
+            || !super::python_written_effects::written_identifier_load(name, cancel)?
+        {
+            return Ok(None);
+        }
+        let Some(function) = self.annotation_header(name, cancel)? else {
+            return Ok(None);
+        };
+        if function.child_by_field_name("type_parameters").is_some() {
+            return Ok(None);
+        }
+        let Some(owner) = self.local_owner(function, cancel)? else {
+            return Ok(None);
+        };
+        let Some(key) = self.key(name, cancel)? else {
+            return Ok(None);
+        };
+        self.cache_locals(root, owner, cancel)?;
+        let Some((start, end)) = self
+            .local_functions
+            .get(&owner.id())
+            .and_then(Option::as_ref)
+            .and_then(|locals| locals.proof.unique_written_import(key))
+        else {
+            return Ok(None);
+        };
+        if end > name.start_byte() || self.stringified_annotations(root, cancel)? {
+            return Ok(None);
+        }
+        if role == StructuralRole::Scope {
+            Self::mark_scope_target(candidate, name, start);
+        } else {
+            candidate.syntax = "python.import_annotation_read";
+        }
+        candidate.required = true;
+        Ok(Some(true))
     }
 
     pub(super) fn refine_annotation_declaration(
@@ -2395,8 +2523,17 @@ impl<'source> CaptureCache<'source> {
             node
         };
         let mut witness = *candidate;
-        let mut decision =
-            self.refine_local(root, node, StructuralRole::Reference, &mut witness, cancel)?;
+        let mut decision = self.refine_import_annotation(
+            root,
+            node,
+            StructuralRole::Reference,
+            &mut witness,
+            cancel,
+        )?;
+        if decision.is_none() {
+            decision =
+                self.refine_local(root, node, StructuralRole::Reference, &mut witness, cancel)?;
+        }
         if decision.is_none() {
             decision = self.refine_captured_binding(
                 root,
@@ -2472,6 +2609,9 @@ impl<'source> CaptureCache<'source> {
         };
         if nested_assignment.is_some_and(Self::chain_tail) {
             return Ok(false);
+        }
+        if let Some(keep) = self.refine_import_annotation(root, node, role, candidate, cancel)? {
+            return Ok(keep);
         }
         if let Some(keep) = self.refine_local(root, node, role, candidate, cancel)? {
             return Ok(keep);

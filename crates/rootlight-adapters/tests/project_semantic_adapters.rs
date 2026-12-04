@@ -8194,6 +8194,79 @@ fn python_exception_effects_keep_the_handler_owner_and_written_alias() {
 }
 
 #[test]
+fn python_annotation_import_reads_keep_the_enclosing_project_owner() {
+    let source = concat!(
+        "def wrap():\n",
+        "    from collections import deque as Queue\n",
+        "    def transform(items: Queue) -> Queue:\n",
+        "        return items\n",
+        "    return transform\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["written.py", "other.py"],
+        [source, "class Queue:\n    pass\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let analysis = analyze_with_real_parser(&fixture);
+    let doc = analysis.document();
+    let file = fixture.sources[0].span().file();
+    let hits = |from, role| {
+        doc.occurrences
+            .iter()
+            .filter(|site| site.role == role && site.source.span() == span(file, from, from + 5))
+            .collect::<Vec<_>>()
+    };
+    let written = hits(
+        source.find("as Queue").unwrap() + "as ".len(),
+        OccurrenceRole::Definition,
+    );
+    let [definition] = written.as_slice() else {
+        panic!("expected written local import alias")
+    };
+    let OccurrenceTarget::Resolved { symbol: target } = definition.target else {
+        panic!("written local import alias has no symbol")
+    };
+    let owner = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "wrap")
+        .unwrap()
+        .id;
+    for prefix in [": ", "-> "] {
+        let written = format!("{prefix}Queue");
+        let from = source.find(&written).unwrap() + prefix.len();
+        for (role, predicate) in [
+            (OccurrenceRole::Read, RelationPredicate::Reads),
+            (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+        ] {
+            let expected = hits(from, role);
+            let [site] = expected.as_slice() else {
+                panic!("expected unique annotation {role:?}")
+            };
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+            assert_eq!(site.enclosing, Some(owner));
+            let subject = if role == OccurrenceRole::Read {
+                rootlight_ir::RelationEndpoint::Entity(owner)
+            } else {
+                rootlight_ir::RelationEndpoint::Occurrence(site.id)
+            };
+            assert_eq!(
+                doc.relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == predicate
+                            && edge.subject == subject
+                            && edge.object == rootlight_ir::RelationEndpoint::Entity(target)
+                            && edge.evidence.source.as_ref() == Some(&site.source)
+                    })
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
 fn python_function_import_bindings_do_not_adopt_other_project_callables() {
     let source = concat!(
         "def setup():\n",
