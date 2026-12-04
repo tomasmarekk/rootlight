@@ -2634,14 +2634,39 @@ impl<'source> CaptureCache<'source> {
             .map(|_| key))
     }
 
-    fn receiver_field_call(
+    fn receiver_field_binding(
         &mut self,
         root: Node<'_>,
         expression: Node<'_>,
         cancel: &Cancellation,
-    ) -> Result<bool, AdapterError> {
-        let Some(method) = self.local_owner(expression, cancel)? else {
-            return Ok(false);
+    ) -> Result<Option<usize>, AdapterError> {
+        let Some(receiver) = expression
+            .child_by_field_name("object")
+            .filter(|receiver| receiver.kind() == "identifier")
+        else {
+            return Ok(None);
+        };
+        let Some(receiver_key) = self.key(receiver, cancel)? else {
+            return Ok(None);
+        };
+        let mut current = expression;
+        let method = loop {
+            match self.evaluation_scope(current, cancel)? {
+                Some(EvaluationScope::Function(method)) => break method,
+                Some(EvaluationScope::Comprehension(scope)) => {
+                    self.cache_comprehension(root, scope, cancel)?;
+                    if self
+                        .comprehensions
+                        .get(&scope.id())
+                        .and_then(Option::as_ref)
+                        .is_none_or(|names| names.contains_key(&receiver_key))
+                    {
+                        return Ok(None);
+                    }
+                    current = scope;
+                }
+                _ => return Ok(None),
+            }
         };
         let Some(class) = method
             .parent()
@@ -2653,13 +2678,14 @@ impl<'source> CaptureCache<'source> {
                 })
             })
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        let Some(receiver) = self.written_receiver(root, method, cancel)? else {
-            return Ok(false);
-        };
-        let Some(name) = receiver_fields::field_name(self, expression, receiver, cancel)? else {
-            return Ok(false);
+        if self.written_receiver(root, method, cancel)? != Some(receiver_key) {
+            return Ok(None);
+        }
+        let Some((name, _)) = receiver_fields::field_name(self, expression, receiver_key, cancel)?
+        else {
+            return Ok(None);
         };
         if !self.receiver_classes.contains_key(&class.id()) {
             let fields = receiver_fields::ClassFields::build(self, root, class, cancel)?;
@@ -2672,7 +2698,83 @@ impl<'source> CaptureCache<'source> {
             .receiver_classes
             .get(&class.id())
             .and_then(Option::as_ref)
-            .is_some_and(|fields| fields.contains(method.id(), name)))
+            .and_then(|fields| fields.binding(method.id(), name)))
+    }
+
+    pub(super) fn refine_receiver_field_effect(
+        &mut self,
+        root: Node<'_>,
+        capture: Node<'_>,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+        emit: &mut impl FnMut(QueryCandidate) -> Result<(), AdapterError>,
+    ) -> Result<bool, AdapterError> {
+        let write = candidate.syntax == "python.written_store";
+        if !write
+            && !matches!(
+                candidate.syntax,
+                "python.written_expression_load" | "python.augmented_target_load"
+            )
+        {
+            return Ok(false);
+        }
+        let Some(name) = capture
+            .descendant_for_byte_range(candidate.start, candidate.end)
+            .filter(|node| {
+                node.start_byte() == candidate.start && node.end_byte() == candidate.end
+            })
+        else {
+            return Ok(false);
+        };
+        let Some(attribute) = name.parent().filter(|attribute| {
+            attribute.kind() == "attribute"
+                && attribute.child_by_field_name("attribute") == Some(name)
+        }) else {
+            return Ok(false);
+        };
+        let Some(binding) = self.receiver_field_binding(root, attribute, cancel)? else {
+            return Ok(false);
+        };
+        candidate.required = true;
+        if write && binding == name.start_byte() {
+            emit(QueryCandidate {
+                role: StructuralRole::Declaration,
+                syntax: "python.receiver_field",
+                ..*candidate
+            })?;
+            emit(QueryCandidate {
+                role: StructuralRole::Definition,
+                syntax: "python.receiver_field_name",
+                ..*candidate
+            })?;
+            candidate.syntax = "python.receiver_field_initial_write";
+        } else {
+            candidate.syntax = if write {
+                "python.receiver_field_write"
+            } else {
+                emit(QueryCandidate {
+                    syntax: "python.receiver_field_reference",
+                    ..*candidate
+                })?;
+                "python.receiver_field_read"
+            };
+            let mut marker = *candidate;
+            Self::mark_scope_target(&mut marker, name, binding);
+            emit(marker)?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn receiver_effect_probe(node: Node<'_>) -> bool {
+        matches!(
+            node.kind(),
+            "assignment"
+                | "augmented_assignment"
+                | "for_statement"
+                | "for_in_clause"
+                | "with_item"
+                | "attribute"
+        )
     }
 
     pub(super) fn refine(
@@ -2686,12 +2788,23 @@ impl<'source> CaptureCache<'source> {
         cancel.check()?;
         if role == StructuralRole::Call
             && node.kind() == "attribute"
-            && self.receiver_field_call(root, node, cancel)?
+            && self.receiver_field_binding(root, node, cancel)?.is_some()
         {
             // The initializer proves a written slot without proving its callable value.
             candidate.syntax = "python.local_call_unavailable";
             candidate.required = true;
             return Ok(true);
+        }
+        if role == StructuralRole::Reference
+            && let Some(attribute) = node.parent().filter(|attribute| {
+                attribute.kind() == "attribute"
+                    && attribute.child_by_field_name("attribute") == Some(node)
+            })
+            && self
+                .receiver_field_binding(root, attribute, cancel)?
+                .is_some()
+        {
+            return Ok(false);
         }
         if let Some(keep) = self.refine_directive(root, node, role, candidate, cancel)? {
             return Ok(keep);

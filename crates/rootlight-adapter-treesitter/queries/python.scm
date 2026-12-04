@@ -107,6 +107,17 @@
 (augmented_assignment) @signature
 (module (for_statement) @signature)
 
+; A verified receiver field contributes identity and typed effects. Keep these
+; probes in the identity scan while ordinary unresolved effects stay optional.
+[
+  (assignment)
+  (augmented_assignment)
+  (for_statement)
+  (for_in_clause)
+  (with_item)
+  (attribute)
+] @expression @scope
+
 [
   (assignment)
   (augmented_assignment)

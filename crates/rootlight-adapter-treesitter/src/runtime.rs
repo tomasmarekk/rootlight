@@ -3391,6 +3391,7 @@ fn remove_shadowed_candidates(
                         | "python.comprehension_write"
                         | "python.local_iteration_write"
                         | "python.local_assignment_write"
+                        | "python.receiver_field_initial_write"
                         | "python.rebound_local_initial_write"
                         | "python.rebound_local_write"
                         | "python.enclosing_assignment_write"
@@ -6171,6 +6172,7 @@ mod tests {
             ("python.comprehension_write", 2),
             ("python.local_iteration_write", 2),
             ("python.local_assignment_write", 2),
+            ("python.receiver_field_initial_write", 2),
             ("python.rebound_local_initial_write", 2),
             ("python.enclosing_assignment_write", 2),
             ("python.module_context_write", 2),

@@ -3357,6 +3357,24 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 .flatten()
                         })
                 });
+                if declaration.syntax_kind().as_str() == "python.receiver_field.declaration" {
+                    let initializer = parent_declaration
+                        .filter(|parent| declaration_kinds.get(parent) == Some(&EntityKind::Method))
+                        .and_then(|parent| facts_by_id.get(&parent));
+                    parent_declaration = initializer.and_then(|method| {
+                        enclosing_declaration_matching(
+                            method,
+                            &facts_by_id,
+                            &declaration_kinds,
+                            |kind| kind == EntityKind::Class,
+                        )
+                    });
+                    if parent_declaration.is_none() {
+                        nearest_materialized_declaration.insert(declaration.local_id(), None);
+                        nearest_callable_declaration.insert(declaration.local_id(), None);
+                        continue;
+                    }
+                }
                 let python_scope = python_scopes.get(declaration.local_id());
                 let enclosing_assignment = declaration.syntax_kind().as_str()
                     == "python.enclosing_assignment_variable.declaration";
@@ -5101,6 +5119,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             || python_lexical_import
                             || import_annotation_owner.is_some()
                             || python_effect.is_some()
+                            || rootlight_adapter_sdk::python_receiver_field_role(
+                                fact.syntax_kind().as_str(),
+                            )
+                            .is_some()
                             || (matches!(
                                 role,
                                 OccurrenceRole::Reference | OccurrenceRole::CallSite

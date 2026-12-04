@@ -33,6 +33,9 @@ const MODULE_CONTEXT_DECLARATION: &str = "python.module_context_variable.declara
 const MODULE_CONTEXT_NAME: &str = "python.module_context_variable_name.definition";
 const MODULE_ASSIGNMENT_DECLARATION: &str = "python.module_variable.declaration";
 const MODULE_ASSIGNMENT_NAME: &str = "python.module_variable_name.definition";
+const RECEIVER_FIELD: &str = "python.receiver_field.declaration";
+const RECEIVER_FIELD_NAME: &str = "python.receiver_field_name.definition";
+const RECEIVER_FIELD_INITIAL_WRITE: &str = "python.receiver_field_initial_write.reference";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -103,6 +106,19 @@ pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
         .or_else(|| comprehension_binding_role(label))
         .or_else(|| function_local_binding_role(label))
         .or_else(|| module_context_binding_role(label))
+        .or_else(|| python_receiver_field_role(label))
+}
+
+/// Identify typed effects that need a written instance field in the same class.
+pub fn python_receiver_field_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.receiver_field_reference.reference" => Some(OccurrenceRole::Reference),
+        "python.receiver_field_read.reference" => Some(OccurrenceRole::Read),
+        "python.receiver_field_write.reference" | RECEIVER_FIELD_INITIAL_WRITE => {
+            Some(OccurrenceRole::Write)
+        }
+        _ => None,
+    }
 }
 
 fn module_context_binding_role(label: &str) -> Option<OccurrenceRole> {
@@ -328,8 +344,13 @@ fn scope_targets<'src>(
         && facts
             .iter()
             .any(|fact| module_context_binding_role(fact.syntax_kind().as_str()).is_some());
+    let has_receiver_fields = expression_bindings
+        && facts
+            .iter()
+            .any(|fact| python_receiver_field_role(fact.syntax_kind().as_str()).is_some());
     if !has_expression_bindings
         && !has_module_bindings
+        && !has_receiver_fields
         && !facts.iter().any(is_python_scope_target_marker)
     {
         return Ok(HashMap::new());
@@ -370,6 +391,7 @@ fn scope_targets<'src>(
                             | "python.local_variable_name.definition"
                             | MODULE_CONTEXT_NAME
                             | MODULE_ASSIGNMENT_NAME
+                            | RECEIVER_FIELD_NAME
                     )))
         {
             unique(&mut definitions, span, fact)?;
@@ -377,7 +399,8 @@ fn scope_targets<'src>(
             && ((has_function_bindings
                 || has_module_bindings
                 || has_captured_bindings
-                || has_module_callables)
+                || has_module_callables
+                || has_receiver_fields)
                 && fact.syntax_kind().as_str() == "python.function_body.scope_type"
                 || has_module_bindings
                     && matches!(
@@ -455,12 +478,16 @@ fn scope_targets<'src>(
         let module_binding = has_module_bindings
             .then(|| module_context_binding_role(label))
             .flatten();
+        let receiver_field = has_receiver_fields
+            .then(|| python_receiver_field_role(label))
+            .flatten();
         let Some(role) = type_use
             .or(captured)
             .or(module_callable)
             .or(comprehension)
             .or(function_binding)
             .or(module_binding)
+            .or(receiver_field)
             .or_else(|| python_scope_directive_role(label))
         else {
             continue;
@@ -469,8 +496,10 @@ fn scope_targets<'src>(
             continue;
         }
         let span = fact.span();
-        let binding = if label != REPEATED_UPDATE
-            && comprehension.or(function_binding).or(module_binding) == Some(OccurrenceRole::Write)
+        let binding = if label == RECEIVER_FIELD_INITIAL_WRITE
+            || (label != REPEATED_UPDATE
+                && comprehension.or(function_binding).or(module_binding)
+                    == Some(OccurrenceRole::Write))
         {
             span
         } else {
@@ -549,6 +578,8 @@ fn scope_targets<'src>(
             )
         } else if function_binding.is_some() {
             (FUNCTION_ITERATION_VARIABLE, FUNCTION_ITERATION_NAME)
+        } else if receiver_field.is_some() {
+            (RECEIVER_FIELD, RECEIVER_FIELD_NAME)
         } else if module_binding.is_some() {
             match name.syntax_kind().as_str() {
                 MODULE_ASSIGNMENT_NAME => (MODULE_ASSIGNMENT_DECLARATION, MODULE_ASSIGNMENT_NAME),
@@ -585,6 +616,32 @@ fn scope_targets<'src>(
             continue;
         };
         let mut current = owner(&ids, fact, anonymous, cancel)?;
+        if receiver_field.is_some() {
+            let Some(reader) = current
+                .filter(|scope| scope.syntax_kind().as_str() == "python.function.declaration")
+            else {
+                continue;
+            };
+            if destination.syntax_kind().as_str() != "python.function.declaration"
+                || !inside_function_body(&boundaries_by_scope, destination, binding)
+                || !inside_function_body(&boundaries_by_scope, reader, span)
+            {
+                continue;
+            }
+            let class = owner(&ids, destination, false, cancel)?
+                .filter(|class| class.syntax_kind().as_str() == "python.class.declaration");
+            if let Some(class) = class
+                && owner(&ids, reader, false, cancel)?
+                    .is_some_and(|parent| parent.local_id() == class.local_id())
+            {
+                unique(
+                    &mut targets,
+                    (span, role),
+                    (declaration.local_id(), name.local_id()),
+                )?;
+            }
+            continue;
+        }
         if module_callable.is_some() {
             if destination.kind() != SyntaxFactKind::Module {
                 continue;

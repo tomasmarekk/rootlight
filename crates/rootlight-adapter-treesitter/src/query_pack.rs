@@ -1358,6 +1358,10 @@ impl QueryPack {
                                 | "python.captured_local_value_read"
                                 | "python.import_annotation_read"
                                 | "python.import_annotation_value_read"
+                                | "python.receiver_field_reference"
+                                | "python.receiver_field_read"
+                                | "python.receiver_field_write"
+                                | "python.receiver_field_initial_write"
                         ))
                     || (family == GrammarFamily::Python
                         && candidate.required
@@ -2306,6 +2310,12 @@ impl QueryPack {
                 }
                 let mut capture = *capture;
                 if input.family == GrammarFamily::Python
+                    && role == StructuralRole::Scope
+                    && python_variables::CaptureCache::receiver_effect_probe(capture.node)
+                {
+                    continue;
+                }
+                if input.family == GrammarFamily::Python
                     && role == StructuralRole::Signature
                     && matches!(
                         capture.node.kind(),
@@ -2328,7 +2338,9 @@ impl QueryPack {
                     continue;
                 }
                 if input.family == GrammarFamily::Python && role == StructuralRole::Expression {
-                    if capture.node.kind() == "assignment" {
+                    let receiver_proof = !input.normalize_calls
+                        && python_variables::CaptureCache::receiver_effect_probe(capture.node);
+                    if capture.node.kind() == "assignment" && !receiver_proof {
                         python_variables.refine_annotation_declaration(
                             input.tree.root_node(),
                             capture.node,
@@ -2341,6 +2353,26 @@ impl QueryPack {
                         input.source,
                         input.cancellation,
                         &mut |mut candidate| {
+                            if python_variables.refine_receiver_field_effect(
+                                input.tree.root_node(),
+                                capture.node,
+                                &mut candidate,
+                                input.cancellation,
+                                &mut |field| {
+                                    if receiver_proof {
+                                        retain(field)?;
+                                    }
+                                    Ok(())
+                                },
+                            )? {
+                                if receiver_proof {
+                                    retain(candidate)?;
+                                }
+                                return Ok(());
+                            }
+                            if receiver_proof {
+                                return Ok(());
+                            }
                             if candidate.syntax == "python.written_store" {
                                 if let Some(name) =
                                     python_variables::CaptureCache::lexical_identifier_at(

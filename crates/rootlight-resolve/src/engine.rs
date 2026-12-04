@@ -2494,6 +2494,10 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.captured_local_value_read.reference"
             | "python.import_annotation_read.reference"
             | "python.import_annotation_value_read.reference"
+            | "python.receiver_field_reference.reference"
+            | "python.receiver_field_read.reference"
+            | "python.receiver_field_write.reference"
+            | "python.receiver_field_initial_write.reference"
             | "python.module_callable_read.reference"
             | "python.module_callable_value_read.reference"
             | "python.module_read.reference"
@@ -4604,6 +4608,19 @@ mod python_parameter_source_tests {
                 OccurrenceRole::CallSite,
             ),
             ("python.written_store.reference", OccurrenceRole::Write),
+            ("python.receiver_field_read.reference", OccurrenceRole::Read),
+            (
+                "python.receiver_field_reference.reference",
+                OccurrenceRole::Reference,
+            ),
+            (
+                "python.receiver_field_initial_write.reference",
+                OccurrenceRole::Write,
+            ),
+            (
+                "python.receiver_field_write.reference",
+                OccurrenceRole::Write,
+            ),
             (
                 "python.written_expression_load.reference",
                 OccurrenceRole::Read,

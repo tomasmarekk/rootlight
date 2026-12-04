@@ -21,12 +21,13 @@ const SPECIAL_NAMES: [&[u8]; 6] = [
 #[derive(Default)]
 pub(super) struct ClassFields {
     methods: HashSet<usize>,
-    fields: HashMap<NameKey, bool>,
+    fields: HashMap<NameKey, Option<usize>>,
 }
 
 impl ClassFields {
-    pub(super) fn contains(&self, method: usize, name: NameKey) -> bool {
-        self.methods.contains(&method) && self.fields.get(&name) == Some(&true)
+    pub(super) fn binding(&self, method: usize, name: NameKey) -> Option<usize> {
+        self.methods.contains(&method).then_some(())?;
+        self.fields.get(&name).copied().flatten()
     }
 
     pub(super) fn build(
@@ -125,7 +126,7 @@ impl ClassFields {
                     break;
                 };
                 if let Some(target) = assignment.child_by_field_name("left")
-                    && let Some(key) = field_name(cache, target, receiver, cancel)?
+                    && let Some((key, name)) = field_name(cache, target, receiver, cancel)?
                     && class_names.can_read_original_binding(key)
                 {
                     catalogue
@@ -135,8 +136,8 @@ impl ClassFields {
                     catalogue
                         .fields
                         .entry(key)
-                        .and_modify(|unique| *unique = false)
-                        .or_insert(true);
+                        .and_modify(|unique| *unique = None)
+                        .or_insert(Some(name.start_byte()));
                 }
                 assignment = value;
             }
@@ -145,12 +146,12 @@ impl ClassFields {
     }
 }
 
-pub(super) fn field_name(
+pub(super) fn field_name<'tree>(
     cache: &mut CaptureCache<'_>,
-    expression: Node<'_>,
+    expression: Node<'tree>,
     receiver: NameKey,
     cancel: &Cancellation,
-) -> Result<Option<NameKey>, AdapterError> {
+) -> Result<Option<(NameKey, Node<'tree>)>, AdapterError> {
     if expression.kind() != "attribute" {
         return Ok(None);
     }
@@ -171,5 +172,5 @@ pub(super) fn field_name(
     }) else {
         return Ok(None);
     };
-    cache.key(name, cancel)
+    Ok(cache.key(name, cancel)?.map(|key| (key, name)))
 }

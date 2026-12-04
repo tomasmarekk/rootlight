@@ -8260,6 +8260,138 @@ fn python_receiver_field_call_does_not_adopt_unrelated_named_functions() {
 }
 
 #[test]
+fn python_written_receiver_field_effects_use_the_class_slot() {
+    let source = concat!(
+        "class Counter:\n",
+        "    def __init__(slot, count):\n",
+        "        slot.score: int = count\n",
+        "    def update(current, amount):\n",
+        "        current.score += amount\n",
+        "        return current.score\n",
+        "    def snapshots(holder, items):\n",
+        "        return [holder.score for item in items]\n",
+        "    def foreign(holder, other):\n",
+        "        return other.score\n",
+    );
+    let project = ProjectFixture::new(
+        ["counter.py", "collision.py"],
+        [source, "def score():\n    return 0\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&project);
+    let doc = output.document();
+    let file = project.sources[0].span().file();
+    let class = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == "Counter")
+        .expect("written class");
+    let field = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "score")
+        .expect("written field");
+    assert_eq!(
+        field.container,
+        Some(rootlight_ir::ContainerRef::Entity(class.id))
+    );
+    let field_site = source.find("slot.score:").unwrap() + "slot.".len();
+    let found = |start, width: usize, role| {
+        let geometry = span(file, start, start + width);
+        doc.occurrences
+            .iter()
+            .filter(|site| site.role == role && site.source.span() == geometry)
+            .collect::<Vec<_>>()
+    };
+    let definition = found(field_site, 5, OccurrenceRole::Definition);
+    let [definition] = definition.as_slice() else {
+        panic!("expected written field definition")
+    };
+    assert_eq!(
+        definition.target,
+        OccurrenceTarget::Resolved { symbol: field.id }
+    );
+
+    for (written, prefix, owner_name, roles) in [
+        (
+            "slot.score:",
+            "slot.",
+            "__init__",
+            &[OccurrenceRole::Write][..],
+        ),
+        (
+            "current.score +=",
+            "current.",
+            "update",
+            &[
+                OccurrenceRole::Write,
+                OccurrenceRole::Read,
+                OccurrenceRole::Reference,
+            ][..],
+        ),
+        (
+            "return current.score",
+            "return current.",
+            "update",
+            &[OccurrenceRole::Read, OccurrenceRole::Reference][..],
+        ),
+        (
+            "[holder.score for",
+            "[holder.",
+            "<listcomp>",
+            &[OccurrenceRole::Read, OccurrenceRole::Reference][..],
+        ),
+    ] {
+        let start = source.find(written).unwrap() + prefix.len();
+        let owner = doc
+            .entities
+            .iter()
+            .find(|entity| entity.canonical_name == owner_name)
+            .expect("written evaluation owner");
+        for (role, predicate) in [
+            (OccurrenceRole::Read, RelationPredicate::Reads),
+            (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+            (OccurrenceRole::Write, RelationPredicate::Writes),
+        ] {
+            let sites = found(start, 5, role);
+            if roles.contains(&role) {
+                let [site] = sites.as_slice() else {
+                    let alternatives = doc
+                        .occurrences
+                        .iter()
+                        .filter(|site| site.source.span() == span(file, start, start + 5))
+                        .map(|site| (site.role, site.syntax_kind.as_str()))
+                        .collect::<Vec<_>>();
+                    panic!("expected one {role:?} at {written}, got {alternatives:?}")
+                };
+                assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: field.id });
+                assert_eq!(site.enclosing, Some(owner.id));
+                assert_eq!(
+                    doc.relations
+                        .iter()
+                        .filter(|edge| {
+                            edge.predicate == predicate
+                                && edge.evidence.source.as_ref() == Some(&site.source)
+                                && edge.object == RelationEndpoint::Entity(field.id)
+                        })
+                        .count(),
+                    1,
+                    "exact {predicate:?} evidence at {written}"
+                );
+            } else {
+                assert!(sites.is_empty(), "unexpected {role:?} at {written}");
+            }
+        }
+    }
+    let foreign = source.find("other.score").unwrap() + "other.".len();
+    let reads = found(foreign, 5, OccurrenceRole::Read);
+    let [read] = reads.as_slice() else {
+        panic!("expected foreign attribute read")
+    };
+    assert_ne!(read.target, OccurrenceTarget::Resolved { symbol: field.id });
+}
+
+#[test]
 fn python_annotation_import_reads_keep_the_enclosing_project_owner() {
     let source = concat!(
         "def wrap():\n",

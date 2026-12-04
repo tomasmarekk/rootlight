@@ -2130,11 +2130,266 @@ fn original_python_function_local_definitions_keep_physical_identity() {
     }
 }
 
+#[test]
+fn python_written_receiver_fields_keep_class_and_effect_owners() {
+    let source = concat!(
+        "class Bucket:\n",
+        "    def __init__(owner, value, callback):\n",
+        "        owner.level = value\n",
+        "        owner.choose = callback\n",
+        "    def total(bucket, advance):\n",
+        "        bucket.level += advance\n",
+        "        return bucket.level\n",
+        "    def run(owner, item):\n",
+        "        return owner.choose(item)\n",
+        "    def snapshot(bucket, copies):\n",
+        "        return [bucket.level for item in copies]\n",
+        "    def override(bucket, copies):\n",
+        "        return [bucket.level for bucket in copies]\n",
+        "    def view(owner, other):\n",
+        "        return other.level\n",
+        "class Intercepted:\n",
+        "    def __init__(self):\n",
+        "        self.level = 5\n",
+        "    def __setattr__(self, name, value):\n",
+        "        object.__setattr__(self, name, value + 1)\n",
+    );
+    let analysis = output(source.as_bytes());
+    let doc = analysis.document();
+    let bucket = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == "Bucket")
+        .unwrap()
+        .id;
+    let owner = |name| {
+        doc.entities
+            .iter()
+            .find(|entity| {
+                matches!(
+                    entity.kind,
+                    EntityKind::Function | EntityKind::Method | EntityKind::Constructor
+                ) && entity.canonical_name == name
+                    && entity.container == Some(rootlight_ir::ContainerRef::Entity(bucket))
+            })
+            .expect("written method owner")
+            .id
+    };
+    let at = |start, width: usize, role| {
+        doc.occurrences
+            .iter()
+            .filter(|site| {
+                site.role == role
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + width as u64
+            })
+            .collect::<Vec<_>>()
+    };
+    for (name, written, prefix, uses) in [
+        (
+            "level",
+            "owner.level =",
+            "owner.",
+            &[
+                (
+                    "owner.level =",
+                    "owner.",
+                    "__init__",
+                    &[OccurrenceRole::Write][..],
+                ),
+                (
+                    "bucket.level +=",
+                    "bucket.",
+                    "total",
+                    &[
+                        OccurrenceRole::Write,
+                        OccurrenceRole::Read,
+                        OccurrenceRole::Reference,
+                    ][..],
+                ),
+                (
+                    "return bucket.level",
+                    "return bucket.",
+                    "total",
+                    &[OccurrenceRole::Read, OccurrenceRole::Reference][..],
+                ),
+            ][..],
+        ),
+        (
+            "choose",
+            "owner.choose =",
+            "owner.",
+            &[
+                (
+                    "owner.choose =",
+                    "owner.",
+                    "__init__",
+                    &[OccurrenceRole::Write][..],
+                ),
+                (
+                    "owner.choose(item)",
+                    "owner.",
+                    "run",
+                    &[OccurrenceRole::Read, OccurrenceRole::Reference][..],
+                ),
+            ][..],
+        ),
+    ] {
+        let start = (source.find(written).unwrap() + prefix.len()) as u64;
+        let target = definition_of_kind(
+            doc,
+            name,
+            start,
+            start + name.len() as u64,
+            EntityKind::Field,
+        );
+        assert!(doc.entities.iter().any(|entity| {
+            entity.id == target
+                && entity.kind == EntityKind::Field
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(bucket))
+        }));
+        for &(marker, prefix, method, roles) in uses {
+            let from = (source.find(marker).unwrap() + prefix.len()) as u64;
+            for role in [
+                OccurrenceRole::Reference,
+                OccurrenceRole::Read,
+                OccurrenceRole::Write,
+            ] {
+                let hits = at(from, name.len(), role);
+                if roles.contains(&role) {
+                    let [site] = hits.as_slice() else {
+                        panic!("expected unique {role:?} at {marker}")
+                    };
+                    assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+                    assert_eq!(site.enclosing, Some(owner(method)));
+                } else {
+                    assert!(hits.is_empty(), "unexpected {role:?} at {marker}");
+                }
+            }
+        }
+    }
+    let from = source.find("owner.choose(item)").unwrap() as u64;
+    let calls = at(from, "owner.choose".len(), OccurrenceRole::CallSite);
+    let [call] = calls.as_slice() else {
+        panic!("expected exact field-value invocation")
+    };
+    assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+    assert_eq!(call.enclosing, Some(owner("run")));
+    let unrelated = (source.find("other.level").unwrap() + "other.".len()) as u64;
+    let foreign = at(unrelated, "level".len(), OccurrenceRole::Read);
+    let [read] = foreign.as_slice() else {
+        panic!("expected written unknown receiver Read")
+    };
+    assert!(matches!(read.target, OccurrenceTarget::Unresolved { .. }));
+    let lexical_field = (source.find("owner.level =").unwrap() + "owner.".len()) as u64;
+    let field = definition_of_kind(
+        doc,
+        "level",
+        lexical_field,
+        lexical_field + 5,
+        EntityKind::Field,
+    );
+    for (expression, captures_receiver) in [
+        ("[bucket.level for item in copies]", true),
+        ("[bucket.level for bucket in copies]", false),
+    ] {
+        let start = source.find(expression).unwrap() as u64;
+        let name = start + "[bucket.".len() as u64;
+        let keyword = start + "[bucket.level ".len() as u64;
+        let closure =
+            definition_of_kind(doc, "<listcomp>", keyword, keyword + 3, EntityKind::Closure);
+        let reads = at(name, 5, OccurrenceRole::Read);
+        let [read] = reads.as_slice() else {
+            panic!("expected written comprehension attribute read")
+        };
+        assert_eq!(read.enclosing, Some(closure));
+        assert_eq!(
+            read.target == (OccurrenceTarget::Resolved { symbol: field }),
+            captures_receiver
+        );
+    }
+    let intercepted = (source.find("self.level = 5").unwrap() + "self.".len()) as u64;
+    assert!(at(intercepted, "level".len(), OccurrenceRole::Definition).is_empty());
+}
+
+#[test]
+fn python_written_receiver_field_artifact_keeps_its_effects_at_the_required_floor() {
+    let source = b"class Ledger:\n    def __init__(owner, carry):\n        owner.balance = carry\n    def update(book, addition):\n        book.balance += addition\n        return book.balance\n";
+    let provider = Arc::new(provider());
+    let case = case();
+    let frontend = analyzer(&provider, case);
+    let fixture = Fixture::new(case, source);
+    let budget = limits();
+    let initial = request(&fixture.snapshot, &fixture.source, case, &budget);
+    let required = provider
+        .required_syntax_fact_count(&initial.to_parse_request(), &deadline())
+        .unwrap();
+    let exact_budget = limits_with_syntax_records(required);
+    let exact = request(&fixture.snapshot, &fixture.source, case, &exact_budget);
+    let (observed, artifact) = frontend
+        .analyze_and_capture(
+            &exact,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(
+        artifact.required_syntax_fact_count(&deadline()).unwrap(),
+        required
+    );
+    let document = observed.document();
+    let text = std::str::from_utf8(source).unwrap();
+    let initial = (text.find("owner.balance").unwrap() + "owner.".len()) as u64;
+    let update = (text.find("book.balance +=").unwrap() + "book.".len()) as u64;
+    let target = definition_of_kind(document, "balance", initial, initial + 7, EntityKind::Field);
+    for role in [
+        OccurrenceRole::Read,
+        OccurrenceRole::Reference,
+        OccurrenceRole::Write,
+    ] {
+        assert_eq!(
+            document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == update
+                        && site.source.span().end_byte() == update + 7
+                        && site.target == (OccurrenceTarget::Resolved { symbol: target })
+                })
+                .count(),
+            1,
+            "artifact must preserve the authored {role:?}"
+        );
+    }
+    let replay = frontend
+        .analyze_from_artifact(
+            &exact,
+            &artifact,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(replay.document(), document);
+}
+
 fn definition(
     document: &rootlight_ir::NormalizedIrDocument,
     name: &str,
     start: u64,
     end: u64,
+) -> SymbolId {
+    definition_of_kind(document, name, start, end, EntityKind::Variable)
+}
+
+fn definition_of_kind(
+    document: &rootlight_ir::NormalizedIrDocument,
+    name: &str,
+    start: u64,
+    end: u64,
+    kind: EntityKind,
 ) -> SymbolId {
     let sites: Vec<_> = document
         .occurrences
@@ -2159,7 +2414,7 @@ fn definition(
         .filter(|entity| entity.id == symbol)
         .collect();
     assert_eq!(entities.len(), 1);
-    assert_eq!(entities[0].kind, EntityKind::Variable);
+    assert_eq!(entities[0].kind, kind);
     assert_eq!(entities[0].canonical_name, name);
     assert_eq!(entities[0].repository, sites[0].repository);
     assert_eq!(entities[0].generation, sites[0].generation);

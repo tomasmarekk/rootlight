@@ -6216,6 +6216,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
                                         EntityKind::Function | EntityKind::Class
                                     )
                                 }));
+                        let receiver_field = rootlight_adapter_sdk::python_receiver_field_role(
+                            fact.syntax_kind().as_str(),
+                        )
+                        .is_some();
                         let owner = if module_callable
                             || rootlight_adapter_sdk::python_type_parameter_use_role(
                                 fact.syntax_kind().as_str(),
@@ -6225,12 +6229,15 @@ impl<'context, 'source> Lowering<'context, 'source> {
                                 fact.syntax_kind().as_str(),
                             )
                             .is_some()
+                            || receiver_field
                         {
                             // An assignment target does not own uses in its initializer.
                             let mut owner = owner;
                             while let Some(variable) = owner.filter(|id| {
                                 materialized.get(id).is_some_and(|entity| {
                                     entity.record.kind == EntityKind::Variable
+                                        || (receiver_field
+                                            && entity.record.kind == EntityKind::Field)
                                         || (module_callable
                                             && entity.record.kind == EntityKind::Namespace)
                                 })
@@ -6341,6 +6348,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 // Preserve their fenced labels for independent source proof.
                 if resolution_text.is_none()
                     && !unproved_ecmascript_invocation(fact)
+                    && rootlight_adapter_sdk::python_receiver_field_role(
+                        fact.syntax_kind().as_str(),
+                    )
+                    .is_none()
                     && !matches!(
                         fact.syntax_kind().as_str(),
                         "python.written_expression_load.reference"
@@ -10308,6 +10319,24 @@ impl<'context, 'source> Lowering<'context, 'source> {
             let mut parent_scope = fact
                 .parent()
                 .and_then(|parent| nearest_scope_ancestor.get(&parent).cloned().flatten());
+            if fact.syntax_kind().as_str() == "python.receiver_field.declaration" {
+                let class = parent_entity
+                    .and_then(|id| drafts.get(&id))
+                    .filter(|method| method.kind == EntityKind::Method && method.name == "__init__")
+                    .and_then(|method| method.parent_entity)
+                    .filter(|class| {
+                        drafts
+                            .get(class)
+                            .is_some_and(|draft| draft.kind == EntityKind::Class)
+                    });
+                if class.is_none() {
+                    nearest_entity_ancestor.insert(fact.local_id(), parent_entity);
+                    nearest_scope_ancestor.insert(fact.local_id(), parent_scope);
+                    continue;
+                }
+                parent_entity = class;
+                parent_scope = None;
+            }
             let python_scope = python_scopes.get(fact.local_id());
             let enclosing_assignment =
                 fact.syntax_kind().as_str() == "python.enclosing_assignment_variable.declaration";
