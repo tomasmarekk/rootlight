@@ -6,7 +6,9 @@ use rootlight_cancel::Cancellation;
 use rootlight_ids::FileId;
 use rootlight_ir::{OccurrenceRole, SourceSpan};
 
-use crate::python_expression_scopes::{DOCTEST_NAMESPACE, is_python_comprehension};
+use crate::python_expression_scopes::{
+    DOCTEST_FUNCTION, DOCTEST_NAMESPACE, is_python_comprehension,
+};
 use crate::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind};
 
 const GLOBAL: &str = "python.global_directive.reference";
@@ -40,8 +42,9 @@ const RECEIVER_SLOT_NAME: &str = "python.receiver_slot_field_name.definition";
 const RECEIVER_FIELD_NAME: &str = "python.receiver_field_name.definition";
 const RECEIVER_FIELD_INITIAL_WRITE: &str = "python.receiver_field_initial_write.reference";
 const DOCTEST_NAME: &str = "python.doctest_binding_name.definition";
-const DOCTEST_FUNCTION: &str = "python.doctest_function.declaration";
 const DOCTEST_VARIABLE: &str = "python.doctest_variable.declaration";
+const DOCTEST_PARAMETER: &str = "python.doctest_parameter.declaration";
+const DOCTEST_PARAMETER_NAME: &str = "python.doctest_parameter_name.definition";
 const DOCTEST_REPEATED_WRITE: &str = "python.doctest_repeated_write.reference";
 const DOCTEST_NESTED_REFERENCE: &str = "python.doctest_nested_reference.reference";
 const DOCTEST_NESTED_READ: &str = "python.doctest_nested_value_read.reference";
@@ -128,6 +131,15 @@ pub fn python_doctest_binding_role(label: &str) -> Option<OccurrenceRole> {
         "python.doctest_value_read.reference" | DOCTEST_NESTED_READ => Some(OccurrenceRole::Read),
         "python.doctest_write.reference" | DOCTEST_REPEATED_WRITE => Some(OccurrenceRole::Write),
         "python.doctest_local_callee.call" => Some(OccurrenceRole::CallSite),
+        _ => python_doctest_formal_role(label),
+    }
+}
+
+/// Identify reads of a written parameter inside an authored doctest function.
+pub fn python_doctest_formal_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.doctest_nested_formal_reference.reference" => Some(OccurrenceRole::Reference),
+        "python.doctest_nested_formal_read.reference" => Some(OccurrenceRole::Read),
         _ => None,
     }
 }
@@ -242,7 +254,8 @@ fn owner<'fact>(
                 )
         ) || (anonymous
             && parent.kind() == SyntaxFactKind::Declaration
-            && crate::is_python_anonymous_scope(parent.syntax_kind().as_str()))
+            && (crate::is_python_anonymous_scope(parent.syntax_kind().as_str())
+                || parent.syntax_kind().as_str() == DOCTEST_FUNCTION))
         {
             return Ok(Some(parent));
         }
@@ -374,6 +387,10 @@ fn scope_targets<'src>(
         && facts
             .iter()
             .any(|fact| python_doctest_binding_role(fact.syntax_kind().as_str()).is_some());
+    let has_doctest_formals = has_doctest_bindings
+        && facts
+            .iter()
+            .any(|fact| python_doctest_formal_role(fact.syntax_kind().as_str()).is_some());
     let has_nested_doctest = has_doctest_bindings
         && facts.iter().any(|fact| {
             matches!(
@@ -429,6 +446,7 @@ fn scope_targets<'src>(
                             | RECEIVER_FIELD_NAME
                             | RECEIVER_SLOT_NAME
                             | DOCTEST_NAME
+                            | DOCTEST_PARAMETER_NAME
                     )))
         {
             unique(&mut definitions, span, fact)?;
@@ -442,7 +460,8 @@ fn scope_targets<'src>(
                 || has_module_bindings
                 || has_captured_bindings
                 || has_module_callables
-                || has_receiver_fields)
+                || has_receiver_fields
+                || has_doctest_formals)
                 && fact.syntax_kind().as_str() == "python.function_body.scope_type"
                 || has_module_bindings
                     && matches!(
@@ -496,6 +515,7 @@ fn scope_targets<'src>(
                 scope.syntax_kind().as_str(),
             ) {
                 ("python.function_body.scope_type", "python.function.declaration")
+                | ("python.function_body.scope_type", DOCTEST_FUNCTION)
                 | ("python.class_body.scope_type", "python.class.declaration")
                 | ("python.lambda_body.scope_type", "python.lambda.declaration") => true,
                 ("python.first_comprehension_iterable.scope_type", label) => {
@@ -594,7 +614,10 @@ fn scope_targets<'src>(
             label,
             ENCLOSING_ASSIGNMENT_WRITE | ENCLOSING_ASSIGNMENT_REFERENCE | ENCLOSING_ASSIGNMENT_READ
         );
-        let (expected_declaration, expected_name) = if doctest.is_some() {
+        let doctest_formal = doctest.is_some() && python_doctest_formal_role(label).is_some();
+        let (expected_declaration, expected_name) = if doctest_formal {
+            (DOCTEST_PARAMETER, DOCTEST_PARAMETER_NAME)
+        } else if doctest.is_some() {
             let declaration_kind = declaration.syntax_kind().as_str();
             if !matches!(declaration_kind, DOCTEST_FUNCTION | DOCTEST_VARIABLE)
                 || role == OccurrenceRole::CallSite && declaration_kind != DOCTEST_FUNCTION
@@ -665,7 +688,10 @@ fn scope_targets<'src>(
             || name.syntax_kind().as_str() != expected_name
             || var.file() != binding.file()
             || var.start_byte() > binding.start_byte()
-            || (!formal && !callable && var.start_byte() != binding.start_byte())
+            || (!formal
+                && !callable
+                && expected_declaration != DOCTEST_FUNCTION
+                && var.start_byte() != binding.start_byte())
             || var.end_byte() < binding.end_byte()
         {
             continue;
@@ -690,6 +716,19 @@ fn scope_targets<'src>(
         };
         let mut current = owner(&ids, fact, anonymous, cancel)?;
         if doctest.is_some() {
+            if doctest_formal {
+                if destination.syntax_kind().as_str() == DOCTEST_FUNCTION
+                    && current.is_some_and(|reader| reader.local_id() == destination.local_id())
+                    && inside_function_body(&boundaries_by_scope, destination, span)
+                {
+                    unique(
+                        &mut targets,
+                        (span, role),
+                        (declaration.local_id(), name.local_id()),
+                    )?;
+                }
+                continue;
+            }
             if destination.syntax_kind().as_str() != DOCTEST_NAMESPACE {
                 continue;
             }

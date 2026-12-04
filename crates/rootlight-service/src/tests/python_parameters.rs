@@ -638,6 +638,128 @@ fn deep_python_doctest_read_preserves_the_comprehension_owner() {
 }
 
 #[test]
+fn deep_python_doctest_formals_stay_with_the_documented_function() {
+    let fixture = TempDir::new().unwrap();
+    let source = concat!(
+        "def demonstrate():\n",
+        "    \"\"\"\n",
+        "    >>> delta = 9\n",
+        "    >>> def adjust(delta):\n",
+        "    ...     return delta + 1\n",
+        "    >>> adjust(4)\n",
+        "    5\n",
+        "    >>> delta\n",
+        "    9\n",
+        "    \"\"\"\n",
+    );
+    write_language_fixture(fixture.path(), &[("documented.py", source)]);
+    let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {
+        calls: AtomicUsize::new(0),
+    });
+    let mut service = FirstSliceService::new_with_storage(
+        2,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(analyzer.clone()),
+    )
+    .unwrap();
+    let receipt = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert_eq!(analyzer.calls.load(Ordering::Relaxed), 1);
+    assert!(
+        receipt
+            .diagnostics
+            .iter()
+            .all(|item| !item.code.ends_with("-fallback"))
+    );
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let function = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "adjust")
+        .unwrap();
+    let parameter = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Parameter
+                && entity.canonical_name == "delta"
+                && entity.container == Some(ContainerRef::Entity(function.id))
+        })
+        .unwrap();
+    let slot = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == "delta")
+        .unwrap();
+    let at = |needle: &str| source.find(needle).unwrap() as u64;
+    let body = at("delta + 1");
+    let extent = function.evidence.source.as_ref().unwrap().span();
+    assert_eq!(
+        (extent.start_byte(), extent.end_byte()),
+        (at("def adjust"), body + 9)
+    );
+    for (start, width, role, owner, symbol) in [
+        (
+            at("delta):"),
+            5,
+            OccurrenceRole::Definition,
+            None,
+            parameter.id,
+        ),
+        (
+            body,
+            5,
+            OccurrenceRole::Read,
+            Some(function.id),
+            parameter.id,
+        ),
+        (
+            body,
+            5,
+            OccurrenceRole::Reference,
+            Some(function.id),
+            parameter.id,
+        ),
+        (
+            at("adjust(4)"),
+            6,
+            OccurrenceRole::CallSite,
+            None,
+            function.id,
+        ),
+        (
+            source.rfind("delta").unwrap() as u64,
+            5,
+            OccurrenceRole::Read,
+            None,
+            slot.id,
+        ),
+    ] {
+        let hits: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == role
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + width
+            })
+            .collect();
+        let [site] = hits.as_slice() else {
+            panic!("one {role:?} at {start}");
+        };
+        if owner.is_some() {
+            assert_eq!(site.enclosing, owner);
+        }
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+    }
+}
+
+#[test]
 fn deep_python_qualified_calls_require_a_receiver_target() {
     let fixture = TempDir::new().unwrap();
     let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {

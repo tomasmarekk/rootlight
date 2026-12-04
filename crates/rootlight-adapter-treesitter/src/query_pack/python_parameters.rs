@@ -9,6 +9,29 @@ use tree_sitter::Node;
 use super::python_written_effects::{first_comprehension_clause, written_identifier_load};
 use super::{QueryCandidate, StructuralRole};
 
+/// Direct formal sites in one parsed doctest function.
+pub(crate) struct DoctestFormals<'tree> {
+    pub(crate) body: Node<'tree>,
+    pub(crate) definitions: Vec<Node<'tree>>,
+    pub(crate) reads: Vec<(Node<'tree>, Node<'tree>)>,
+}
+
+/// Use the ordinary lexical proof before projecting authored example offsets.
+pub(crate) fn doctest_formals<'tree>(
+    function: Node<'tree>,
+    source: &[u8],
+    work: &mut usize,
+    cancel: &Cancellation,
+) -> Result<Option<DoctestFormals<'tree>>, AdapterError> {
+    let mut census = CaptureCache::new(source, *work, true);
+    let result = census.doctest_body(function, cancel);
+    *work = census.remaining;
+    if census.exhausted {
+        *work = 0;
+    }
+    result
+}
+
 pub(super) struct CaptureCache<'source> {
     source: &'source [u8],
     remaining: usize,
@@ -19,6 +42,86 @@ pub(super) struct CaptureCache<'source> {
 }
 
 impl<'source> CaptureCache<'source> {
+    fn doctest_body<'tree>(
+        &mut self,
+        function: Node<'tree>,
+        cancel: &Cancellation,
+    ) -> Result<Option<DoctestFormals<'tree>>, AdapterError> {
+        let Some(names) = self.inspect_lexical(function, cancel)? else {
+            return Ok(None);
+        };
+        let (Some(parameters), Some(body)) = (
+            function.child_by_field_name("parameters"),
+            function.child_by_field_name("body"),
+        ) else {
+            return Ok(None);
+        };
+        let mut binders = HashMap::new();
+        binders
+            .try_reserve(names.len())
+            .map_err(|_| SinkError::AllocationFailed)?;
+        let mut result = DoctestFormals {
+            body,
+            definitions: Vec::new(),
+            reads: Vec::new(),
+        };
+        result
+            .definitions
+            .try_reserve(names.len())
+            .map_err(|_| SinkError::AllocationFailed)?;
+        let mut cursor = parameters.walk();
+        for parameter in parameters.named_children(&mut cursor) {
+            if !self.visit(cancel)? {
+                return Ok(None);
+            }
+            if matches!(
+                parameter.kind(),
+                "comment" | "positional_separator" | "keyword_separator"
+            ) {
+                continue;
+            }
+            let Some(name) = self.parameter_name(parameter, cancel)? else {
+                return Ok(None);
+            };
+            let Some(spelling) = self.name(name, cancel)?.filter(|name| names.contains(name))
+            else {
+                return Ok(None);
+            };
+            binders.insert(spelling, name);
+            result.definitions.push(name);
+        }
+        let mut cursor = body.walk();
+        loop {
+            if !self.visit(cancel)? {
+                return Ok(None);
+            }
+            let node = cursor.node();
+            if node.kind() == "identifier"
+                && let Some(spelling) = self.name(node, cancel)?
+                && let Some(binder) = binders.get(spelling)
+                && self.body_function(node, cancel)? == Some(function)
+                && written_identifier_load(node, cancel)?
+            {
+                result
+                    .reads
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                result.reads.push((node, *binder));
+            }
+            if cursor.goto_first_child() {
+                continue;
+            }
+            loop {
+                if cursor.goto_next_sibling() {
+                    break;
+                }
+                if !cursor.goto_parent() {
+                    return Ok(Some(result));
+                }
+            }
+        }
+    }
+
     /// Create a per-scan cache with a shared finite work allowance.
     /// A partial native source context cannot certify a function binding.
     pub(super) fn new(source: &'source [u8], remaining: usize, complete: bool) -> Self {

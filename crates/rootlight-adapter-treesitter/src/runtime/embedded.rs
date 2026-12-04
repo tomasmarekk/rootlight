@@ -7,6 +7,8 @@ use rootlight_adapter_sdk::AnalysisLimits;
 use super::*;
 
 mod python_doctest;
+mod shell;
+mod workflow_shell;
 
 const MAX_AUTHORED_BINDER_WORK: usize = 8_192;
 const MAX_AUTHORED_BINDER_SITES: usize = 256;
@@ -107,6 +109,43 @@ impl TreeSitterProvider {
         }
         if request.language().as_str() == "markdown" {
             return self.extract_markdown(
+                tree,
+                request,
+                source,
+                traversal,
+                candidates,
+                max_facts,
+                cancellation,
+            );
+        }
+        if request.language().as_str() == "dockerfile" {
+            return self.extract_docker_shell(
+                tree,
+                request,
+                source,
+                traversal,
+                candidates,
+                max_facts,
+                cancellation,
+            );
+        }
+        if matches!(request.language().as_str(), "json" | "jsonc")
+            && shell::is_devcontainer_configuration(request.source().path().as_str())
+        {
+            return self.extract_devcontainer_shell(
+                tree,
+                request,
+                source,
+                traversal,
+                candidates,
+                max_facts,
+                cancellation,
+            );
+        }
+        if request.language().as_str() == "yaml"
+            && workflow_shell::is_workflow(request.source().path().as_str())
+        {
+            return self.extract_workflow_shells(
                 tree,
                 request,
                 source,

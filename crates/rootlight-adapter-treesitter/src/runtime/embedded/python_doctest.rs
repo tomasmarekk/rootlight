@@ -698,8 +698,12 @@ fn record_example(
                         source,
                         bindings.bytes,
                         owner_depth.saturating_add(1),
+                        &mut scope_work,
                         cancellation,
                     )?;
+                }
+                if scope_work < nodes {
+                    return Ok(false);
                 }
                 traversal.processed_nodes += nodes + (work_limit - scope_work);
                 traversal.max_depth = traversal.max_depth.max(depth);

@@ -83,16 +83,70 @@ fn assert_original_evidence(output: &AnalysisOutput, source: &str) {
 }
 
 fn output(source: &str) -> AnalysisOutput {
+    output_for(JSONC, source)
+}
+
+fn output_for(case: LanguageCase, source: &str) -> AnalysisOutput {
     let provider = Arc::new(provider());
-    let fixture = Fixture::new(JSONC, source.as_bytes());
+    let fixture = Fixture::new(case, source.as_bytes());
     let budget = limits();
     let result = analyze(
-        &analyzer(&provider, JSONC),
-        &request(&fixture.snapshot, &fixture.source, JSONC, &budget),
+        &analyzer(&provider, case),
+        &request(&fixture.snapshot, &fixture.source, case, &budget),
         &ExtensionSupport::default(),
     );
     assert_original_evidence(&result, source);
     result
+}
+
+#[test]
+fn devcontainer_lifecycle_strings_own_their_authored_shell_commands() {
+    let source = concat!(
+        "{\r\n",
+        "  // \"postCreateCommand\": \"comment_control\"\r\n",
+        "  \"name\": \"Variant λ\",\r\n",
+        "  \"postCreateCommand\": \"printf value && ./setup.sh\",\r\n",
+        "  \"customizations\": {\"postCreateCommand\": \"nested_control\"},\r\n",
+        "  \"postAttachCommand\": [\"array_control\", \"argument\"],\r\n",
+        "}\r\n",
+    );
+    let case = LanguageCase {
+        path: ".devcontainer/variant/devcontainer.json",
+        ..JSONC
+    };
+    let result = output_for(case, source);
+    let document = result.document();
+    let calls: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "bash.embedded_call.call")
+        .collect();
+    assert_eq!(calls.len(), 2);
+    for spelling in ["printf", "./setup.sh"] {
+        let site = calls
+            .iter()
+            .find(|site| text(source, &site.source) == spelling)
+            .unwrap();
+        assert_eq!(site.role, OccurrenceRole::CallSite);
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == site.enclosing)
+            .unwrap();
+        assert_eq!(owner.language, "bash");
+        assert_eq!(
+            text(source, owner.evidence.source.as_ref().unwrap()),
+            "printf value && ./setup.sh"
+        );
+    }
+    assert!(
+        output(source)
+            .document()
+            .occurrences
+            .iter()
+            .all(|site| site.syntax_kind != "bash.embedded_call.call")
+    );
 }
 
 #[test]

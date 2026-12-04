@@ -11405,6 +11405,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 (std::borrow::Cow::Borrowed("<default-graph>"), None)
             } else if fact.syntax_kind().as_str() == "python.doctest_namespace.declaration" {
                 (std::borrow::Cow::Borrowed("<doctest>"), None)
+            } else if fact.syntax_kind().as_str() == "bash.embedded_body.module" {
+                (std::borrow::Cow::Borrowed("<shell-body>"), None)
             } else if is_explicit_file_module(fact, self.language_for_fact(fact)) {
                 let name = self.request.source().path().as_str();
                 (std::borrow::Cow::Borrowed(name), None)
@@ -11684,6 +11686,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 }
             } else if trig::is_graph(fact)
                 || fact.syntax_kind().as_str() == "markdown.code_block.module"
+                || fact.syntax_kind().as_str() == "bash.embedded_body.module"
                 || matches!(
                     kind,
                     EntityKind::MarkupElement
@@ -11703,6 +11706,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 Some(blake3::derive_key(
                     if trig::is_graph(fact) {
                         "rootlight.trig-graph-source-occurrence/1"
+                    } else if fact.syntax_kind().as_str() == "bash.embedded_body.module" {
+                        "rootlight.shell-body-source-occurrence/1"
                     } else if fact.syntax_kind().as_str() == "markdown.code_block.module"
                         || matches!(
                             kind,
@@ -18023,6 +18028,15 @@ fn language_for_fact_with_ranges<'a>(
     }
     if request.language().as_str() == "cmake" && fact.syntax_kind().as_str().starts_with("c.") {
         return "c";
+    }
+    if matches!(
+        request.language().as_str(),
+        "dockerfile" | "json" | "jsonc" | "yaml"
+    ) && matches!(
+        fact.syntax_kind().as_str(),
+        "bash.embedded_body.module" | "bash.embedded_call.call"
+    ) {
+        return "bash";
     }
     if request.language().as_str() == "markdown"
         && let Some(language) = markdown_language_for_syntax(fact.syntax_kind().as_str())

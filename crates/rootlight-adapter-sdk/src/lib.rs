@@ -79,9 +79,10 @@ pub use python_expression_scopes::{
 pub use python_scope_directives::{
     PythonScopeTargets, is_python_scope_directive, is_python_scope_target_marker,
     python_captured_binding_role, python_captured_callable_role, python_captured_formal_role,
-    python_doctest_binding_role, python_import_annotation_role, python_module_callable_role,
-    python_receiver_field_role, python_scope_binding_role, python_scope_binding_targets,
-    python_scope_directive_role, python_scope_directive_targets, python_type_parameter_use_role,
+    python_doctest_binding_role, python_doctest_formal_role, python_import_annotation_role,
+    python_module_callable_role, python_receiver_field_role, python_scope_binding_role,
+    python_scope_binding_targets, python_scope_directive_role, python_scope_directive_targets,
+    python_type_parameter_use_role,
 };
 pub use report::{
     AnalysisReport, CoverageReport, DomainCoverage, ParseReport, ProjectAnalysisReport,

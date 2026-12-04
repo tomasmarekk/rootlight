@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::query_pack::python_written_identifier_load;
+use crate::query_pack::{doctest_formals, python_written_identifier_load};
 
 use super::{
     AdapterError, Cancellation, Node, Origin, Projection, PythonDoctestNamespace, QueryCandidate,
@@ -11,12 +11,13 @@ use super::{
 
 type NameKey = [u8; 32];
 
-#[derive(Clone, Copy)]
 struct Binding {
     name: Origin,
+    extent: Origin,
     callable: bool,
     depth: usize,
     writes: usize,
+    formals: Vec<QueryCandidate>,
 }
 
 struct Use {
@@ -87,6 +88,7 @@ impl Locals {
         source: &Projection,
         bytes: &[u8],
         depth: usize,
+        scope_work: &mut usize,
         cancellation: &Cancellation,
     ) -> Result<(), AdapterError> {
         let mut cursor = root.walk();
@@ -96,7 +98,20 @@ impl Locals {
                 && statement.child_by_field_name("type_parameters").is_none()
                 && let Some(name) = statement.child_by_field_name("name")
             {
-                self.insert(name, source, bytes, true, depth, cancellation)?;
+                if let Some(binding) =
+                    self.insert(name, source, bytes, true, depth, cancellation)?
+                    && binding.callable
+                    && source
+                        .origin(name.byte_range())
+                        .is_some_and(|origin| origin.start == binding.name.start)
+                    && let Some(extent) = source.origin(statement.byte_range())
+                    && let Some(formals) =
+                        project_formals(statement, source, bytes, depth, scope_work, cancellation)?
+                {
+                    // The declaration owns its body, while its definition remains at the written name.
+                    binding.extent = extent;
+                    binding.formals = formals;
+                }
             }
             if statement.kind() != "expression_statement" {
                 continue;
@@ -113,7 +128,7 @@ impl Locals {
                         .child_by_field_name("left")
                         .filter(|node| node.kind() == "identifier")
                 {
-                    self.insert(name, source, bytes, false, depth, cancellation)?;
+                    let _ = self.insert(name, source, bytes, false, depth, cancellation)?;
                 }
             }
         }
@@ -128,18 +143,20 @@ impl Locals {
         callable: bool,
         depth: usize,
         cancellation: &Cancellation,
-    ) -> Result<(), AdapterError> {
+    ) -> Result<Option<&mut Binding>, AdapterError> {
         let Some((key, name)) = exact_name(name, source, bytes, cancellation)? else {
-            return Ok(());
+            return Ok(None);
         };
         self.bindings
             .try_reserve(1)
             .map_err(|_| SinkError::AllocationFailed)?;
         let binding = self.bindings.entry(key).or_insert(Binding {
             name,
+            extent: name,
             callable,
             depth,
             writes: 0,
+            formals: Vec::new(),
         });
         if !callable {
             binding.writes = binding.writes.saturating_add(1);
@@ -154,7 +171,7 @@ impl Locals {
                 });
             }
         }
-        Ok(())
+        Ok(Some(binding))
     }
 
     pub(super) fn finish(
@@ -187,6 +204,9 @@ impl Locals {
                 total.saturating_add(load.scopes.len().saturating_mul(3))
             }))
             .saturating_add(bindings.len().saturating_mul(3))
+            .saturating_add(bindings.values().fold(0usize, |total, binding| {
+                total.saturating_add(binding.formals.len())
+            }))
             .saturating_add(self.updates.len().saturating_mul(2))
             .saturating_add(2);
         try_reserve_cancellable(
@@ -215,7 +235,7 @@ impl Locals {
                 "python.doctest_body",
             ),
         ]);
-        for binding in bindings.values() {
+        for binding in bindings.values_mut() {
             cancellation.check()?;
             let declaration = if binding.callable {
                 "python.doctest_function"
@@ -224,7 +244,7 @@ impl Locals {
             };
             candidates.extend([
                 candidate(
-                    binding.name,
+                    binding.extent,
                     binding.depth,
                     StructuralRole::Declaration,
                     declaration,
@@ -236,6 +256,7 @@ impl Locals {
                     "python.doctest_binding_name",
                 ),
             ]);
+            candidates.append(&mut binding.formals);
             if !binding.callable {
                 candidates.push(candidate(
                     binding.name,
@@ -324,6 +345,89 @@ impl Locals {
         }
         Ok(())
     }
+}
+
+fn project_formals(
+    function: Node<'_>,
+    source: &Projection,
+    bytes: &[u8],
+    depth: usize,
+    scope_work: &mut usize,
+    cancellation: &Cancellation,
+) -> Result<Option<Vec<QueryCandidate>>, AdapterError> {
+    let Some(proof) = doctest_formals(function, &source.code, scope_work, cancellation)? else {
+        return Ok(None);
+    };
+    let Some(body) = source.origin(proof.body.byte_range()) else {
+        return Ok(None);
+    };
+    let mut output = Vec::new();
+    let count = proof
+        .definitions
+        .len()
+        .saturating_mul(2)
+        .saturating_add(proof.reads.len().saturating_mul(3))
+        .saturating_add(1);
+    try_reserve_cancellable(&mut output, count, cancellation, "python-doctest-formals")?;
+    output.push(candidate(
+        body,
+        depth + 2,
+        StructuralRole::ScopeType,
+        "python.function_body",
+    ));
+    for parameter in proof.definitions {
+        cancellation.check()?;
+        let Some((_, name)) = exact_name(parameter, source, bytes, cancellation)? else {
+            return Ok(None);
+        };
+        output.extend([
+            candidate(
+                name,
+                depth + 2,
+                StructuralRole::Declaration,
+                "python.doctest_parameter",
+            ),
+            candidate(
+                name,
+                depth + 3,
+                StructuralRole::Definition,
+                "python.doctest_parameter_name",
+            ),
+        ]);
+    }
+    for (usage, parameter) in proof.reads {
+        cancellation.check()?;
+        let (Some((_, site)), Some((_, name))) = (
+            exact_name(usage, source, bytes, cancellation)?,
+            exact_name(parameter, source, bytes, cancellation)?,
+        ) else {
+            return Ok(None);
+        };
+        output.extend([
+            candidate(
+                site,
+                depth + 3,
+                StructuralRole::Reference,
+                "python.doctest_nested_formal_reference",
+            ),
+            candidate(
+                site,
+                depth + 3,
+                StructuralRole::Reference,
+                "python.doctest_nested_formal_read",
+            ),
+            candidate(
+                Origin {
+                    start: name.start,
+                    end: site.end,
+                },
+                depth + 3,
+                StructuralRole::Signature,
+                "python.scope_target_before",
+            ),
+        ]);
+    }
+    Ok(Some(output))
 }
 
 fn exact_name(

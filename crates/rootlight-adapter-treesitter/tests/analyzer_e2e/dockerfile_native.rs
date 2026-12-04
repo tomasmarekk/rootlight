@@ -122,6 +122,68 @@ fn dependency(result: &AnalysisOutput, owner: SymbolId, target: SymbolId, start:
     }));
 }
 
+#[test]
+fn shell_form_run_indexes_written_command_heads_without_claiming_targets() {
+    let text = concat!(
+        "FROM alpine AS first\n",
+        "RUN printf '%s' hello \\\n",
+        "  && echo done | tr a-z A-Z\n",
+        "RUN [\"exec_form_control\", \"argument\"]\n",
+        "FROM alpine AS overridden\n",
+        "SHELL [\"cmd\", \"/S\", \"/C\"]\n",
+        "RUN overridden_control example\n",
+        "FROM OVERRIDDEN AS sibling\n",
+        "RUN inherited_control example\n",
+        "FROM alpine AS final\n",
+        "SHELL [\"/bin/sh\", \"-c\"]\n",
+        "RUN ./script.sh --flag\n",
+    );
+    let result = output(text.as_bytes(), EncodingId::utf8());
+    let document = result.document();
+    let mut calls: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "bash.embedded_call.call")
+        .collect();
+    calls.sort_by_key(|site| site.source.span().start_byte());
+    assert_eq!(calls.len(), 4);
+    let first_body = text.find("printf").unwrap() as u64;
+    let first_end = text.find("A-Z").unwrap() as u64 + 3;
+    let last_body = text.find("./script.sh").unwrap() as u64;
+    let last_end = text.find("--flag").unwrap() as u64 + 6;
+    for (site, (spelling, body, end)) in calls.into_iter().zip([
+        ("printf", first_body, first_end),
+        ("echo", first_body, first_end),
+        ("tr", first_body, first_end),
+        ("./script.sh", last_body, last_end),
+    ]) {
+        let start = text.find(&format!("{spelling} ")).unwrap() as u64;
+        assert_eq!(site.role, OccurrenceRole::CallSite);
+        assert_eq!(
+            (
+                site.source.span().start_byte(),
+                site.source.span().end_byte()
+            ),
+            (start, start + spelling.len() as u64)
+        );
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == site.enclosing)
+            .unwrap();
+        assert_eq!(owner.language, "bash");
+        assert_eq!(owner.kind, EntityKind::Module);
+        let owned = owner.evidence.source.as_ref().unwrap().span();
+        assert_eq!((owned.start_byte(), owned.end_byte()), (body, end));
+        assert!(document.relations.iter().all(|edge| !matches!(
+            edge.predicate,
+            RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+        ) || edge.evidence.source.as_ref()
+            != Some(&site.source)));
+    }
+}
+
 fn no_dependency(result: &AnalysisOutput) {
     assert!(
         !result

@@ -2741,6 +2741,116 @@ fn python_doctest_reads_outer_bindings_from_comprehension_evaluation_scopes() {
 }
 
 #[test]
+fn python_doctest_formal_reads_choose_the_function_slot() {
+    let text = concat!(
+        "def demonstrate():\n",
+        "    \"\"\"\n",
+        "    >>> factor = 20\n",
+        "    >>> def scale(factor=factor, /, *, delta=2):\n",
+        "    ...     return factor + delta\n",
+        "    >>> scale(5, delta=3)\n",
+        "    8\n",
+        "    >>> factor\n",
+        "    20\n",
+        "    \"\"\"\n",
+    );
+    let analyzed = output(text.as_bytes());
+    let document = analyzed.document();
+    let offset = |source: &str| text.find(source).unwrap() as u64;
+    let name = offset("scale(factor");
+    let function = definition_of_kind(document, "scale", name, name + 5, EntityKind::Function);
+    let function_entity = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == function)
+        .unwrap();
+    let extent = function_entity.evidence.source.as_ref().unwrap().span();
+    assert_eq!(extent.start_byte(), offset("def scale("));
+    assert_eq!(extent.end_byte(), offset("return factor + delta") + 21);
+    let outside = offset("factor = 20");
+    let transcript_slot = definition(document, "factor", outside, outside + 6);
+    let body = offset("factor + delta");
+    for (spelling, binder, usage) in [
+        ("factor", offset("factor=factor"), body),
+        ("delta", offset("delta=2"), body + 9),
+    ] {
+        let length = spelling.len() as u64;
+        let parameter = definition_of_kind(
+            document,
+            spelling,
+            binder,
+            binder + length,
+            EntityKind::Parameter,
+        );
+        assert_ne!(parameter, transcript_slot);
+        assert!(document.entities.iter().any(|entity| entity.id == parameter
+            && entity.kind == EntityKind::Parameter
+            && entity.container == Some(rootlight_ir::ContainerRef::Entity(function))));
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == usage
+                        && site.source.span().end_byte() == usage + length
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("one {role:?} at {usage}");
+            };
+            assert_eq!(site.enclosing, Some(function));
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: parameter }
+            );
+            let (subject, predicate) = if role == OccurrenceRole::Read {
+                (RelationEndpoint::Entity(function), RelationPredicate::Reads)
+            } else {
+                (
+                    RelationEndpoint::Occurrence(site.id),
+                    RelationPredicate::RefersTo,
+                )
+            };
+            assert!(document.relations.iter().any(|edge| edge.subject == subject
+                && edge.predicate == predicate
+                && edge.object == RelationEndpoint::Entity(parameter)
+                && edge.evidence.source.as_ref() == Some(&site.source)));
+        }
+    }
+    let default = offset("factor=factor") + 7;
+    assert!(document.occurrences.iter().all(|site| {
+        site.source.span().start_byte() != default
+            || !site
+                .syntax_kind
+                .starts_with("python.doctest_nested_formal_")
+    }));
+    let prompt = text.rfind("factor").unwrap() as u64;
+    assert!(
+        document
+            .occurrences
+            .iter()
+            .any(|site| site.role == OccurrenceRole::Read
+                && site.source.span().start_byte() == prompt
+                && site.source.span().end_byte() == prompt + 6
+                && site.target
+                    == (OccurrenceTarget::Resolved {
+                        symbol: transcript_slot
+                    }))
+    );
+    let call = text.rfind("scale(").unwrap() as u64;
+    assert!(
+        document
+            .occurrences
+            .iter()
+            .any(|site| site.role == OccurrenceRole::CallSite
+                && site.source.span().start_byte() == call
+                && site.source.span().end_byte() == call + 5
+                && site.target == (OccurrenceTarget::Resolved { symbol: function }))
+    );
+}
+
+#[test]
 fn python_doctest_artifact_preserves_written_bindings_at_the_required_floor() {
     let text = concat!(
         "def demonstrate():\n",

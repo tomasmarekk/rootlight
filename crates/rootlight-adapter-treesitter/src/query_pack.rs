@@ -126,6 +126,7 @@ mod powershell_formals;
 mod protobuf;
 mod pug;
 mod python_parameters;
+pub(crate) use python_parameters::doctest_formals;
 mod python_variables;
 pub(crate) use python_variables::PythonDoctestNamespace;
 mod python_written_effects;

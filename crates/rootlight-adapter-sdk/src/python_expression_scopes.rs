@@ -13,6 +13,7 @@ const PYTHON_LAMBDA_DECLARATION: &str = "python.lambda.declaration";
 const FIRST_ITERABLE: &str = "python.first_comprehension_iterable.scope_type";
 const DOCTEST_BODY: &str = "python.doctest_body.scope_type";
 pub(crate) const DOCTEST_NAMESPACE: &str = "python.doctest_namespace.declaration";
+pub(crate) const DOCTEST_FUNCTION: &str = "python.doctest_function.declaration";
 
 /// The lexical container and source-order identity of an anonymous expression.
 pub struct PythonExpressionScope {
@@ -77,7 +78,7 @@ pub(crate) fn is_python_comprehension(label: &str) -> bool {
 
 fn scope_marker(label: &str) -> Option<&'static str> {
     match label {
-        "python.function.declaration" => Some("python.function_body.scope_type"),
+        "python.function.declaration" | DOCTEST_FUNCTION => Some("python.function_body.scope_type"),
         "python.class.declaration" => Some("python.class_body.scope_type"),
         PYTHON_LAMBDA_DECLARATION => Some("python.lambda_body.scope_type"),
         DOCTEST_NAMESPACE => Some(DOCTEST_BODY),

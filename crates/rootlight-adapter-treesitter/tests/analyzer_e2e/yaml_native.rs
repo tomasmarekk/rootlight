@@ -438,14 +438,107 @@ fn yaml_native_collection_keys_keep_all_nested_properties_and_sources() {
 }
 
 fn output(source: &str) -> AnalysisOutput {
+    output_for(YAML, source)
+}
+
+fn output_for(case: LanguageCase, source: &str) -> AnalysisOutput {
     let provider = Arc::new(provider());
-    let analyzer = analyzer(&provider, YAML);
-    let fixture = Fixture::new(YAML, source.as_bytes());
+    let analyzer = analyzer(&provider, case);
+    let fixture = Fixture::new(case, source.as_bytes());
     analyze(
         &analyzer,
-        &request(&fixture.snapshot, &fixture.source, YAML, &limits()),
+        &request(&fixture.snapshot, &fixture.source, case, &limits()),
         &ExtensionSupport::default(),
     )
+}
+
+#[test]
+fn workflow_steps_keep_literal_and_folded_shell_heads_at_their_physical_bytes() {
+    let source = concat!(
+        "defaults:\n  run:\n    shell: bash\n",
+        "jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n",
+        "      - run: |\n",
+        "          echo ${{ inputs.label }}\n",
+        "          printf literal\n",
+        "      - run:\n",
+        "          start_cmd value &&\n",
+        "          finish_cmd folded\n",
+        "      - shell: pwsh\n        run: ignored_powershell arg\n",
+        "      - shell: ${{ inputs.shell }}\n        run: ignored_dynamic arg\n",
+        "other:\n  run: ignored_mapping arg\n",
+    );
+    let case = LanguageCase {
+        path: ".github/workflows/check.yml",
+        ..YAML
+    };
+    let result = output_for(case, source);
+    let document = result.document();
+    let calls: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "bash.embedded_call.call")
+        .collect();
+    assert_eq!(calls.len(), 4, "{:?}", document.diagnostics);
+    for spelling in ["echo", "printf", "start_cmd", "finish_cmd"] {
+        let start = source.find(&format!("{spelling} ")).unwrap() as u64;
+        let site = calls
+            .iter()
+            .find(|site| site.source.span().start_byte() == start)
+            .unwrap();
+        assert_eq!(site.role, OccurrenceRole::CallSite);
+        assert_eq!(site.source.span().end_byte(), start + spelling.len() as u64);
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        assert_eq!(site.source.content_hash(), content_hash(source.as_bytes()));
+        assert!(
+            document
+                .entities
+                .iter()
+                .any(|entity| Some(entity.id) == site.enclosing
+                    && entity.kind == EntityKind::Module
+                    && entity.language == "bash")
+        );
+    }
+    assert!(
+        output(source)
+            .document()
+            .occurrences
+            .iter()
+            .all(|site| site.syntax_kind != "bash.embedded_call.call")
+    );
+}
+
+#[test]
+fn workflow_repeated_shell_text_has_separate_body_owners() {
+    let source = "jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo repeated\n      - run: echo repeated\n";
+    let result = output_for(
+        LanguageCase {
+            path: ".github/workflows/check.yml",
+            ..YAML
+        },
+        source,
+    );
+    let document = result.document();
+    let calls: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "bash.embedded_call.call")
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|site| site.enclosing.is_some()));
+    assert_ne!(calls[0].enclosing, calls[1].enclosing);
+    for call in calls {
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == call.enclosing)
+            .unwrap();
+        let body = owner.evidence.source.as_ref().unwrap().span();
+        assert_eq!(body.start_byte(), call.source.span().start_byte());
+        assert_eq!(
+            body.end_byte() - body.start_byte(),
+            "echo repeated".len() as u64
+        );
+    }
 }
 
 #[test]
