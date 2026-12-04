@@ -133,6 +133,37 @@ pub(super) fn returned_function_marker(
 }
 
 impl CaptureCache<'_> {
+    pub(in crate::query_pack) fn written_decorated_call(
+        &mut self,
+        root: Node<'_>,
+        head: Node<'_>,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<[QueryCandidate; 2]>, AdapterError> {
+        let Some(proof) = self.conditional_scope.take() else {
+            return Ok(None);
+        };
+        let target = proof.decorated_wrapper(self, root, head, cancel);
+        self.conditional_scope = Some(proof);
+        let Some((binding, decorator)) = target?.filter(|(_, start)| *start < candidate.start)
+        else {
+            return Ok(None);
+        };
+        let Some(returned) = returned_function_marker(*candidate, binding) else {
+            return Ok(None);
+        };
+        let factory = QueryCandidate {
+            start: decorator,
+            role: StructuralRole::Signature,
+            syntax: "python.decorator_factory_target",
+            required: true,
+            ..*candidate
+        };
+        candidate.syntax = "python.decorated_returned_function";
+        candidate.required = true;
+        Ok(Some([returned, factory]))
+    }
+
     pub(in crate::query_pack) fn written_returned_call(
         &mut self,
         root: Node<'_>,

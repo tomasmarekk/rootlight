@@ -2594,12 +2594,17 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.written_name_load.reference"
             | "python.augmented_target_load.reference"
             | "python.parameter_callee.call"
+            | "python.comprehension_local_callable.call"
+            | "python.comprehension_callable_read.reference"
+            | "python.comprehension_callable_value_read.reference"
             | "python.computed_callee.call"
             | "python.generic_origin.call"
             | "python.doctest_generic_origin.call"
             | "python.returned_function.call"
+            | "python.decorated_returned_function.call"
             | "python.doctest_returned_function.call"
             | "python.qualified_call.call"
+            | "python.module_member_call.call"
             | "python.written_class_method.call"
             | "python.from_import_call.call"
             | "python.doctest_callee.call"
@@ -4731,6 +4736,10 @@ mod python_parameter_source_tests {
                 OccurrenceRole::CallSite,
             ),
             ("python.qualified_call.call", OccurrenceRole::CallSite),
+            (
+                rootlight_adapter_sdk::PYTHON_MODULE_MEMBER_CALL,
+                OccurrenceRole::CallSite,
+            ),
             ("python.from_import_call.call", OccurrenceRole::CallSite),
             ("python.doctest_callee.call", OccurrenceRole::CallSite),
             (

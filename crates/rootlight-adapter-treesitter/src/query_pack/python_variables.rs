@@ -1484,12 +1484,12 @@ impl<'source> CaptureCache<'source> {
         .then_some(start))
     }
 
-    fn callee_formal_in_comprehension(
+    fn callee_binding_in_comprehension(
         &mut self,
         root: Node<'_>,
         name: Node<'_>,
         cancel: &Cancellation,
-    ) -> Result<Option<usize>, AdapterError> {
+    ) -> Result<Option<CapturedBinding>, AdapterError> {
         if name.kind() != "identifier"
             || !name.parent().is_some_and(|call| {
                 call.kind() == "call" && call.child_by_field_name("function") == Some(name)
@@ -1504,11 +1504,27 @@ impl<'source> CaptureCache<'source> {
             return Ok(None);
         };
         self.cache_locals(root, function, cancel)?;
-        Ok(self
+        let Some(locals) = self
             .local_functions
             .get(&function.id())
             .and_then(Option::as_ref)
-            .and_then(|locals| locals.proof.written_formal(key)))
+        else {
+            return Ok(None);
+        };
+        if let Some(start) = locals.proof.written_formal(key) {
+            return Ok(Some(CapturedBinding::Formal(start)));
+        }
+        let Some(callable) = locals.proof.written_local_callable(key) else {
+            return Ok(None);
+        };
+        let undeleted = locals.proof.local_binding_is_not_deleted(key);
+        let direct = undeleted && callable.direct_dispatch(self, name, cancel)?;
+        let static_dispatch = direct && self.callable_has_no_nonlocal_write(root, key, cancel)?;
+        Ok(Some(CapturedBinding::Callable {
+            start: callable.name_start,
+            static_dispatch,
+            direct: true,
+        }))
     }
 
     pub(super) fn refine_comprehension(
@@ -1525,24 +1541,45 @@ impl<'source> CaptureCache<'source> {
         ) {
             return Ok(None);
         }
-        let (binding, reference) =
+        let (binding, reference, call) =
             if let Some(binding) = self.comprehension_binding(root, name, cancel)? {
-                (binding, "python.comprehension_read")
+                (
+                    binding,
+                    "python.comprehension_read",
+                    "python.local_call_unavailable",
+                )
             } else if let Some(binding) =
                 self.enclosing_assignment_in_comprehension(root, name, cancel)?
             {
-                (Some(binding), "python.enclosing_assignment_read")
-            } else if let Some(binding) = self.callee_formal_in_comprehension(root, name, cancel)? {
-                (Some(binding), "python.comprehension_formal_read")
+                (
+                    Some(binding),
+                    "python.enclosing_assignment_read",
+                    "python.local_call_unavailable",
+                )
             } else {
-                return Ok(None);
+                match self.callee_binding_in_comprehension(root, name, cancel)? {
+                    Some(CapturedBinding::Formal(start)) => (
+                        Some(start),
+                        "python.comprehension_formal_read",
+                        "python.parameter_callee",
+                    ),
+                    Some(CapturedBinding::Callable {
+                        start,
+                        static_dispatch,
+                        ..
+                    }) => {
+                        let call = if static_dispatch {
+                            "python.comprehension_local_callable"
+                        } else {
+                            "python.local_call_unavailable"
+                        };
+                        (Some(start), "python.comprehension_callable_read", call)
+                    }
+                    _ => return Ok(None),
+                }
             };
         if role == StructuralRole::Call {
-            candidate.syntax = if reference == "python.comprehension_formal_read" {
-                "python.parameter_callee"
-            } else {
-                "python.local_call_unavailable"
-            };
+            candidate.syntax = call;
             candidate.required = true;
             return Ok(Some(true));
         }
@@ -1580,15 +1617,17 @@ impl<'source> CaptureCache<'source> {
                 candidate.required = true;
                 Ok(true)
             }
-            None if self
-                .callee_formal_in_comprehension(root, name, cancel)?
-                .is_some() =>
-            {
-                candidate.syntax = "python.comprehension_formal_value_read";
+            None => {
+                candidate.syntax = match self.callee_binding_in_comprehension(root, name, cancel)? {
+                    Some(CapturedBinding::Formal(_)) => "python.comprehension_formal_value_read",
+                    Some(CapturedBinding::Callable { .. }) => {
+                        "python.comprehension_callable_value_read"
+                    }
+                    _ => return Ok(false),
+                };
                 candidate.required = true;
                 Ok(true)
             }
-            None => Ok(false),
             Some(None) => Ok(true),
             Some(Some(_)) => {
                 candidate.syntax = "python.comprehension_value_read";
@@ -2137,22 +2176,13 @@ impl<'source> CaptureCache<'source> {
                 }
             }
             if let Some(callable) = locals.proof.written_local_callable(key) {
-                let static_dispatch = if outer {
+                let direct = if outer {
                     callable.captured_dispatch(reader, name.start_byte())
                 } else {
                     callable.direct_dispatch(self, name, cancel)?
                 };
-                let static_dispatch = if static_dispatch && self.possible_directives(cancel)? {
-                    if self.conditional_scope.is_none() {
-                        self.conditional_scope =
-                            Some(module_scope::ModuleBindings::build(self, root, cancel)?);
-                    }
-                    self.conditional_scope
-                        .as_ref()
-                        .is_some_and(|scope| scope.confirms_no_nonlocal_write(key))
-                } else {
-                    static_dispatch
-                };
+                let static_dispatch =
+                    direct && self.callable_has_no_nonlocal_write(root, key, cancel)?;
                 return Ok(Some(CapturedBinding::Callable {
                     start: callable.name_start,
                     static_dispatch,
@@ -2180,6 +2210,24 @@ impl<'source> CaptureCache<'source> {
             };
             outer = true;
         }
+    }
+
+    fn callable_has_no_nonlocal_write(
+        &mut self,
+        root: Node<'_>,
+        key: NameKey,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        if !self.possible_directives(cancel)? {
+            return Ok(true);
+        }
+        if self.conditional_scope.is_none() {
+            self.conditional_scope = Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+        }
+        Ok(self
+            .conditional_scope
+            .as_ref()
+            .is_some_and(|scope| scope.confirms_no_nonlocal_write(key)))
     }
 
     fn refine_captured_binding(
@@ -2676,21 +2724,33 @@ impl<'source> CaptureCache<'source> {
         let Some(scope) = self.conditional_scope.take() else {
             return Ok(None);
         };
-        let binding = match scope.callee_binding(self, node, role == StructuralRole::Call, cancel) {
-            Ok(None) if bare_callee => scope.visible_module_function(self, root, node, cancel),
-            result => result,
-        };
+        let for_call = role == StructuralRole::Call;
+        let binding = (|| -> Result<Option<(usize, bool)>, AdapterError> {
+            let ordinary = scope.callee_binding(self, node, for_call, cancel)?;
+            if ordinary.is_some() || !bare_callee {
+                return Ok(ordinary.map(|start| (start, false)));
+            }
+            if let Some(start) = scope.visible_module_function(self, root, node, cancel)? {
+                return Ok(Some((start, false)));
+            }
+            Ok(scope
+                .visible_decorated_callable(self, root, node, for_call, cancel)?
+                .map(|start| (start, true)))
+        })();
         self.conditional_scope = Some(scope);
-        let Some(start) = binding? else {
+        let Some((start, decorated)) = binding? else {
             return Ok(None);
         };
         match role {
             StructuralRole::Scope => Self::mark_scope_target(candidate, node, start),
             StructuralRole::Reference => candidate.syntax = "python.module_callable_read",
+            StructuralRole::Call if decorated => {
+                candidate.syntax = "python.module_call_unavailable"
+            }
             StructuralRole::Call => candidate.syntax = "python.declared_module_callable",
             _ => return Ok(None),
         }
-        candidate.required |= role != StructuralRole::Call;
+        candidate.required |= !for_call || decorated;
         Ok(Some(true))
     }
 

@@ -5133,6 +5133,21 @@ impl QueryPack {
                         retain(candidate)?;
                         continue;
                     }
+                    if role == StructuralRole::Call
+                        && candidate.syntax == "python.module_call_unavailable"
+                        && let Some(markers) = python_variables.written_decorated_call(
+                            input.tree.root_node(),
+                            capture.node,
+                            &mut candidate,
+                            input.cancellation,
+                        )?
+                    {
+                        for marker in markers {
+                            retain(marker)?;
+                        }
+                        retain(candidate)?;
+                        continue;
+                    }
                     if role == StructuralRole::Declaration
                         && let Some(export) = python_variables.written_module_export(
                             input.tree.root_node(),

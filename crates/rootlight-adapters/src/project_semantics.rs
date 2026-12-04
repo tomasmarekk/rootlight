@@ -3122,7 +3122,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             .and_modify(|previous| *previous = None)
                             .or_insert(Some(fact.span()));
                     } else if fact.kind() == SyntaxFactKind::Occurrence
-                        && fact.syntax_kind().as_str() == "python.qualified_call.call"
+                        && fact.syntax_kind().as_str()
+                            == rootlight_adapter_sdk::PYTHON_MODULE_MEMBER_CALL
                     {
                         python_member_calls.push(fact.span());
                     } else if fact.kind() == SyntaxFactKind::Signature
@@ -5354,7 +5355,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 }))
                             || fact.syntax_kind().as_str()
                                 == "python.module_context_read.reference"
-                            || label == "python.qualified_call.call"
+                            || matches!(
+                                label,
+                                "python.qualified_call.call"
+                                    | rootlight_adapter_sdk::PYTHON_MODULE_MEMBER_CALL
+                            )
                             || written_site_owner.is_some()
                             || nested_doctest_site;
                         let doctest_site =
@@ -6632,7 +6637,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 {
                     Some("python-computed-call-target-unavailable")
                 }
-                "python.qualified_call.call" if candidates.is_empty() => {
+                "python.qualified_call.call" | rootlight_adapter_sdk::PYTHON_MODULE_MEMBER_CALL
+                    if candidates.is_empty() =>
+                {
                     Some("python-qualified-call-target-unavailable")
                 }
                 "python.doctest_callee.call"
@@ -8459,12 +8466,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
             && occurrence.role == OccurrenceRole::CallSite
-            && occurrence.syntax_kind == "python.qualified_call.call"
-            && let Some(symbol) =
-                self.python_module_member_target(occurrence, definitions, import_targets)?
+            && occurrence.syntax_kind == rootlight_adapter_sdk::PYTHON_MODULE_MEMBER_CALL
         {
+            let target =
+                self.python_module_member_target(occurrence, definitions, import_targets)?;
             return Ok(ResolutionCandidates {
-                symbols: vec![symbol],
+                symbols: target.into_iter().collect(),
                 kind: ResolutionKind::Binding,
             });
         }

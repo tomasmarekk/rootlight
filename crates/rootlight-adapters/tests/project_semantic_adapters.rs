@@ -2862,6 +2862,225 @@ fn python_comprehension_calls_distinguish_parameter_reads_from_runtime_dispatch(
 }
 
 #[test]
+fn python_comprehension_calls_reach_their_own_written_local_callable() {
+    let source = concat!(
+        "def direct(values):\n",
+        "    def selected(item):\n        return item * 2\n",
+        "    return [selected(item) for item in values]\n",
+        "def wrapped(values):\n",
+        "    @decorate\n    def selected(item):\n        return item * 3\n",
+        "    return (selected(item + 1) for item in values)\n",
+    );
+    let project = ProjectFixture::new(
+        ["apply.py", "decoy.py"],
+        [source, "def selected(item):\n    return item\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&project);
+    let doc = output.document();
+    let file = project.sources[0].span().file();
+    for (expression, prefix, exact) in [
+        ("selected(item) for", "def direct", true),
+        ("selected(item + 1)", "def wrapped", false),
+    ] {
+        let container = source.find(prefix).unwrap();
+        let definition =
+            container + source[container..].find("def selected").unwrap() + "def ".len();
+        let use_start = source.find(expression).unwrap();
+        let width = "selected".len();
+        let at = |start, role| {
+            let sites = doc
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role && site.source.span() == span(file, start, start + width)
+                })
+                .collect::<Vec<_>>();
+            let [site] = sites.as_slice() else {
+                panic!("expected one {role:?} at {expression}")
+            };
+            *site
+        };
+        let binding = at(definition, OccurrenceRole::Definition);
+        let OccurrenceTarget::Resolved { symbol } = binding.target else {
+            panic!("expected the written local function identity")
+        };
+        let call = at(use_start, OccurrenceRole::CallSite);
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let effect = at(use_start, role);
+            assert_eq!(effect.enclosing, call.enclosing);
+            assert_eq!(effect.target, OccurrenceTarget::Resolved { symbol });
+        }
+        let edges = doc
+            .relations
+            .iter()
+            .filter(|edge| {
+                matches!(
+                    edge.predicate,
+                    RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                ) && edge.evidence.source.as_ref() == Some(&call.source)
+            })
+            .collect::<Vec<_>>();
+        if exact {
+            assert_eq!(call.target, OccurrenceTarget::Resolved { symbol });
+            assert_eq!(
+                edges
+                    .iter()
+                    .filter(|edge| edge.predicate == RelationPredicate::Calls
+                        && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(call.id)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol))
+                    .count(),
+                1
+            );
+        } else {
+            assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(edges.is_empty());
+        }
+    }
+}
+
+#[test]
+fn python_module_decorated_functions_keep_their_slot_without_claiming_dispatch() {
+    let source = concat!(
+        "from registry import decorator as wrap\n",
+        "@wrap\ndef configured(value):\n    return value * 2\n",
+        "answer = configured(3)\n",
+        "def evaluate():\n    return configured(5)\n",
+        "def shadow(configured):\n    return configured(7)\n",
+    );
+    let project = ProjectFixture::new(
+        ["application.py", "decoy.py"],
+        [source, "def configured(value):\n    return value\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&project);
+    let doc = output.document();
+    let file = project.sources[0].span().file();
+    let location = |start| span(file, start, start + "configured".len());
+    let definition = doc
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span()
+                    == location(source.find("def configured").unwrap() + "def ".len())
+        })
+        .unwrap();
+    let OccurrenceTarget::Resolved { symbol } = definition.target else {
+        panic!("expected a lexical definition for the decorated module slot")
+    };
+    for (expression, written_module_slot) in [
+        ("configured(3)", true),
+        ("configured(5)", true),
+        ("configured(7)", false),
+    ] {
+        let extent = location(source.find(expression).unwrap());
+        let at = |role| {
+            let sites = doc
+                .occurrences
+                .iter()
+                .filter(|site| site.role == role && site.source.span() == extent)
+                .collect::<Vec<_>>();
+            let [exact] = sites.as_slice() else {
+                panic!("expected one {role:?} at {expression}")
+            };
+            *exact
+        };
+        let call = at(OccurrenceRole::CallSite);
+        assert!(
+            matches!(call.target, OccurrenceTarget::Unresolved { .. }),
+            "{expression}"
+        );
+        assert!(
+            !doc.relations.iter().any(|edge| {
+                matches!(
+                    edge.predicate,
+                    RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                ) && edge.evidence.source.as_ref() == Some(&call.source)
+            }),
+            "{expression}"
+        );
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let effect = at(role);
+            let OccurrenceTarget::Resolved { symbol: target } = effect.target else {
+                panic!("expected the visible lexical slot at {expression}")
+            };
+            assert_eq!(effect.enclosing, call.enclosing);
+            assert_eq!(target == symbol, written_module_slot, "{expression}");
+        }
+    }
+}
+
+#[test]
+fn python_module_decorated_calls_reach_the_written_wrapper() {
+    for (factory, decorated, wrapper) in [
+        ("instrument", "calculate", "measure"),
+        ("record", "transform", "invoke"),
+    ] {
+        let source = format!(
+            "def {factory}(callback):\n    def {wrapper}(value):\n        return callback(value)\n    return {wrapper}\n\n@{factory}\ndef {decorated}(value):\n    return value * 2\n\ndef run():\n    return {decorated}(3)\n",
+        );
+        let decoy = format!("def {wrapper}(value):\n    return value\n");
+        let project = ProjectFixture::new(
+            ["application.py", "decoy.py"],
+            [source.as_str(), decoy.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&project);
+        let doc = output.document();
+        let file = project.sources[0].span().file();
+        let definition = |name: &str| {
+            let start = source.find(&format!("def {name}(")).unwrap() + "def ".len();
+            let occurrence = doc
+                .occurrences
+                .iter()
+                .find(|site| {
+                    site.role == OccurrenceRole::Definition
+                        && site.source.span() == span(file, start, start + name.len())
+                })
+                .unwrap();
+            let OccurrenceTarget::Resolved { symbol } = occurrence.target else {
+                panic!("expected a definition for {name}")
+            };
+            symbol
+        };
+        let start = source.find(&format!("{decorated}(3)")).unwrap();
+        let extent = span(file, start, start + decorated.len());
+        let calls = doc
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite && site.source.span() == extent)
+            .collect::<Vec<_>>();
+        let [call] = calls.as_slice() else {
+            panic!("expected one call site")
+        };
+        let wrapper = definition(wrapper);
+        assert_eq!(call.target, OccurrenceTarget::Resolved { symbol: wrapper });
+        assert!(doc.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.object == rootlight_ir::RelationEndpoint::Entity(wrapper)
+                && edge.evidence.source.as_ref() == Some(&call.source)
+        }));
+        let original = definition(decorated);
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let uses = doc
+                .occurrences
+                .iter()
+                .filter(|site| site.role == role && site.source.span() == extent)
+                .collect::<Vec<_>>();
+            let [use_site] = uses.as_slice() else {
+                panic!("expected one {role:?}")
+            };
+            assert_eq!(use_site.enclosing, call.enclosing);
+            assert_eq!(
+                use_site.target,
+                OccurrenceTarget::Resolved { symbol: original }
+            );
+        }
+    }
+}
+
+#[test]
 fn python_call_geometry_retains_parenthesized_and_computed_callees() {
     for (routine, registry, body) in [
         ("prepare", "table", "lambda value: value + 1"),

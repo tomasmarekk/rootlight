@@ -62,8 +62,13 @@ const GENERIC_ORIGIN_BEFORE: &str = "python.generic_origin_before.signature";
 const GENERIC_ORIGIN_AFTER: &str = "python.generic_origin_after.signature";
 const RETURNED_FUNCTION_CALL: &str = "python.returned_function.call";
 const DOCTEST_RETURNED_FUNCTION_CALL: &str = "python.doctest_returned_function.call";
+const DECORATED_RETURNED_FUNCTION: &str = "python.decorated_returned_function.call";
 const RETURNED_FUNCTION_BEFORE: &str = "python.returned_function_before.signature";
 const RETURNED_FUNCTION_AFTER: &str = "python.returned_function_after.signature";
+const DECORATOR_FACTORY_TARGET: &str = "python.decorator_factory_target.signature";
+
+/// A qualified call with an exact written import alias for its receiver.
+pub const PYTHON_MODULE_MEMBER_CALL: &str = "python.module_member_call.call";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -125,6 +130,15 @@ pub fn python_captured_callable_role(label: &str) -> Option<OccurrenceRole> {
             Some(OccurrenceRole::Read)
         }
         LOCAL_CALLABLE_CALL => Some(OccurrenceRole::CallSite),
+        _ => comprehension_callable_role(label),
+    }
+}
+
+fn comprehension_callable_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.comprehension_callable_read.reference" => Some(OccurrenceRole::Reference),
+        "python.comprehension_callable_value_read.reference" => Some(OccurrenceRole::Read),
+        "python.comprehension_local_callable.call" => Some(OccurrenceRole::CallSite),
         _ => None,
     }
 }
@@ -166,7 +180,7 @@ pub fn python_is_generic_origin_call(label: &str) -> bool {
 pub fn python_is_returned_function_call(label: &str) -> bool {
     matches!(
         label,
-        RETURNED_FUNCTION_CALL | DOCTEST_RETURNED_FUNCTION_CALL
+        RETURNED_FUNCTION_CALL | DOCTEST_RETURNED_FUNCTION_CALL | DECORATED_RETURNED_FUNCTION
     )
 }
 
@@ -287,6 +301,7 @@ pub fn is_python_scope_target_marker(fact: &SyntaxFact) -> bool {
                 | GENERIC_ORIGIN_AFTER
                 | RETURNED_FUNCTION_BEFORE
                 | RETURNED_FUNCTION_AFTER
+                | DECORATOR_FACTORY_TARGET
         )
 }
 
@@ -458,6 +473,7 @@ fn scope_targets<'src>(
                 let label = fact.syntax_kind().as_str();
                 comprehension_binding_role(label)
                     .or_else(|| comprehension_formal_role(label))
+                    .or_else(|| comprehension_callable_role(label))
                     .is_some()
             }));
     let has_module_bindings = expression_bindings
@@ -506,6 +522,7 @@ fn scope_targets<'src>(
     let mut class_methods = HashMap::new();
     let mut generic_origins = HashMap::new();
     let mut returned_functions = HashMap::new();
+    let mut decorator_factories = HashMap::new();
     let mut evaluation_boundaries = Vec::new();
     ids.try_reserve(facts.len())
         .map_err(|_| SinkError::AllocationFailed)?;
@@ -583,6 +600,15 @@ fn scope_targets<'src>(
             unique(
                 &mut returned_functions,
                 (span.file(), endpoint, before),
+                fact,
+            )?;
+        } else if has_returned_functions
+            && fact.kind() == SyntaxFactKind::Signature
+            && fact.syntax_kind().as_str() == DECORATOR_FACTORY_TARGET
+        {
+            unique(
+                &mut decorator_factories,
+                (span.file(), span.end_byte()),
                 fact,
             )?;
         } else if has_module_callables
@@ -856,16 +882,18 @@ fn scope_targets<'src>(
             continue;
         }
         let comprehension_formal = formal && comprehension_formal_role(label).is_some();
+        let comprehension_callable = callable && comprehension_callable_role(label).is_some();
         let anonymous = comprehension.is_some()
             || function_binding.is_some()
             || module_binding.is_some()
             || doctest.is_some()
-            || comprehension_formal;
+            || comprehension_formal
+            || comprehension_callable;
         let Some(destination) = owner(&ids, declaration, anonymous, cancel)? else {
             continue;
         };
         let mut current = owner(&ids, fact, anonymous, cancel)?;
-        if comprehension_formal {
+        if comprehension_formal || comprehension_callable {
             let mut reader = scopes
                 .as_ref()
                 .and_then(|scopes| scopes.evaluation_owner(current.map(SyntaxFact::local_id), span))
@@ -879,6 +907,10 @@ fn scope_targets<'src>(
             if reader.is_some_and(|scope| scope.local_id() == destination.local_id())
                 && destination.syntax_kind().as_str() == "python.function.declaration"
                 && inside_function_body(&boundaries_by_scope, destination, span)
+                && (!comprehension_callable
+                    || inside_function_body(&boundaries_by_scope, destination, binding))
+                && (role != OccurrenceRole::CallSite
+                    || declaration.span().end_byte() <= span.start_byte())
             {
                 unique(
                     &mut targets,
@@ -1246,9 +1278,6 @@ fn scope_targets<'src>(
         }) {
             cancel.check()?;
             let span = call.span();
-            let Some((head, _)) = text(span)?.split_once('(') else {
-                continue;
-            };
             let before = returned_functions.get(&(span.file(), span.end_byte(), true));
             let after = returned_functions.get(&(span.file(), span.start_byte(), false));
             let endpoint = match (before, after) {
@@ -1277,7 +1306,37 @@ fn scope_targets<'src>(
             let Some(Some(factory_name)) = functions.get(&factory.local_id()) else {
                 continue;
             };
-            if text(factory_name.span())? == head.trim_end()
+            let factory_spelling = text(factory_name.span())?;
+            let matches_factory = if call.syntax_kind().as_str() == DECORATED_RETURNED_FUNCTION {
+                let Some(Some(marker)) = decorator_factories.get(&(span.file(), span.end_byte()))
+                else {
+                    continue;
+                };
+                let Some(Some((declared, written))) = targets.get(&(span, OccurrenceRole::Read))
+                else {
+                    continue;
+                };
+                let (Some(decorated), Some(original_name)) = (ids.get(declared), ids.get(written))
+                else {
+                    continue;
+                };
+                let Ok(decorator) = SourceSpan::new(
+                    span.file(),
+                    marker.span().start_byte(),
+                    decorated.span().start_byte(),
+                ) else {
+                    continue;
+                };
+                decorated.syntax_kind().as_str() == "python.function.declaration"
+                    && decorated.span().file() == span.file()
+                    && text(original_name.span())? == text(span)?
+                    && text(decorator)?.trim_end() == factory_spelling
+            } else {
+                text(span)?
+                    .split_once('(')
+                    .is_some_and(|(head, _)| head.trim_end() == factory_spelling)
+            };
+            if matches_factory
                 && owner(&ids, factory, false, cancel)?
                     .is_some_and(|module| module.kind() == SyntaxFactKind::Module)
             {

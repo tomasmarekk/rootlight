@@ -457,6 +457,180 @@ fn python_supplemental_import_recovery_uses_the_retained_generation_quota() {
     assert_eq!(edge.object, RelationEndpoint::Entity(target));
 }
 
+#[test]
+fn python_module_member_calls_recover_across_source_partitions() {
+    let fixture = TempDir::new().unwrap();
+    let source = concat!(
+        "from instruments import readings as provider\n",
+        "latest = provider.measure()\n",
+        "def configure():\n    return provider.Sensor()\n",
+        "def shadow(provider):\n    return provider.measure(5)\n",
+    );
+    let files = [
+        ("consumer.py", source),
+        ("foreign.py", "def measure():\n    return 17\n"),
+        ("instruments/__init__.py", ""),
+        (
+            "instruments/readings.py",
+            "def measure():\n    return 11\nclass Sensor:\n    pass\n",
+        ),
+    ];
+    write_language_fixture(fixture.path(), &files);
+    let mut service = FirstSliceService::new(2).unwrap();
+    let receipt = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    let native = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let inputs: Vec<_> = files
+        .iter()
+        .map(|(path, text)| {
+            let file = native
+                .document()
+                .files
+                .iter()
+                .find(|file| file.path == *path)
+                .unwrap();
+            FirstSliceProjectInput {
+                file: file.id,
+                path,
+                content_hash: file.content_hash,
+                source: text.as_bytes(),
+                generated: false,
+                origins: &[],
+            }
+        })
+        .collect();
+    let analyzer = SourceBackedPythonProjectAnalyzer {
+        calls: AtomicUsize::new(0),
+    };
+    let analyze = |inputs: &[FirstSliceProjectInput<'_>]| {
+        analyzer
+            .analyze(
+                FirstSliceProjectAnalysisRequest {
+                    repository: receipt.repository,
+                    generation: receipt.generation,
+                    language: "python",
+                    build_context: first_slice_build_context(),
+                    context_manifest: b"python-module-member-recovery",
+                    inputs,
+                    typescript_routes: None,
+                },
+                &deadline(),
+            )
+            .unwrap()
+    };
+    let mut retained = analyze(&inputs[..2]);
+    retained
+        .append_partition(analyze(&inputs[2..]).into_parts().0.remove(0), true)
+        .unwrap();
+    let original = retained.documents[0]
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == rootlight_adapter_sdk::PYTHON_MODULE_MEMBER_CALL)
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(original.len(), 2);
+    assert!(
+        original
+            .iter()
+            .all(|site| matches!(site.target, OccurrenceTarget::Unresolved { .. }))
+    );
+    let supplemental = analyze(&inputs).into_parts().0.remove(0);
+    retained
+        .append_supplemental_relations(supplemental, true)
+        .unwrap();
+    let document = retained.into_parts().0.remove(0);
+    for (expression, head, name, kind) in [
+        (
+            "provider.measure()",
+            "provider.measure",
+            "measure",
+            EntityKind::Function,
+        ),
+        (
+            "provider.Sensor()",
+            "provider.Sensor",
+            "Sensor",
+            EntityKind::Class,
+        ),
+    ] {
+        let start = source.find(expression).unwrap() as u64;
+        let span = SourceSpan::new(inputs[0].file, start, start + head.len() as u64).unwrap();
+        let target = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == kind
+                    && entity.canonical_name == name
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span().file() == inputs[3].file)
+            })
+            .unwrap()
+            .id;
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite && site.source.span() == span)
+            .collect::<Vec<_>>();
+        let [call] = sites.as_slice() else {
+            panic!("expected one retained call at {expression}")
+        };
+        assert_eq!(
+            call.target,
+            OccurrenceTarget::Resolved { symbol: target },
+            "{expression}"
+        );
+        let previous = original
+            .iter()
+            .find(|site| site.source.span() == span)
+            .unwrap();
+        assert_eq!(call.enclosing, previous.enclosing);
+        assert_ne!(call.id, previous.id);
+        let edges = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&call.source)
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            edges
+                .iter()
+                .all(|edge| edge.object == RelationEndpoint::Entity(target)
+                    && edge.subject != RelationEndpoint::Occurrence(previous.id))
+        );
+        assert_eq!(
+            edges
+                .iter()
+                .filter(|edge| edge.subject == RelationEndpoint::Occurrence(call.id))
+                .count(),
+            1
+        );
+    }
+    let negative = source.find("provider.measure(5)").unwrap() as u64;
+    let site = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::CallSite && site.source.span().start_byte() == negative
+        })
+        .unwrap();
+    assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    assert!(
+        !document
+            .relations
+            .iter()
+            .any(|edge| edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&site.source))
+    );
+}
+
 fn assert_python_local_read_targets(
     document: &rootlight_ir::NormalizedIrDocument,
     raw: &[u8],

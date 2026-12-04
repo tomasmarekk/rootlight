@@ -103,6 +103,7 @@ impl CaptureCache<'_> {
         if !safe {
             return Ok(None);
         }
+        candidate.syntax = "python.module_member_call";
         candidate.required = true;
         Ok(Some(QueryCandidate {
             start,

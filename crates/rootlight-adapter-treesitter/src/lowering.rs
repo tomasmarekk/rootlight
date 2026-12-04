@@ -6262,8 +6262,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             fact.syntax_kind().as_str(),
                         )
                         .is_some();
-                        let python_qualified_call =
-                            fact.syntax_kind().as_str() == "python.qualified_call.call";
+                        let python_qualified_call = matches!(
+                            fact.syntax_kind().as_str(),
+                            "python.qualified_call.call"
+                                | rootlight_adapter_sdk::PYTHON_MODULE_MEMBER_CALL
+                        );
                         let formal_effect = python_parameters::certified(fact)
                             || python_parameters::assignment_write(fact);
                         let owner = if module_callable
@@ -20015,7 +20018,10 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     ) {
         return Some("python-doctest-namespace-binding-unavailable");
     }
-    if fact.syntax_kind().as_str() == "python.qualified_call.call" {
+    if matches!(
+        fact.syntax_kind().as_str(),
+        "python.qualified_call.call" | rootlight_adapter_sdk::PYTHON_MODULE_MEMBER_CALL
+    ) {
         return Some("python-qualified-call-target-unavailable");
     }
     if javascript_const_receivers::required(fact) {

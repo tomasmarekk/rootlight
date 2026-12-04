@@ -113,8 +113,15 @@ struct WrittenCallable {
     generic: bool,
     function: bool,
     returned_function: Option<Range<usize>>,
-    decorated_class: bool,
+    decorated: bool,
+    decorator: Option<WrittenDecorator>,
     plain_generic_class: bool,
+}
+
+#[derive(Clone, Copy)]
+struct WrittenDecorator {
+    key: NameKey,
+    start: usize,
 }
 
 struct WrittenImport {
@@ -418,7 +425,7 @@ impl ModuleBindings {
         let Some(callable) = self.callables.get(&key).filter(|callable| {
             unique
                 && (for_call || !callable.generic || in_class_base)
-                && (!callable.decorated_class || in_class_base)
+                && (!callable.decorated || in_class_base && !callable.function)
         }) else {
             return Ok(None);
         };
@@ -454,7 +461,7 @@ impl ModuleBindings {
         let Some(function) = self
             .callables
             .get(&key)
-            .filter(|item| item.function && self.unique_written_name(key))
+            .filter(|item| item.function && !item.decorated && self.unique_written_name(key))
         else {
             return Ok(None);
         };
@@ -468,6 +475,63 @@ impl ModuleBindings {
         Ok(matches!(slot, Some(ModuleSlot::Written(_))).then_some(start))
     }
 
+    pub(super) fn visible_decorated_callable(
+        &self,
+        cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
+        site: Node<'_>,
+        for_call: bool,
+        cancel: &Cancellation,
+    ) -> Result<Option<usize>, AdapterError> {
+        let Some(key) = cache.key(site, cancel)? else {
+            return Ok(None);
+        };
+        let Some(callable) = self.callables.get(&key).filter(|item| {
+            item.decorated && (!for_call || item.function) && self.unique_written_name(key)
+        }) else {
+            return Ok(None);
+        };
+        if callable.declaration_end > site.start_byte()
+            && cache.local_owner(site, cancel)?.is_none()
+        {
+            return Ok(None);
+        }
+        let start = callable.name_start;
+        let slot = Self::visible_module_binding(cache, root, site, key, start, true, cancel)?;
+        Ok(matches!(slot, Some(ModuleSlot::Written(_))).then_some(start))
+    }
+
+    pub(super) fn decorated_wrapper(
+        &self,
+        cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
+        site: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<(Range<usize>, usize)>, AdapterError> {
+        let Some(key) = cache.key(site, cancel)? else {
+            return Ok(None);
+        };
+        let Some(decorator) = self.callables.get(&key).and_then(|item| item.decorator) else {
+            return Ok(None);
+        };
+        let Some(factory) = self.callables.get(&decorator.key) else {
+            return Ok(None);
+        };
+        if !factory.function
+            || factory.decorated
+            || self.has_attribute_write(key)
+            || factory.declaration_end > decorator.start
+            || self
+                .visible_decorated_callable(cache, root, site, true, cancel)?
+                .is_none()
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .returned_function(decorator.key)
+            .map(|nested| (nested, decorator.start)))
+    }
+
     pub(super) fn returned_function(&self, key: NameKey) -> Option<Range<usize>> {
         (self.unique_written_name(key) && !self.has_attribute_write(key)).then_some(())?;
         self.callables.get(&key)?.returned_function.clone()
@@ -478,7 +542,7 @@ impl ModuleBindings {
             && self
                 .callables
                 .get(&key)
-                .is_some_and(|item| item.name_start == start && !item.decorated_class)
+                .is_some_and(|item| item.name_start == start && !item.decorated)
     }
 
     pub(super) fn member_written(&self, receiver: NameKey, member: NameKey) -> bool {
@@ -629,7 +693,7 @@ impl ModuleBindings {
     pub(super) fn knows_callable(&self, key: NameKey) -> bool {
         self.is_unique(key)
             && self.callables.get(&key).is_some_and(|callable| {
-                !callable.decorated_class && (!self.copied_namespace || !callable.generic)
+                !callable.decorated && (!self.copied_namespace || !callable.generic)
             })
     }
 
@@ -653,6 +717,12 @@ impl ModuleBindings {
     pub(super) fn written_local_callable(&self, key: NameKey) -> Option<WrittenLocalCallable> {
         self.unique_written_name(key).then_some(())?;
         self.local.as_ref()?.callables.get(&key).copied()
+    }
+
+    pub(super) fn local_binding_is_not_deleted(&self, key: NameKey) -> bool {
+        self.local
+            .as_ref()
+            .is_some_and(|local| !local.deleted.contains(&key))
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -1309,7 +1379,6 @@ impl ModuleBindings {
             return Ok(());
         }
         let class = declaration.kind() == "class_definition";
-        let decorated_class = decorated && class;
         let generic = declaration.child_by_field_name("type_parameters").is_some();
         let plain_generic_class = if class
             && !decorated
@@ -1324,13 +1393,33 @@ impl ModuleBindings {
         } else {
             false
         };
-        if (!decorated || decorated_class)
-            && let Some(key) = cache.key(name, cancel)?
-        {
-            let returned_function = if class {
+        if let Some(key) = cache.key(name, cancel)? {
+            let returned_function = if class || decorated {
                 None
             } else {
                 returned_binding(cache, declaration, cancel)?
+            };
+            let decorator = if decorated && !class {
+                let mut cursor = parent.walk();
+                let mut decorators = parent
+                    .named_children(&mut cursor)
+                    .filter(|child| child.kind() == "decorator");
+                if let Some(first) = decorators.next()
+                    && decorators.next().is_none()
+                    && let Some(binder) = first
+                        .named_child(0)
+                        .filter(|node| node.kind() == "identifier")
+                    && let Some(key) = cache.key(binder, cancel)?
+                {
+                    Some(WrittenDecorator {
+                        key,
+                        start: binder.start_byte(),
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
             };
             self.callables
                 .try_reserve(1)
@@ -1343,7 +1432,8 @@ impl ModuleBindings {
                     generic,
                     function: !class,
                     returned_function,
-                    decorated_class,
+                    decorated,
+                    decorator,
                     plain_generic_class,
                 },
             );

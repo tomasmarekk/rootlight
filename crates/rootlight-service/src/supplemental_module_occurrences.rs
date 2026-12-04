@@ -87,6 +87,15 @@ fn typescript_call_site(site: &OccurrenceRecord) -> bool {
     site.role == OccurrenceRole::CallSite && site.syntax_kind == "typescript.call.call"
 }
 
+fn python_module_member_call(site: &OccurrenceRecord) -> bool {
+    site.role == OccurrenceRole::CallSite
+        && site.syntax_kind == rootlight_adapter_sdk::PYTHON_MODULE_MEMBER_CALL
+}
+
+fn recoverable_call_site(site: &OccurrenceRecord) -> bool {
+    typescript_call_site(site) || python_module_member_call(site)
+}
+
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum SiteGroup {
     Binding,
@@ -134,10 +143,10 @@ pub(super) fn capture(
     for site in &document.occurrences {
         check_cancellation(cancellation)?;
         if module_field(site) && targets(site).is_some()
-            || ((typescript_body_binding(site) || typescript_call_site(site))
+            || ((typescript_body_binding(site) || recoverable_call_site(site))
                 && matches!(site.target, OccurrenceTarget::Resolved { .. }))
         {
-            let group = if typescript_call_site(site) {
+            let group = if recoverable_call_site(site) {
                 SiteGroup::Call
             } else {
                 SiteGroup::Binding
@@ -360,6 +369,11 @@ impl Custody<'_> {
                     | EntityKind::Interface
                     | EntityKind::TypeAlias
             ),
+            OccurrenceRole::CallSite if python_module_member_call(site) => {
+                matches!(entity.kind, EntityKind::Function | EntityKind::Class)
+                    && matches!(entity.container, Some(ContainerRef::Entity(module))
+                        if unique(&self.primary.entities, &module).is_some_and(|module| module.kind == EntityKind::Module))
+            }
             OccurrenceRole::Reference | OccurrenceRole::CallSite => {
                 entity.kind == EntityKind::Function
             }
@@ -454,6 +468,34 @@ impl Custody<'_> {
         expected.id = derive_relation_record_id(&expected).ok()?;
         (**edge == expected && unique(&self.primary.relations, &edge.id) == Some(*edge))
             .then_some(*edge)
+    }
+
+    fn retired_python_call_edge(
+        &self,
+        old: &OccurrenceRecord,
+        relation: &RelationRecord,
+    ) -> Result<Option<&RelationRecord>, ()> {
+        let owner = old.enclosing.ok_or(())?;
+        if self
+            .primary
+            .owner_calls
+            .contains_key(&(old.source.span(), owner))
+            && !self.retained_owner_call(old, relation)
+        {
+            return Err(());
+        }
+        let Some(edges) = self.primary.edges.get(&old.id) else {
+            return Ok(None);
+        };
+        let [edge] = edges.as_slice() else {
+            return Err(());
+        };
+        let mut expected = relation.clone();
+        expected.subject = RelationEndpoint::Occurrence(old.id);
+        expected.id = derive_relation_record_id(&expected).map_err(|_| ())?;
+        (**edge == expected && unique(&self.primary.relations, &edge.id) == Some(*edge))
+            .then_some(Some(*edge))
+            .ok_or(())
     }
 
     fn source(&self, source: &SourceRef) -> bool {
@@ -613,7 +655,7 @@ pub(super) fn prepare(
     let mut call_spans = BTreeSet::new();
     for site in &supplemental.occurrences {
         check_cancellation(cancellation)?;
-        if typescript_call_site(site) {
+        if recoverable_call_site(site) {
             call_spans.insert(site.source.span());
         }
     }
@@ -672,7 +714,7 @@ pub(super) fn prepare(
             };
             if !matches!(old.target, OccurrenceTarget::Unresolved { .. })
                 || !custody.imported_binding_target(new)
-                || (call && (!typescript_call_site(new) || old.confidence != new.confidence))
+                || (call && (!recoverable_call_site(new) || old.confidence != new.confidence))
             {
                 continue;
             }
@@ -787,7 +829,16 @@ pub(super) fn prepare(
                     valid = false;
                     break;
                 }
-                if call && !custody.retained_owner_call(site, relation) {
+                if python_module_member_call(site) {
+                    match custody.retired_python_call_edge(primary_group[0], relation) {
+                        Ok(Some(edge)) => replaced_edges.push(edge.clone()),
+                        Ok(None) => {}
+                        Err(()) => {
+                            valid = false;
+                            break;
+                        }
+                    }
+                } else if call && !custody.retained_owner_call(site, relation) {
                     let Some(edge) = custody.retained_site_call(primary_group[0], site, relation)
                     else {
                         valid = false;
@@ -820,10 +871,12 @@ pub(super) fn prepare(
         }
         removed.relations.extend(replaced_edges);
         added.relations.extend(edges);
-        if imported {
+        if imported && !python_module_member_call(incoming[0]) {
             continue;
         }
-        let detail = if incoming[0].syntax_kind.ends_with("import_name.reference") {
+        let detail = if python_module_member_call(incoming[0]) {
+            "python-qualified-call-target-unavailable"
+        } else if incoming[0].syntax_kind.ends_with("import_name.reference") {
             "ecmascript-import-name-target-unavailable"
         } else {
             "ecmascript-export-target-unavailable"
