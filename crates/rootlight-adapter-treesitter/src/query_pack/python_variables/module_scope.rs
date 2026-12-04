@@ -1742,9 +1742,12 @@ mod tests {
             let cancel = Cancellation::new();
             let mut cache = CaptureCache::new(source.as_bytes(), 16_384, true);
             let scope = ModuleBindings::build(&mut cache, root, &cancel).unwrap();
+            let expected = qualified.then(|| source.find("def route(").unwrap() + "def ".len());
             assert_eq!(
-                scope.declares_callee(&mut cache, name, &cancel).unwrap(),
-                qualified,
+                scope
+                    .callee_binding(&mut cache, name, true, &cancel)
+                    .unwrap(),
+                expected,
                 "{source}"
             );
         }
