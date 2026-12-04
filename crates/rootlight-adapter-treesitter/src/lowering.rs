@@ -6208,8 +6208,15 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     .or(glsl_owner)
                     .or_else(|| {
                         if self.request.language().as_str() == "python"
-                            && let Some(owner) =
-                                entity_plan.python_scopes.call_owner(fact.local_id())
+                            && matches!(
+                                role,
+                                OccurrenceRole::CallSite
+                                    | OccurrenceRole::Read
+                                    | OccurrenceRole::Reference
+                            )
+                            && let Some(owner) = entity_plan
+                                .python_scopes
+                                .written_site_owner(fact.local_id())
                             && let Some(entity) = owner
                                 .or(entity_plan.python_file_module)
                                 .and_then(|id| materialized.get(&id))

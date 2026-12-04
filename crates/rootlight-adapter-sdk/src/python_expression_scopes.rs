@@ -15,6 +15,8 @@ const DOCTEST_BODY: &str = "python.doctest_body.scope_type";
 pub(crate) const DOCTEST_NAMESPACE: &str = "python.doctest_namespace.declaration";
 pub(crate) const DOCTEST_FUNCTION: &str = "python.doctest_function.declaration";
 const DOCTEST_FUNCTION_SCOPE_NAME: &str = "python.doctest_function_scope_name.definition";
+const WRITTEN_NAME_LOAD: &str = "python.written_name_load.reference";
+const IDENTIFIER_REFERENCE: &str = "python.identifier.reference";
 
 /// The lexical container and source-order identity of an anonymous expression.
 pub struct PythonExpressionScope {
@@ -32,6 +34,7 @@ pub struct PythonExpressionScopes {
     anonymous: BTreeMap<u64, PythonExpressionScope>,
     calls: BTreeMap<u64, Option<u64>>,
     doctest_functions: BTreeMap<u64, [u8; 32]>,
+    name_owners: BTreeMap<u64, Option<u64>>,
 }
 
 impl PythonExpressionScopes {
@@ -49,6 +52,12 @@ impl PythonExpressionScopes {
     /// An admitted site with no local owner belongs to the file module.
     pub fn call_owner(&self, id: u64) -> Option<Option<u64>> {
         self.calls.get(&id).copied()
+    }
+
+    /// Return the witnessed owner of a written call or ordinary name use.
+    pub fn written_site_owner(&self, id: u64) -> Option<Option<u64>> {
+        self.call_owner(id)
+            .or_else(|| self.name_owners.get(&id).copied())
     }
 
     /// Identify a written function body independently of its transcript binding.
@@ -167,7 +176,7 @@ pub fn python_expression_scopes<'a>(
     collect_scopes(facts, false, cancellation)
 }
 
-/// Resolve expression scopes and the evaluation owners of ordinary Python calls.
+/// Resolve expression scopes and evaluation owners of ordinary written uses.
 ///
 /// # Errors
 /// Returns cancellation, allocation, or counter overflow errors.
@@ -188,9 +197,13 @@ fn collect_scopes<'a>(
     let mut anonymous = Vec::new();
     let mut calls = Vec::new();
     let mut doctest_names = Vec::new();
+    let mut has_written_names = false;
     for fact in facts {
         cancellation.check()?;
         by_id.insert(fact.local_id(), fact);
+        has_written_names |= include_calls
+            && fact.kind() == SyntaxFactKind::Occurrence
+            && fact.syntax_kind().as_str() == WRITTEN_NAME_LOAD;
         if fact.kind() == SyntaxFactKind::Declaration
             && is_python_anonymous_scope(fact.syntax_kind().as_str())
         {
@@ -218,7 +231,7 @@ fn collect_scopes<'a>(
             calls.push(fact);
         }
     }
-    if anonymous.is_empty() && calls.is_empty() && doctest_names.is_empty() {
+    if anonymous.is_empty() && calls.is_empty() && doctest_names.is_empty() && !has_written_names {
         return Ok(PythonExpressionScopes::default());
     }
     for marker in by_id.values().filter(|fact| {
@@ -340,9 +353,37 @@ fn collect_scopes<'a>(
             .ok_or(SinkError::AccountingOverflow)?;
         doctest_functions.insert(declaration.local_id(), identity);
     }
+    let mut name_owners = BTreeMap::new();
+    if has_written_names {
+        let mut witnessed_spans = BTreeMap::new();
+        for read in by_id.values().filter(|fact| {
+            fact.kind() == SyntaxFactKind::Occurrence
+                && fact.syntax_kind().as_str() == WRITTEN_NAME_LOAD
+        }) {
+            cancellation.check()?;
+            let owner = lexical_parent(read, &by_id, &boundaries, cancellation)?;
+            witnessed_spans
+                .entry(read.span())
+                .and_modify(|previous| *previous = None)
+                .or_insert(owner);
+            if let Some(owner) = owner {
+                name_owners.insert(read.local_id(), owner);
+            }
+        }
+        for reference in by_id.values().filter(|fact| {
+            fact.kind() == SyntaxFactKind::Occurrence
+                && fact.syntax_kind().as_str() == IDENTIFIER_REFERENCE
+        }) {
+            cancellation.check()?;
+            if let Some(owner) = witnessed_spans.get(&reference.span()).copied().flatten() {
+                name_owners.insert(reference.local_id(), owner);
+            }
+        }
+    }
     Ok(PythonExpressionScopes {
         anonymous: scopes,
         calls: call_owners,
         doctest_functions,
+        name_owners,
     })
 }

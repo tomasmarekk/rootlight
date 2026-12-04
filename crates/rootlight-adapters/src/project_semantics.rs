@@ -5222,9 +5222,15 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             });
                         let label = fact.syntax_kind().as_str();
                         let nested_doctest_site = label.starts_with("python.doctest_nested_");
-                        let written_call_owner =
-                            python_scopes.call_owner(fact.local_id()).filter(|owner| {
-                                owner.is_none_or(|id| declaration_kinds.contains_key(&id))
+                        let written_site_owner = python_scopes
+                            .written_site_owner(fact.local_id())
+                            .filter(|owner| {
+                                matches!(
+                                    role,
+                                    OccurrenceRole::CallSite
+                                        | OccurrenceRole::Read
+                                        | OccurrenceRole::Reference
+                                ) && owner.is_none_or(|id| declaration_kinds.contains_key(&id))
                             });
                         let python_written_owner = scoped_module_binding
                             || python_lexical_import
@@ -5247,7 +5253,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             || fact.syntax_kind().as_str()
                                 == "python.module_context_read.reference"
                             || label == "python.qualified_call.call"
-                            || written_call_owner.is_some()
+                            || written_site_owner.is_some()
                             || nested_doctest_site;
                         let doctest_site =
                             rootlight_adapter_sdk::python_doctest_binding_role(label).is_some()
@@ -5272,7 +5278,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         } else {
                             None
                         };
-                        let enclosing_declaration = if let Some(owner) = written_call_owner {
+                        let enclosing_declaration = if let Some(owner) = written_site_owner {
                             owner
                         } else if doctest_owner.is_some() {
                             doctest_owner

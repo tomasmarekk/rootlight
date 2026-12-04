@@ -889,6 +889,77 @@ fn deep_python_doctest_formals_stay_with_the_documented_function() {
 }
 
 #[test]
+fn deep_python_written_name_effects_use_their_evaluation_scope() {
+    let fixture = TempDir::new().unwrap();
+    let source = concat!(
+        "selector = bool\n",
+        "class Pipeline:\n",
+        "    def update(self, prepare=hex):\n",
+        "        converted = str\n",
+        "        return converted\n",
+        "if available:\n",
+        "    selector = tuple\n",
+    );
+    write_language_fixture(fixture.path(), &[("written_names.py", source)]);
+    let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {
+        calls: AtomicUsize::new(0),
+    });
+    let mut service = FirstSliceService::new_with_storage(
+        2,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(analyzer.clone()),
+    )
+    .unwrap();
+    let receipt = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert_eq!(analyzer.calls.load(Ordering::Relaxed), 1);
+    assert!(
+        receipt
+            .diagnostics
+            .iter()
+            .all(|item| !item.code.ends_with("-fallback"))
+    );
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    for (name, kind, owner_name) in [
+        ("bool", EntityKind::Module, None),
+        ("hex", EntityKind::Class, Some("Pipeline")),
+        ("str", EntityKind::Method, Some("update")),
+        ("tuple", EntityKind::Module, None),
+    ] {
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == kind && owner_name.is_none_or(|name| entity.canonical_name == name)
+            })
+            .unwrap();
+        let start = source.find(name).unwrap() as u64;
+        let end = start + name.len() as u64;
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == end
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("one {role:?} for {name}");
+            };
+            assert_eq!(site.enclosing, Some(owner.id), "{role:?} for {name}");
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        }
+    }
+}
+
+#[test]
 fn deep_python_qualified_calls_require_a_receiver_target() {
     let fixture = TempDir::new().unwrap();
     let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {

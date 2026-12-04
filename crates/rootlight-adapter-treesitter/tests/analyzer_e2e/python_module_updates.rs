@@ -2910,6 +2910,70 @@ fn python_doctest_formal_reads_choose_the_function_slot() {
 }
 
 #[test]
+fn python_written_name_effects_use_their_evaluation_scope() {
+    let text = concat!(
+        "default_factory = bool\n",
+        "class Pipeline:\n",
+        "    factory = tuple\n",
+        "    def execute(self, prepare=hex):\n",
+        "        converted = str\n",
+        "        return list\n",
+        "if enabled:\n",
+        "    alternative = int\n",
+    );
+    let analyzed = output(text.as_bytes());
+    let document = analyzed.document();
+    let module = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module)
+        .unwrap();
+    let class = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == "Pipeline")
+        .unwrap();
+    let method = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "execute")
+        .unwrap();
+    for (name, owner) in [
+        ("bool", module),
+        ("tuple", class),
+        ("hex", class),
+        ("str", method),
+        ("list", method),
+        ("int", module),
+    ] {
+        let start = text.find(name).unwrap() as u64;
+        let end = start + name.len() as u64;
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == end
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("one {role:?} for {name}");
+            };
+            assert_eq!(site.enclosing, Some(owner.id), "{role:?} for {name}");
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(document.relations.iter().all(|edge| {
+                !matches!(
+                    edge.predicate,
+                    RelationPredicate::Reads | RelationPredicate::RefersTo
+                ) || edge.evidence.source.as_ref() != Some(&site.source)
+            }));
+        }
+    }
+}
+
+#[test]
 fn python_doctest_written_function_formals_survive_rebinding_and_decoration() {
     let text = concat!(
         "def demonstrate():\n",
