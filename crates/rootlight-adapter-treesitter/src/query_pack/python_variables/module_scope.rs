@@ -94,6 +94,7 @@ enum Target {
     InitializedAssignment(usize),
     PlainAssignment(usize),
     AnnotationOnly,
+    Import(usize),
     AugmentedAssignment,
     ContextAssignment(usize),
     Iteration,
@@ -753,6 +754,7 @@ impl ModuleBindings {
                     if let Target::InitializedAssignment(end)
                     | Target::PlainAssignment(end)
                     | Target::ContextAssignment(end)
+                    | Target::Import(end)
                     | Target::Walrus(end) = target
                     {
                         local
@@ -810,6 +812,7 @@ impl ModuleBindings {
                         Target::Assignment
                             | Target::InitializedAssignment(_)
                             | Target::PlainAssignment(_)
+                            | Target::Import(_)
                             | Target::AnnotationOnly
                             | Target::AugmentedAssignment
                             | Target::ContextAssignment(_)
@@ -1290,18 +1293,18 @@ impl ModuleBindings {
         node: Node<'_>,
         cancel: &Cancellation,
     ) -> Result<(), AdapterError> {
+        let target = if node.kind() == "future_import_statement" {
+            Target::Ordinary
+        } else {
+            Target::Import(node.end_byte())
+        };
         let mut names = node.walk();
         for name in node.children_by_field_name("name", &mut names) {
             if !cache.step(cancel)? {
                 return Ok(());
             }
-            let binder = match name.kind() {
-                "aliased_import" => name.child_by_field_name("alias"),
-                "dotted_name" => name.named_child(0),
-                _ => None,
-            };
-            if let Some(binder) = binder {
-                self.name(cache, binder, Target::Ordinary, cancel)?;
+            if let Some(binder) = super::super::python_import_binder(name) {
+                self.name(cache, binder, target, cancel)?;
             } else {
                 self.unknown = true;
             }

@@ -8194,6 +8194,106 @@ fn python_exception_effects_keep_the_handler_owner_and_written_alias() {
 }
 
 #[test]
+fn python_function_import_bindings_do_not_adopt_other_project_callables() {
+    let source = concat!(
+        "def setup():\n",
+        "    from external import factory as select\n",
+        "    def execute():\n",
+        "        return select('item')\n",
+        "    return execute\n",
+    );
+    let project = ProjectFixture::new(
+        ["runner.py", "other.py"],
+        [source, "def select(value):\n    return value\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&project);
+    let doc = output.document();
+    let file = project.sources[0].span().file();
+    let binder = source.find("as select").unwrap() + "as ".len();
+    let call = source.find("select('item')").unwrap();
+    let locations = |start, role| {
+        doc.occurrences
+            .iter()
+            .filter(|site| {
+                site.role == role && site.source.span() == span(file, start, start + "select".len())
+            })
+            .collect::<Vec<_>>()
+    };
+    let written = locations(binder, OccurrenceRole::Definition);
+    let [definition] = written.as_slice() else {
+        panic!("expected unique written import slot")
+    };
+    let OccurrenceTarget::Resolved { symbol: target } = definition.target else {
+        panic!("written import slot has no lexical symbol")
+    };
+    let symbol = |name| {
+        doc.entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == name)
+            .unwrap()
+            .id
+    };
+    let setup = symbol("setup");
+    let execute = symbol("execute");
+    assert!(doc.entities.iter().any(|entity| {
+        entity.id == target
+            && entity.kind == EntityKind::Variable
+            && entity.container == Some(rootlight_ir::ContainerRef::Entity(setup))
+    }));
+    let imports = locations(binder, OccurrenceRole::ImportUse);
+    let [imported] = imports.as_slice() else {
+        panic!("expected unchanged import-provider occurrence")
+    };
+    assert_eq!(imported.enclosing, Some(setup));
+    assert!(matches!(
+        imported.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    for (role, predicate) in [
+        (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+        (OccurrenceRole::Read, RelationPredicate::Reads),
+    ] {
+        let hits = locations(call, role);
+        let [site] = hits.as_slice() else {
+            panic!("expected unique lexical {role:?}")
+        };
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+        assert_eq!(site.enclosing, Some(execute));
+        let subject = if role == OccurrenceRole::Read {
+            rootlight_ir::RelationEndpoint::Entity(execute)
+        } else {
+            rootlight_ir::RelationEndpoint::Occurrence(site.id)
+        };
+        assert_eq!(
+            doc.relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == predicate
+                        && edge.subject == subject
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(target)
+                        && edge.evidence.source.as_ref() == Some(&site.source)
+                })
+                .count(),
+            1
+        );
+    }
+    let calls = locations(call, OccurrenceRole::CallSite);
+    let [call_site] = calls.as_slice() else {
+        panic!("expected exact external invocation position")
+    };
+    assert_eq!(call_site.enclosing, Some(execute));
+    assert!(matches!(
+        call_site.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert!(!doc.relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::Calls
+            && edge.evidence.source.as_ref() == Some(&call_site.source)
+    }));
+}
+
+#[test]
 fn python_captured_callables_keep_lexical_reads_and_distinguish_wrapper_dispatch() {
     let source = concat!(
         "def make():\n",

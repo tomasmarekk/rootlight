@@ -16,6 +16,14 @@ mod module_scope;
 type NameKey = [u8; 32];
 type ComprehensionBindings = HashMap<NameKey, Option<usize>>;
 
+pub(super) fn local_value_read_syntax(syntax: &str) -> Option<&'static str> {
+    match syntax {
+        "python.local_read" => Some("python.local_value_read"),
+        "python.captured_local_read" => Some("python.captured_local_value_read"),
+        _ => None,
+    }
+}
+
 enum EvaluationScope<'tree> {
     Module,
     Function(Node<'tree>),
@@ -1646,6 +1654,55 @@ impl<'source> CaptureCache<'source> {
         })
     }
 
+    pub(super) fn refine_import_bindings(
+        &mut self,
+        root: Node<'_>,
+        statement: Node<'_>,
+        cancel: &Cancellation,
+        emit: &mut impl FnMut(QueryCandidate) -> Result<(), AdapterError>,
+    ) -> Result<(), AdapterError> {
+        let Some(function) = self.local_owner(statement, cancel)? else {
+            return Ok(());
+        };
+        self.cache_locals(root, function, cancel)?;
+        let mut names = statement.walk();
+        for imported in statement.children_by_field_name("name", &mut names) {
+            if !self.step(cancel)? {
+                return Ok(());
+            }
+            let Some(name) = super::python_import_binder(imported) else {
+                continue;
+            };
+            let Some(key) = self.key(name, cancel)? else {
+                continue;
+            };
+            let binding = self
+                .local_functions
+                .get(&function.id())
+                .and_then(Option::as_ref)
+                .and_then(|locals| locals.proof.unique_written_assignment(key));
+            if binding.is_none_or(|(start, _)| start != name.start_byte()) {
+                continue;
+            }
+            // The local slot is separate from the import's provider identity.
+            let declaration = QueryCandidate {
+                start: name.start_byte(),
+                end: name.end_byte(),
+                role: StructuralRole::Declaration,
+                syntax: "python.local_variable",
+                required: true,
+                native_depth: 0,
+            };
+            emit(declaration)?;
+            emit(QueryCandidate {
+                role: StructuralRole::Definition,
+                syntax: "python.local_variable_name",
+                ..declaration
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn refine_annotation_declaration(
         &mut self,
         root: Node<'_>,
@@ -2368,10 +2425,8 @@ impl<'source> CaptureCache<'source> {
             )?;
         }
         if decision == Some(true)
-            && let Some(syntax) = match witness.syntax {
-                "python.local_read" => Some("python.local_value_read"),
+            && let Some(syntax) = local_value_read_syntax(witness.syntax).or(match witness.syntax {
                 "python.captured_formal_read" => Some("python.captured_formal_value_read"),
-                "python.captured_local_read" => Some("python.captured_local_value_read"),
                 "python.captured_callable_read" => Some("python.captured_callable_value_read"),
                 "python.module_callable_read" => Some("python.module_callable_value_read"),
                 "python.local_iteration_read" => Some("python.local_iteration_value_read"),
@@ -2379,7 +2434,7 @@ impl<'source> CaptureCache<'source> {
                     Some("python.module_context_value_read")
                 }
                 _ => None,
-            }
+            })
         {
             candidate.syntax = syntax;
             candidate.required |= syntax != "python.module_context_value_read";

@@ -5044,8 +5044,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         ) && nearest_declaration
                             .and_then(|owner| declaration_kinds.get(&owner))
                             == Some(&EntityKind::MarkupElement);
+                        let python_lexical_import = in_import
+                            && fact.syntax_kind().as_str() == PYTHON_IMPORT_BINDING
+                            && selected_definition_spans.contains(&fact.span());
                         let role = if let Some(role) = python_effect {
                             role
+                        } else if python_lexical_import {
+                            OccurrenceRole::ImportUse
                         } else if selected_definition_spans.contains(&fact.span())
                             && !jsx_component_use
                         {
@@ -5080,6 +5085,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     | "python.module_context_write.reference"
                             ) && self.python_scope_targets.contains_key(&(fact.span(), role));
                         let python_written_owner = scoped_module_binding
+                            || python_lexical_import
                             || python_effect.is_some()
                             || (matches!(
                                 role,

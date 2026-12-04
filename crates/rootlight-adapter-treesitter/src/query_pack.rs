@@ -1352,11 +1352,18 @@ impl QueryPack {
                                 | "python.module_function"
                                 | "python.module_callable_read"
                                 | "python.module_callable_value_read"
+                                | "python.local_read"
+                                | "python.local_value_read"
+                                | "python.captured_local_read"
+                                | "python.captured_local_value_read"
                         ))
                     || (family == GrammarFamily::Python
                         && candidate.required
                         && candidate.role == StructuralRole::Call
-                        && candidate.syntax == "python.call")
+                        && matches!(
+                            candidate.syntax,
+                            "python.call" | "python.local_call_unavailable"
+                        ))
                     || (family == GrammarFamily::Glsl
                         && candidate.required
                         && candidate.role == StructuralRole::Reference
@@ -2296,6 +2303,28 @@ impl QueryPack {
                     continue;
                 }
                 let mut capture = *capture;
+                if input.family == GrammarFamily::Python
+                    && role == StructuralRole::Signature
+                    && matches!(
+                        capture.node.kind(),
+                        "import_statement" | "import_from_statement"
+                    )
+                {
+                    python_variables.refine_import_bindings(
+                        input.tree.root_node(),
+                        capture.node,
+                        input.cancellation,
+                        &mut retain,
+                    )?;
+                    if python_variables.exhausted() {
+                        refusal = Some(IdentityRefusal::helper(
+                            RefusalOrigin::PythonModuleVariables,
+                        ));
+                        limit = Some(QueryLimit::Capture);
+                        break 'query;
+                    }
+                    continue;
+                }
                 if input.family == GrammarFamily::Python && role == StructuralRole::Expression {
                     if capture.node.kind() == "assignment" {
                         python_variables.refine_annotation_declaration(
@@ -5028,6 +5057,17 @@ impl QueryPack {
                         retain(candidate)?;
                         continue;
                     }
+                    if role == StructuralRole::Reference
+                        && let Some(syntax) =
+                            python_variables::local_value_read_syntax(candidate.syntax)
+                    {
+                        // Required scans retain the same proven Read as full scans.
+                        retain(QueryCandidate {
+                            syntax,
+                            native_depth: 0,
+                            ..candidate
+                        })?;
+                    }
                     python_parameter_reads.refine(
                         capture.node,
                         role,
@@ -5064,6 +5104,8 @@ impl QueryPack {
                     && python_import_binding(capture.node)
                 {
                     candidate.syntax = "python.import_binding";
+                    // This optional provider witness carries no local slot identity.
+                    candidate.required = false;
                 }
                 if input.family == GrammarFamily::Php {
                     let keep = php_this_calls.refine(
@@ -7014,6 +7056,14 @@ pub(crate) fn python_call_expression<'tree>(
     Ok(node)
 }
 
+fn python_import_binder(imported: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
+    match imported.kind() {
+        "aliased_import" => imported.child_by_field_name("alias"),
+        "dotted_name" => imported.named_child(0),
+        _ => None,
+    }
+}
+
 fn python_import_binding(node: tree_sitter::Node<'_>) -> bool {
     if node.kind() != "identifier" {
         return false;
@@ -7021,12 +7071,7 @@ fn python_import_binding(node: tree_sitter::Node<'_>) -> bool {
     let Some(imported) = node.parent() else {
         return false;
     };
-    let binding = match imported.kind() {
-        "aliased_import" => imported.child_by_field_name("alias"),
-        "dotted_name" => imported.named_child(0),
-        _ => return false,
-    };
-    if binding != Some(node) {
+    if python_import_binder(imported) != Some(node) {
         return false;
     }
     let Some(statement) = imported.parent() else {

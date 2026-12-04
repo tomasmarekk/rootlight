@@ -393,6 +393,94 @@ fn python_match_capture_alternatives_and_parameters_share_the_written_slot() {
 }
 
 #[test]
+fn python_function_import_uses_keep_their_lexical_binding() {
+    let source = concat!(
+        "def make():\n",
+        "    from collections import Counter as tally\n",
+        "    import json.decoder\n",
+        "    class Noise:\n",
+        "        def tally(self):\n            return 0\n",
+        "        def inner(self):\n",
+        "            return tally('bee')\n",
+        "    return json.decoder, tally\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let owner = |name| {
+        document
+            .entities
+            .iter()
+            .find(|entity| {
+                matches!(entity.kind, EntityKind::Function | EntityKind::Method)
+                    && entity.canonical_name == name
+            })
+            .expect("written evaluation owner")
+            .id
+    };
+    for (name, marker, prefix, uses) in [
+        (
+            "tally",
+            "as tally",
+            "as ",
+            &[
+                ("tally('bee')", "", "inner", true),
+                (", tally", ", ", "make", false),
+            ][..],
+        ),
+        (
+            "json",
+            "import json",
+            "import ",
+            &[("return json", "return ", "make", false)][..],
+        ),
+    ] {
+        let start = (source.find(marker).unwrap() + prefix.len()) as u64;
+        let target = definition(document, name, start, start + name.len() as u64);
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == target
+                && entity.kind == EntityKind::Variable
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner("make")))
+        }));
+        for &(position, prefix, function, invoked) in uses {
+            let from = (source.find(position).unwrap() + prefix.len()) as u64;
+            let occurrences: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.source.span().start_byte() == from
+                        && site.source.span().end_byte() == from + name.len() as u64
+                })
+                .collect();
+            for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+                let hits: Vec<_> = occurrences
+                    .iter()
+                    .filter(|site| site.role == role)
+                    .collect();
+                let [site] = hits.as_slice() else {
+                    panic!("expected unique {role:?} at {position}")
+                };
+                assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+                assert_eq!(site.enclosing, Some(owner(function)));
+            }
+            let calls: Vec<_> = occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::CallSite)
+                .collect();
+            assert_eq!(calls.len(), usize::from(invoked));
+            if let Some(call) = calls.first() {
+                assert_eq!(call.enclosing, Some(owner(function)));
+                assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+            }
+            assert!(
+                occurrences
+                    .iter()
+                    .all(|site| site.role != OccurrenceRole::Write)
+            );
+        }
+    }
+}
+
+#[test]
 fn python_captured_callables_keep_the_written_lexical_target() {
     let source = concat!(
         "def factory():\n",

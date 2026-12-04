@@ -3318,6 +3318,7 @@ fn remove_shadowed_candidates(
     // likewise remains distinct from its newly admitted written Definition.
     // An ECMAScript object shorthand also defines a written Field while reading
     // the independent lexical value at the same source span.
+    // A Python import alias defines its local slot and still identifies the provider.
     cancellation.check()?;
     let mut group_start = 0usize;
     let mut write = 0usize;
@@ -3385,6 +3386,7 @@ fn remove_shadowed_candidates(
                         | "nix.inherited_attribute"
                         | "perl.package_context"
                         | "php.ordinary_unproved_variable"
+                        | "python.import_binding"
                         | "python.written_store"
                         | "python.comprehension_write"
                         | "python.local_iteration_write"
