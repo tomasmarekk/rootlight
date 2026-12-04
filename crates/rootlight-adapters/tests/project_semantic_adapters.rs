@@ -8392,6 +8392,107 @@ fn python_written_receiver_field_effects_use_the_class_slot() {
 }
 
 #[test]
+fn python_literal_slot_project_binding_survives_competing_symbols() {
+    let source = concat!(
+        "class Board:\n",
+        "    __slots__ = \"score\"\n",
+        "    def read(board):\n",
+        "        return board.score\n",
+        "    def update(board, value):\n",
+        "        board.score = value\n",
+    );
+    let project = ProjectFixture::new(
+        ["board.py", "collision.py"],
+        [source, "def score():\n    return 0\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let result = analyze_with_real_parser(&project);
+    let doc = result.document();
+    let file = project.sources[0].span().file();
+    let field = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "score")
+        .expect("one explicit slot");
+    let class = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == "Board")
+        .expect("written class");
+    assert_eq!(
+        field.container,
+        Some(rootlight_ir::ContainerRef::Entity(class.id))
+    );
+    let declaration = source.find("\"score\"").unwrap() + 1;
+    let site_at = |start, role| {
+        let geometry = span(file, start, start + 5);
+        doc.occurrences
+            .iter()
+            .filter(|site| site.role == role && site.source.span() == geometry)
+            .collect::<Vec<_>>()
+    };
+    let definitions = site_at(declaration, OccurrenceRole::Definition);
+    let [definition] = definitions.as_slice() else {
+        panic!("expected an exact slot definition");
+    };
+    assert_eq!(
+        definition.target,
+        OccurrenceTarget::Resolved { symbol: field.id }
+    );
+    assert!(site_at(declaration, OccurrenceRole::Write).is_empty());
+    for (written, prefix, method, role, predicate) in [
+        (
+            "return board.score",
+            "return board.",
+            "read",
+            OccurrenceRole::Read,
+            RelationPredicate::Reads,
+        ),
+        (
+            "return board.score",
+            "return board.",
+            "read",
+            OccurrenceRole::Reference,
+            RelationPredicate::RefersTo,
+        ),
+        (
+            "board.score = value",
+            "board.",
+            "update",
+            OccurrenceRole::Write,
+            RelationPredicate::Writes,
+        ),
+    ] {
+        let start = source.find(written).unwrap() + prefix.len();
+        let owner = doc
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.canonical_name == method
+                    && entity.container == Some(rootlight_ir::ContainerRef::Entity(class.id))
+            })
+            .expect("written method owner");
+        let sites = site_at(start, role);
+        let [site] = sites.as_slice() else {
+            panic!("expected one {role:?} at {written}");
+        };
+        assert_eq!(site.enclosing, Some(owner.id));
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: field.id });
+        assert_eq!(
+            doc.relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == predicate
+                        && edge.evidence.source.as_ref() == Some(&site.source)
+                        && edge.object == RelationEndpoint::Entity(field.id)
+                })
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn python_annotation_import_reads_keep_the_enclosing_project_owner() {
     let source = concat!(
         "def wrap():\n",

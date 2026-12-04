@@ -2310,6 +2310,25 @@ impl QueryPack {
                 }
                 let mut capture = *capture;
                 if input.family == GrammarFamily::Python
+                    && role == StructuralRole::Signature
+                    && !input.normalize_calls
+                    && capture.node.kind() == "assignment"
+                {
+                    python_variables.record_receiver_slot_definitions(
+                        input.tree.root_node(),
+                        capture.node,
+                        input.cancellation,
+                        &mut retain,
+                    )?;
+                    if python_variables.exhausted() {
+                        refusal = Some(IdentityRefusal::helper(
+                            RefusalOrigin::PythonModuleVariables,
+                        ));
+                        limit = Some(QueryLimit::Capture);
+                        break 'query;
+                    }
+                }
+                if input.family == GrammarFamily::Python
                     && role == StructuralRole::Scope
                     && python_variables::CaptureCache::receiver_effect_probe(capture.node)
                 {

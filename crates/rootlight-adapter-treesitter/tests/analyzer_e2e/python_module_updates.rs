@@ -2313,8 +2313,134 @@ fn python_written_receiver_fields_keep_class_and_effect_owners() {
 }
 
 #[test]
+fn python_literal_slot_definitions_bind_the_written_receiver_effects() {
+    let source = concat!(
+        "class Warehouse:\n",
+        "    class Bin:\n",
+        "        __slots__ = \"weight\", \"label\"\n",
+        "        def __init__(box, loaded):\n",
+        "            box.weight = loaded\n",
+        "        def add(container, extra):\n",
+        "            container.weight += extra\n",
+        "            return container.weight\n",
+        "        def read_other(container, other):\n",
+        "            return other.weight\n",
+        "    def weight(self):\n",
+        "        return 0\n",
+        "class Flexible:\n",
+        "    __slots__ = make_slots(\"weight\")\n",
+        "    def read(self):\n",
+        "        return self.weight\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let slot = (source.find("\"weight\",").unwrap() + 1) as u64;
+    let field = definition_of_kind(document, "weight", slot, slot + 6, EntityKind::Field);
+    let class = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == "Bin")
+        .expect("written nested class");
+    let declared = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == field)
+        .unwrap();
+    assert_eq!(
+        declared.container,
+        Some(rootlight_ir::ContainerRef::Entity(class.id))
+    );
+    let at = |start, width, role| {
+        document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == role
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + width
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(at(slot, 6, OccurrenceRole::Write).is_empty());
+    let unused = (source.find("\"label\"").unwrap() + 1) as u64;
+    definition_of_kind(document, "label", unused, unused + 5, EntityKind::Field);
+    for (marker, prefix, method, roles) in [
+        (
+            "box.weight =",
+            "box.",
+            "__init__",
+            &[OccurrenceRole::Write][..],
+        ),
+        (
+            "container.weight +=",
+            "container.",
+            "add",
+            &[
+                OccurrenceRole::Read,
+                OccurrenceRole::Reference,
+                OccurrenceRole::Write,
+            ][..],
+        ),
+        (
+            "return container.weight",
+            "return container.",
+            "add",
+            &[OccurrenceRole::Read, OccurrenceRole::Reference][..],
+        ),
+    ] {
+        let start = (source.find(marker).unwrap() + prefix.len()) as u64;
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.canonical_name == method
+                    && entity.container == Some(rootlight_ir::ContainerRef::Entity(class.id))
+            })
+            .expect("written evaluation owner");
+        for role in [
+            OccurrenceRole::Read,
+            OccurrenceRole::Reference,
+            OccurrenceRole::Write,
+        ] {
+            let sites = at(start, 6, role);
+            if roles.contains(&role) {
+                let [site] = sites.as_slice() else {
+                    panic!("expected one {role:?} at {marker}");
+                };
+                assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: field });
+                assert_eq!(site.enclosing, Some(owner.id));
+            } else {
+                assert!(sites.is_empty(), "unexpected {role:?} at {marker}");
+            }
+        }
+    }
+    let foreign = (source.find("other.weight").unwrap() + "other.".len()) as u64;
+    let reads = at(foreign, 6, OccurrenceRole::Read);
+    let [read] = reads.as_slice() else {
+        panic!("expected foreign attribute load");
+    };
+    assert_ne!(read.target, OccurrenceTarget::Resolved { symbol: field });
+    let computed = (source.find("make_slots(\"weight\")").unwrap() + "make_slots(\"".len()) as u64;
+    assert!(at(computed, 6, OccurrenceRole::Definition).is_empty());
+}
+
+#[test]
 fn python_written_receiver_field_artifact_keeps_its_effects_at_the_required_floor() {
-    let source = b"class Ledger:\n    def __init__(owner, carry):\n        owner.balance = carry\n    def update(book, addition):\n        book.balance += addition\n        return book.balance\n";
+    let implicit = "class Ledger:\n    def __init__(owner, carry):\n        owner.balance = carry\n    def update(book, addition):\n        book.balance += addition\n        return book.balance\n";
+    check_receiver_field_artifact(
+        implicit,
+        implicit.find("owner.balance").unwrap() + "owner.".len(),
+    );
+}
+
+#[test]
+fn python_literal_slot_artifact_preserves_written_identity_at_the_required_floor() {
+    let explicit = "class Ledger:\n    __slots__ = [\"balance\"]\n    def update(book, addition):\n        book.balance += addition\n        return book.balance\n";
+    check_receiver_field_artifact(explicit, explicit.find("\"balance\"").unwrap() + 1);
+}
+
+fn check_receiver_field_artifact(text: &str, declaration_start: usize) {
+    let source = text.as_bytes();
     let provider = Arc::new(provider());
     let case = case();
     let frontend = analyzer(&provider, case);
@@ -2339,8 +2465,7 @@ fn python_written_receiver_field_artifact_keeps_its_effects_at_the_required_floo
         required
     );
     let document = observed.document();
-    let text = std::str::from_utf8(source).unwrap();
-    let initial = (text.find("owner.balance").unwrap() + "owner.".len()) as u64;
+    let initial = declaration_start as u64;
     let update = (text.find("book.balance +=").unwrap() + "book.".len()) as u64;
     let target = definition_of_kind(document, "balance", initial, initial + 7, EntityKind::Field);
     for role in [

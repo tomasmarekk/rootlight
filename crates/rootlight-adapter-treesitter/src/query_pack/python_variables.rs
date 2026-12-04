@@ -2687,6 +2687,20 @@ impl<'source> CaptureCache<'source> {
         else {
             return Ok(None);
         };
+        self.cache_receiver_class(root, class, cancel)?;
+        Ok(self
+            .receiver_classes
+            .get(&class.id())
+            .and_then(Option::as_ref)
+            .and_then(|fields| fields.binding(method.id(), name)))
+    }
+
+    fn cache_receiver_class(
+        &mut self,
+        root: Node<'_>,
+        class: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
         if !self.receiver_classes.contains_key(&class.id()) {
             let fields = receiver_fields::ClassFields::build(self, root, class, cancel)?;
             self.receiver_classes
@@ -2694,11 +2708,59 @@ impl<'source> CaptureCache<'source> {
                 .map_err(|_| SinkError::AllocationFailed)?;
             self.receiver_classes.insert(class.id(), fields);
         }
-        Ok(self
+        Ok(())
+    }
+
+    pub(super) fn record_receiver_slot_definitions(
+        &mut self,
+        root: Node<'_>,
+        assignment: Node<'_>,
+        cancel: &Cancellation,
+        emit: &mut impl FnMut(QueryCandidate) -> Result<(), AdapterError>,
+    ) -> Result<(), AdapterError> {
+        if !receiver_fields::slots_assignment(self, assignment) {
+            return Ok(());
+        }
+        let Some(class) = assignment
+            .parent()
+            .filter(|statement| statement.kind() == "expression_statement")
+            .and_then(|statement| statement.parent())
+            .and_then(|body| {
+                body.parent().filter(|class| {
+                    class.kind() == "class_definition"
+                        && class.child_by_field_name("body") == Some(body)
+                })
+            })
+        else {
+            return Ok(());
+        };
+        self.cache_receiver_class(root, class, cancel)?;
+        let Some(fields) = self
             .receiver_classes
             .get(&class.id())
             .and_then(Option::as_ref)
-            .and_then(|fields| fields.binding(method.id(), name)))
+        else {
+            return Ok(());
+        };
+        let depth = super::native_depth(assignment, cancel)?;
+        for span in fields.slot_ranges(assignment.start_byte()) {
+            cancel.check()?;
+            let declaration = QueryCandidate {
+                start: span.start,
+                end: span.end,
+                role: StructuralRole::Declaration,
+                syntax: "python.receiver_slot_field",
+                required: true,
+                native_depth: depth,
+            };
+            emit(declaration)?;
+            emit(QueryCandidate {
+                role: StructuralRole::Definition,
+                syntax: "python.receiver_slot_field_name",
+                ..declaration
+            })?;
+        }
+        Ok(())
     }
 
     pub(super) fn refine_receiver_field_effect(

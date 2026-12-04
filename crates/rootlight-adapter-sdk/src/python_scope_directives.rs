@@ -34,6 +34,8 @@ const MODULE_CONTEXT_NAME: &str = "python.module_context_variable_name.definitio
 const MODULE_ASSIGNMENT_DECLARATION: &str = "python.module_variable.declaration";
 const MODULE_ASSIGNMENT_NAME: &str = "python.module_variable_name.definition";
 const RECEIVER_FIELD: &str = "python.receiver_field.declaration";
+const RECEIVER_SLOT_FIELD: &str = "python.receiver_slot_field.declaration";
+const RECEIVER_SLOT_NAME: &str = "python.receiver_slot_field_name.definition";
 const RECEIVER_FIELD_NAME: &str = "python.receiver_field_name.definition";
 const RECEIVER_FIELD_INITIAL_WRITE: &str = "python.receiver_field_initial_write.reference";
 
@@ -392,6 +394,7 @@ fn scope_targets<'src>(
                             | MODULE_CONTEXT_NAME
                             | MODULE_ASSIGNMENT_NAME
                             | RECEIVER_FIELD_NAME
+                            | RECEIVER_SLOT_NAME
                     )))
         {
             unique(&mut definitions, span, fact)?;
@@ -579,7 +582,11 @@ fn scope_targets<'src>(
         } else if function_binding.is_some() {
             (FUNCTION_ITERATION_VARIABLE, FUNCTION_ITERATION_NAME)
         } else if receiver_field.is_some() {
-            (RECEIVER_FIELD, RECEIVER_FIELD_NAME)
+            if declaration.syntax_kind().as_str() == RECEIVER_SLOT_FIELD {
+                (RECEIVER_SLOT_FIELD, RECEIVER_SLOT_NAME)
+            } else {
+                (RECEIVER_FIELD, RECEIVER_FIELD_NAME)
+            }
         } else if module_binding.is_some() {
             match name.syntax_kind().as_str() {
                 MODULE_ASSIGNMENT_NAME => (MODULE_ASSIGNMENT_DECLARATION, MODULE_ASSIGNMENT_NAME),
@@ -622,14 +629,19 @@ fn scope_targets<'src>(
             else {
                 continue;
             };
-            if destination.syntax_kind().as_str() != "python.function.declaration"
-                || !inside_function_body(&boundaries_by_scope, destination, binding)
-                || !inside_function_body(&boundaries_by_scope, reader, span)
-            {
+            if !inside_function_body(&boundaries_by_scope, reader, span) {
                 continue;
             }
-            let class = owner(&ids, destination, false, cancel)?
-                .filter(|class| class.syntax_kind().as_str() == "python.class.declaration");
+            let class = if expected_declaration == RECEIVER_SLOT_FIELD {
+                Some(destination)
+            } else if destination.syntax_kind().as_str() == "python.function.declaration"
+                && inside_function_body(&boundaries_by_scope, destination, binding)
+            {
+                owner(&ids, destination, false, cancel)?
+            } else {
+                None
+            }
+            .filter(|class| class.syntax_kind().as_str() == "python.class.declaration");
             if let Some(class) = class
                 && owner(&ids, reader, false, cancel)?
                     .is_some_and(|parent| parent.local_id() == class.local_id())
