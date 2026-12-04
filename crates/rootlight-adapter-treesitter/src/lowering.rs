@@ -11407,6 +11407,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 (std::borrow::Cow::Borrowed("<doctest>"), None)
             } else if fact.syntax_kind().as_str() == "bash.embedded_body.module" {
                 (std::borrow::Cow::Borrowed("<shell-body>"), None)
+            } else if fact.syntax_kind().as_str() == "bash.pipeline_loop.declaration" {
+                (std::borrow::Cow::Borrowed("<pipeline-loop>"), None)
             } else if is_explicit_file_module(fact, self.language_for_fact(fact)) {
                 let name = self.request.source().path().as_str();
                 (std::borrow::Cow::Borrowed(name), None)
@@ -16554,6 +16556,9 @@ fn json_data_identity(parent: Option<[u8; 32]>, kind: &str, position: u64) -> [u
 }
 
 fn uses_written_source_identity(language: &str, kind: EntityKind, label: &str) -> bool {
+    if language == "bash" {
+        return kind == EntityKind::Namespace && label == "bash.pipeline_loop.declaration";
+    }
     if language == "hack" {
         return hack::written(kind, label);
     }

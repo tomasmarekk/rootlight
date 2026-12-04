@@ -1,6 +1,5 @@
 //! Shell parameter reads require native expansion context and binding evidence.
-//! Assignment dependencies use the original name leaf and canonical proof;
-//! dynamic function scopes remain outside the module-only binding contract.
+//! Dependencies and writes keep their original name leaves and scoped owners.
 
 use super::*;
 use rootlight_ir::{FactRef, derive_relation_record_id};
@@ -168,6 +167,108 @@ fn bash_standalone_assignments_write_their_exact_declared_variables() {
             || site.role != OccurrenceRole::Write
             || site.enclosing != Some(module.id)
     }));
+}
+
+#[test]
+fn final_read_pipelines_write_within_their_own_source_namespaces() {
+    let source = concat!(
+        "printf '%s\\n' sample | while read -r entry; do\n",
+        "  copied=\"$entry\"\n",
+        "  temporary=one printf '%s' \"$copied\"\n",
+        "done\n",
+        "printf '%s\\n' other | while read -r item; do\n",
+        "  copied=\"$item\"\n",
+        "done\n",
+    );
+    let analyzed = run(source);
+    let document = analyzed.document();
+    let mut owners = Vec::new();
+    for (header, assignment) in [
+        ("while read -r entry", "copied=\"$entry\""),
+        ("while read -r item", "copied=\"$item\""),
+    ] {
+        let loop_start = source.find(header).unwrap();
+        let loop_end = loop_start + source[loop_start..].find("\ndone").unwrap() + 5;
+        let [start, end] = [loop_start as u64, loop_end as u64];
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Namespace
+                    && entity.evidence.source.as_ref().is_some_and(|source| {
+                        (source.span().start_byte(), source.span().end_byte()) == (start, end)
+                    })
+            })
+            .expect("one source namespace spanning while through done");
+        owners.push(owner.id);
+        let start = source.find(assignment).unwrap() as u64;
+        let mut sites = document.occurrences.iter().filter(|site| {
+            (
+                site.source.span().start_byte(),
+                site.source.span().end_byte(),
+            ) == (start, start + 6)
+        });
+        let definition = sites
+            .clone()
+            .find(|site| site.role == OccurrenceRole::Definition)
+            .unwrap();
+        let writes: Vec<_> = sites
+            .by_ref()
+            .filter(|site| site.role == OccurrenceRole::Write)
+            .collect();
+        let [write] = writes.as_slice() else {
+            panic!("one exact Write in {header}");
+        };
+        assert_eq!(write.target, definition.target);
+        assert_eq!(write.enclosing, Some(owner.id));
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("the loop assignment has a written definition");
+        };
+        assert!(document.entities.iter().any(|entity| entity.id == symbol
+            && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner.id))));
+        assert_eq!(
+            document
+                .relations
+                .iter()
+                .filter(|edge| edge.predicate == RelationPredicate::Writes
+                    && edge.subject == RelationEndpoint::Occurrence(write.id)
+                    && edge.object == RelationEndpoint::Entity(symbol)
+                    && edge.evidence.source.as_ref() == Some(&write.source))
+                .count(),
+            1
+        );
+    }
+    assert_ne!(owners[0], owners[1]);
+    let transient = source.find("temporary=").unwrap() as u64;
+    assert!(
+        document
+            .occurrences
+            .iter()
+            .all(|site| site.role != OccurrenceRole::Write
+                || site.source.span().start_byte() != transient)
+    );
+    for source in [
+        "read() { false; }\nprintf '%s' line | while read -r row; do skipped=$row; done\n",
+        "printf '%s' line | while read -r row; do skipped=$row; done &\n",
+        "printf '%s' line | while read -r row; do skipped=$row; done | cat\n",
+        "printf '%s' line | while read -r row; do declare -n skipped=actual; skipped=$row; done\n",
+    ] {
+        let output = run(source);
+        assert!(
+            output
+                .document()
+                .entities
+                .iter()
+                .all(|entity| entity.canonical_name != "<pipeline-loop>")
+        );
+        assert!(
+            output
+                .document()
+                .occurrences
+                .iter()
+                .all(|site| site.role != OccurrenceRole::Write)
+        );
+    }
 }
 
 #[test]

@@ -1,6 +1,5 @@
-//! Certify simple parameter reads in a written module environment.
-//! Function dynamic scope, namerefs and executable shell mutations are barriers;
-//! this census proves source binding, not command execution or expanded values.
+//! Certify written Bash module reads and pipeline assignment effects.
+//! Function dynamic scope, namerefs and executable shell mutations limit the binding proof.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,6 +20,7 @@ pub(super) struct CaptureCache<'source> {
     functions: HashSet<&'source str>,
     commands: Vec<(usize, &'source str)>,
     barrier: Option<usize>,
+    namespace_barrier: Option<usize>,
     maximum: usize,
     initialized: bool,
     complete: bool,
@@ -35,6 +35,7 @@ impl<'source> CaptureCache<'source> {
             functions: HashSet::new(),
             commands: Vec::new(),
             barrier: None,
+            namespace_barrier: None,
             maximum,
             initialized: false,
             complete: false,
@@ -47,22 +48,108 @@ impl<'source> CaptureCache<'source> {
     }
 
     pub(super) fn standalone_assignment_name(&self, name: Node<'_>) -> bool {
-        name.kind() == "variable_name"
-            && self.name(name).is_some()
-            && name.parent().is_some_and(|assignment| {
-                assignment.kind() == "variable_assignment"
-                    && assignment.child_by_field_name("name") == Some(name)
-                    && assignment
-                        .parent()
-                        .is_some_and(|owner| owner.kind() == "program")
-                    && assignment
-                        .next_sibling()
-                        .is_none_or(|next| next.kind() != "&")
-                    && self.source.get(name.end_byte()) == Some(&b'=')
-                    && assignment
-                        .child_by_field_name("value")
-                        .is_none_or(|value| value.kind() != "array")
-            })
+        self.plain_assignment(name)
+            .and_then(|assignment| assignment.parent())
+            .is_some_and(|owner| owner.kind() == "program")
+    }
+
+    fn plain_assignment<'tree>(&self, name: Node<'tree>) -> Option<Node<'tree>> {
+        name.parent().filter(|assignment| {
+            name.kind() == "variable_name"
+                && self.name(name).is_some()
+                && assignment.kind() == "variable_assignment"
+                && assignment.child_by_field_name("name") == Some(name)
+                && assignment
+                    .next_sibling()
+                    .is_none_or(|next| next.kind() != "&")
+                && self.source.get(name.end_byte()) == Some(&b'=')
+                && assignment
+                    .child_by_field_name("value")
+                    .is_none_or(|value| value.kind() != "array")
+        })
+    }
+
+    pub(super) fn pipeline_assignment_name(
+        &mut self,
+        name: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        let Some(body) = self
+            .plain_assignment(name)
+            .and_then(|assignment| assignment.parent())
+            .filter(|owner| owner.kind() == "do_group")
+        else {
+            return Ok(false);
+        };
+        let Some(owner) = body
+            .parent()
+            .filter(|node| node.child_by_field_name("body") == Some(body))
+        else {
+            return Ok(false);
+        };
+        self.pipeline_read_loop(owner, cancel)
+    }
+
+    pub(super) fn pipeline_read_loop(
+        &mut self,
+        node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        cancel.check()?;
+        if node.kind() != "while_statement"
+            || !node.child(0).is_some_and(|token| token.kind() == "while")
+        {
+            return Ok(false);
+        }
+        if !node.parent().is_some_and(|parent| {
+            parent.kind() == "pipeline"
+                && parent
+                    .parent()
+                    .is_some_and(|program| program.kind() == "program")
+                && parent.next_sibling().is_none_or(|next| next.kind() != "&")
+        }) {
+            return Ok(false);
+        }
+        let mut sibling = node.next_named_sibling();
+        while let Some(next) = sibling {
+            cancel.check()?;
+            if next.kind() != "comment" {
+                return Ok(false);
+            }
+            sibling = next.next_named_sibling();
+        }
+        let Some(condition) = node
+            .child_by_field_name("condition")
+            .filter(|condition| condition.kind() == "command")
+        else {
+            return Ok(false);
+        };
+        let (Some(head), Some(option), Some(variable)) = (
+            condition.child_by_field_name("name"),
+            condition.named_child(1),
+            condition.named_child(2),
+        ) else {
+            return Ok(false);
+        };
+        if condition.named_child_count() != 3
+            || condition.named_child(0) != Some(head)
+            || self.text(head) != Some("read")
+            || self.text(option) != Some("-r")
+            || variable.kind() != "word"
+            || self.name(variable).is_none()
+        {
+            return Ok(false);
+        }
+        if !self.initialized {
+            self.initialize(node, cancel)?;
+        }
+        // A namespace mutation before or within the loop can change its assignment targets.
+        // The written scope is independent of the runtime lastpipe option.
+        Ok(self.complete
+            && !self.functions.contains("read")
+            && self
+                .namespace_barrier
+                .is_none_or(|start| start >= node.end_byte()))
     }
 
     pub(super) fn default_parameter(&self, name: Node<'_>) -> bool {
@@ -127,6 +214,14 @@ impl<'source> CaptureCache<'source> {
     }
 
     fn block(&mut self, position: usize) {
+        self.namespace_barrier = Some(
+            self.namespace_barrier
+                .map_or(position, |old| old.min(position)),
+        );
+        self.block_value(position);
+    }
+
+    fn block_value(&mut self, position: usize) {
         self.barrier = Some(self.barrier.map_or(position, |old| old.min(position)));
     }
 
@@ -237,7 +332,11 @@ impl<'source> CaptureCache<'source> {
                             | "command"
                             | "exec"
                     ) {
-                        self.block(current.start_byte());
+                        if name == "read" {
+                            self.block_value(current.start_byte());
+                        } else {
+                            self.block(current.start_byte());
+                        }
                     }
                     self.commands
                         .try_reserve(1)

@@ -5275,6 +5275,20 @@ impl QueryPack {
                     }
                 }
                 if input.family == GrammarFamily::Bash {
+                    if role == StructuralRole::Declaration
+                        && capture.node.kind() == "while_statement"
+                    {
+                        let keep = complete_file_input
+                            && bash_reads.pipeline_read_loop(capture.node, input.cancellation)?;
+                        if bash_reads.exhausted() {
+                            refusal = Some(IdentityRefusal::helper(RefusalOrigin::BashReads));
+                            limit = Some(QueryLimit::Capture);
+                            break 'query;
+                        }
+                        if !keep {
+                            continue;
+                        }
+                    }
                     let keep = bash_calls.refine(
                         capture.node,
                         role,
@@ -5346,7 +5360,9 @@ impl QueryPack {
                     && capture.node.kind() == "variable_name"
                 {
                     let syntax = if complete_file_input
-                        && bash_reads.standalone_assignment_name(capture.node)
+                        && (bash_reads.standalone_assignment_name(capture.node)
+                            || bash_reads
+                                .pipeline_assignment_name(capture.node, input.cancellation)?)
                     {
                         Some("bash.assignment_write")
                     } else if bash_reads.default_parameter(capture.node) {
@@ -5367,7 +5383,7 @@ impl QueryPack {
                             syntax
                         }
                     };
-                    if bash_module_references.exhausted() {
+                    if bash_reads.exhausted() || bash_module_references.exhausted() {
                         refusal = Some(IdentityRefusal::helper(RefusalOrigin::BashReads));
                         limit = Some(QueryLimit::Capture);
                         break 'query;
@@ -7675,6 +7691,7 @@ fn canonical_syntax(family: GrammarFamily, native: &str) -> Option<&'static str>
         (GrammarFamily::Bash, "special_variable_name" | "word") => Some("bash.identifier"),
         (GrammarFamily::Bash, "compound_statement" | "do_group") => Some("bash.block"),
         (GrammarFamily::Bash, "subshell") => Some("bash.subshell"),
+        (GrammarFamily::Bash, "while_statement") => Some("bash.pipeline_loop"),
         (GrammarFamily::Bash, "comment") => Some("bash.comment"),
         (GrammarFamily::Bash, "string" | "raw_string" | "heredoc_body") => Some("bash.string"),
         (GrammarFamily::Css, "stylesheet") => Some("css.file"),

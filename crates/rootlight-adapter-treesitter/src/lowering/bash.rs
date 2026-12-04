@@ -1,6 +1,5 @@
-//! Join native-proven module reads to exact same-frame source definitions.
-//! Only a containing module assignment gains a dependency; function dynamic
-//! scope and runtime shell evaluation are deliberately not inferred here.
+//! Join certified Bash effects to written assignments in the same source frame.
+//! Module assignment values retain dependencies from their certified parameter reads.
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,6 +23,7 @@ pub(super) fn assignment_write(fact: &SyntaxFact) -> bool {
 pub(super) struct Bindings<'a> {
     names: HashMap<&'a str, Option<&'a MaterializedEntity>>,
     modules: HashSet<SymbolId>,
+    loop_assignments: HashMap<(SymbolId, &'a str), Option<&'a MaterializedEntity>>,
 }
 
 impl<'a> Bindings<'a> {
@@ -32,33 +32,59 @@ impl<'a> Bindings<'a> {
         cancel: &Cancellation,
     ) -> Result<Self, AdapterError> {
         let mut modules = HashSet::new();
+        let mut loops = HashSet::new();
         modules
             .try_reserve(entities.len())
             .map_err(|_| SinkError::AllocationFailed)?;
         for entity in entities.values() {
             cancel.check()?;
-            if entity.record.language == "bash" && entity.record.kind == EntityKind::Module {
-                modules.insert(entity.record.id);
+            if entity.record.language == "bash" {
+                if entity.record.kind == EntityKind::Module {
+                    modules.insert(entity.record.id);
+                } else if entity.record.kind == EntityKind::Namespace
+                    && entity.record.canonical_name == "<pipeline-loop>"
+                {
+                    loops
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    loops.insert(entity.record.id);
+                }
             }
         }
         let mut names = HashMap::new();
+        let mut loop_assignments = HashMap::new();
         names
             .try_reserve(entities.len())
             .map_err(|_| SinkError::AllocationFailed)?;
         for entity in entities.values() {
             cancel.check()?;
-            if entity.record.language != "bash"
-                || entity.record.kind != EntityKind::Variable
-                || !matches!(entity.direct_parent, ContainerRef::Entity(owner) if modules.contains(&owner))
-            {
+            let ContainerRef::Entity(owner) = entity.direct_parent else {
+                continue;
+            };
+            if entity.record.language != "bash" || entity.record.kind != EntityKind::Variable {
                 continue;
             }
-            names
-                .entry(entity.record.canonical_name.as_str())
-                .and_modify(|old| *old = None)
-                .or_insert(Some(entity));
+            let name = entity.record.canonical_name.as_str();
+            if modules.contains(&owner) {
+                names
+                    .entry(name)
+                    .and_modify(|old| *old = None)
+                    .or_insert(Some(entity));
+            } else if loops.contains(&owner) {
+                loop_assignments
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                loop_assignments
+                    .entry((owner, name))
+                    .and_modify(|old| *old = None)
+                    .or_insert(Some(entity));
+            }
         }
-        Ok(Self { names, modules })
+        Ok(Self {
+            names,
+            modules,
+            loop_assignments,
+        })
     }
 
     pub(super) fn resolve(
@@ -84,7 +110,7 @@ impl<'a> Bindings<'a> {
 
     pub(super) fn assignment_owner(
         &self,
-        variable: &MaterializedEntity,
+        variable: &'a MaterializedEntity,
         site: &OccurrenceRecord,
         cancel: &Cancellation,
     ) -> Result<Option<SymbolId>, AdapterError> {
@@ -93,13 +119,16 @@ impl<'a> Bindings<'a> {
             return Ok(None);
         };
         let source = variable.record.evidence.source.as_ref();
-        let exact = self.modules.contains(&owner)
-            && self
-                .names
-                .get(variable.record.canonical_name.as_str())
-                .copied()
-                .flatten()
-                .is_some_and(|target| target.record.id == variable.record.id)
+        let name = variable.record.canonical_name.as_str();
+        let binding = if self.modules.contains(&owner) {
+            self.names.get(name)
+        } else {
+            self.loop_assignments.get(&(owner, name))
+        };
+        let exact = binding
+            .copied()
+            .flatten()
+            .is_some_and(|target| target.record.id == variable.record.id)
             && source.is_some_and(|source| {
                 source.repository() == site.repository
                     && source.generation() == site.generation
