@@ -60,6 +60,10 @@ pub(crate) const GENERIC_ORIGIN_CALL: &str = "python.generic_origin.call";
 pub(crate) const DOCTEST_GENERIC_ORIGIN_CALL: &str = "python.doctest_generic_origin.call";
 const GENERIC_ORIGIN_BEFORE: &str = "python.generic_origin_before.signature";
 const GENERIC_ORIGIN_AFTER: &str = "python.generic_origin_after.signature";
+const RETURNED_FUNCTION_CALL: &str = "python.returned_function.call";
+const DOCTEST_RETURNED_FUNCTION_CALL: &str = "python.doctest_returned_function.call";
+const RETURNED_FUNCTION_BEFORE: &str = "python.returned_function_before.signature";
+const RETURNED_FUNCTION_AFTER: &str = "python.returned_function_after.signature";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -79,6 +83,14 @@ pub fn python_captured_formal_role(label: &str) -> Option<OccurrenceRole> {
     match label {
         "python.captured_formal_read.reference" => Some(OccurrenceRole::Reference),
         "python.captured_formal_value_read.reference" => Some(OccurrenceRole::Read),
+        _ => comprehension_formal_role(label),
+    }
+}
+
+fn comprehension_formal_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.comprehension_formal_read.reference" => Some(OccurrenceRole::Reference),
+        "python.comprehension_formal_value_read.reference" => Some(OccurrenceRole::Read),
         _ => None,
     }
 }
@@ -128,7 +140,10 @@ pub fn python_module_callable_role(label: &str) -> Option<OccurrenceRole> {
 
 /// Identify source roles that require a native Python scope witness.
 pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
-    if label == CLASS_METHOD_CALL || python_is_generic_origin_call(label) {
+    if label == CLASS_METHOD_CALL
+        || python_is_generic_origin_call(label)
+        || python_is_returned_function_call(label)
+    {
         return Some(OccurrenceRole::CallSite);
     }
     python_scope_directive_role(label)
@@ -145,6 +160,14 @@ pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
 /// Identify calls whose written subscription preserves a plain generic class origin.
 pub fn python_is_generic_origin_call(label: &str) -> bool {
     matches!(label, GENERIC_ORIGIN_CALL | DOCTEST_GENERIC_ORIGIN_CALL)
+}
+
+/// Identify calls whose factory has a unique written nested function as its result.
+pub fn python_is_returned_function_call(label: &str) -> bool {
+    matches!(
+        label,
+        RETURNED_FUNCTION_CALL | DOCTEST_RETURNED_FUNCTION_CALL
+    )
 }
 
 /// Read the bare receiver spelling from a certified generic subscription.
@@ -258,7 +281,12 @@ pub fn is_python_scope_target_marker(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Signature
         && matches!(
             fact.syntax_kind().as_str(),
-            BEFORE | AFTER | GENERIC_ORIGIN_BEFORE | GENERIC_ORIGIN_AFTER
+            BEFORE
+                | AFTER
+                | GENERIC_ORIGIN_BEFORE
+                | GENERIC_ORIGIN_AFTER
+                | RETURNED_FUNCTION_BEFORE
+                | RETURNED_FUNCTION_AFTER
         )
 }
 
@@ -420,11 +448,18 @@ fn scope_targets<'src>(
         && facts
             .iter()
             .any(|fact| python_is_generic_origin_call(fact.syntax_kind().as_str()));
+    let has_returned_functions = expression_bindings
+        && facts
+            .iter()
+            .any(|fact| python_is_returned_function_call(fact.syntax_kind().as_str()));
     let has_expression_bindings = has_function_bindings
         || (expression_bindings
-            && facts
-                .iter()
-                .any(|fact| comprehension_binding_role(fact.syntax_kind().as_str()).is_some()));
+            && facts.iter().any(|fact| {
+                let label = fact.syntax_kind().as_str();
+                comprehension_binding_role(label)
+                    .or_else(|| comprehension_formal_role(label))
+                    .is_some()
+            }));
     let has_module_bindings = expression_bindings
         && facts
             .iter()
@@ -453,6 +488,7 @@ fn scope_targets<'src>(
         && !has_receiver_fields
         && !has_doctest_bindings
         && !has_generic_origins
+        && !has_returned_functions
         && !facts.iter().any(is_python_scope_target_marker)
     {
         return Ok(HashMap::new());
@@ -469,6 +505,7 @@ fn scope_targets<'src>(
     let mut class_bases = HashMap::new();
     let mut class_methods = HashMap::new();
     let mut generic_origins = HashMap::new();
+    let mut returned_functions = HashMap::new();
     let mut evaluation_boundaries = Vec::new();
     ids.try_reserve(facts.len())
         .map_err(|_| SinkError::AllocationFailed)?;
@@ -530,6 +567,24 @@ fn scope_targets<'src>(
                 span.start_byte()
             };
             unique(&mut generic_origins, (span.file(), endpoint, before), fact)?;
+        } else if has_returned_functions
+            && fact.kind() == SyntaxFactKind::Signature
+            && matches!(
+                fact.syntax_kind().as_str(),
+                RETURNED_FUNCTION_BEFORE | RETURNED_FUNCTION_AFTER
+            )
+        {
+            let before = fact.syntax_kind().as_str() == RETURNED_FUNCTION_BEFORE;
+            let endpoint = if before {
+                span.end_byte()
+            } else {
+                span.start_byte()
+            };
+            unique(
+                &mut returned_functions,
+                (span.file(), endpoint, before),
+                fact,
+            )?;
         } else if has_module_callables
             && fact.kind() == SyntaxFactKind::Signature
             && fact.syntax_kind().as_str() == "python.class_base.signature"
@@ -560,7 +615,11 @@ fn scope_targets<'src>(
         }
     }
     let mut named_bindings = HashMap::new();
-    if has_captured_bindings || has_module_callables || has_generic_origins {
+    if has_captured_bindings
+        || has_module_callables
+        || has_generic_origins
+        || has_returned_functions
+    {
         for fact in facts {
             cancel.check()?;
             if fact.kind() == SyntaxFactKind::Occurrence
@@ -796,14 +855,39 @@ fn scope_targets<'src>(
         {
             continue;
         }
+        let comprehension_formal = formal && comprehension_formal_role(label).is_some();
         let anonymous = comprehension.is_some()
             || function_binding.is_some()
             || module_binding.is_some()
-            || doctest.is_some();
+            || doctest.is_some()
+            || comprehension_formal;
         let Some(destination) = owner(&ids, declaration, anonymous, cancel)? else {
             continue;
         };
         let mut current = owner(&ids, fact, anonymous, cancel)?;
+        if comprehension_formal {
+            let mut reader = scopes
+                .as_ref()
+                .and_then(|scopes| scopes.evaluation_owner(current.map(SyntaxFact::local_id), span))
+                .and_then(|id| ids.get(&id).copied())
+                .filter(|scope| is_python_comprehension(scope.syntax_kind().as_str()));
+            while let Some(scope) =
+                reader.filter(|scope| is_python_comprehension(scope.syntax_kind().as_str()))
+            {
+                reader = owner(&ids, scope, true, cancel)?;
+            }
+            if reader.is_some_and(|scope| scope.local_id() == destination.local_id())
+                && destination.syntax_kind().as_str() == "python.function.declaration"
+                && inside_function_body(&boundaries_by_scope, destination, span)
+            {
+                unique(
+                    &mut targets,
+                    (span, role),
+                    (declaration.local_id(), name.local_id()),
+                )?;
+            }
+            continue;
+        }
         if doctest.is_some() {
             if doctest_formal {
                 if destination.syntax_kind().as_str() == DOCTEST_FUNCTION
@@ -888,8 +972,17 @@ fn scope_targets<'src>(
                     declaration.span().end_byte() <= span.start_byte()
                 }
                 Some(reader) if reader.syntax_kind().as_str() == "python.function.declaration" => {
+                    let mut enclosing = owner(&ids, reader, false, cancel)?;
+                    while let Some(scope) = enclosing.filter(|scope| {
+                        matches!(
+                            scope.syntax_kind().as_str(),
+                            "python.function.declaration" | "python.class.declaration"
+                        )
+                    }) {
+                        enclosing = owner(&ids, scope, false, cancel)?;
+                    }
                     inside_function_body(&boundaries_by_scope, reader, span)
-                        && owner(&ids, reader, false, cancel)?
+                        && enclosing
                             .is_some_and(|parent| parent.local_id() == destination.local_id())
                 }
                 Some(reader) if reader.syntax_kind().as_str() == "python.class.declaration" => {
@@ -1119,6 +1212,79 @@ fn scope_targets<'src>(
                     &mut targets,
                     (span, OccurrenceRole::CallSite),
                     (class.local_id(), name.local_id()),
+                )?;
+            }
+        }
+    }
+    if !returned_functions.is_empty() {
+        let mut endpoints = HashMap::new();
+        let mut functions = HashMap::new();
+        for name in named_bindings.values().flatten() {
+            cancel.check()?;
+            let Some(function) = name
+                .parent()
+                .and_then(|id| ids.get(&id))
+                .filter(|function| {
+                    function.kind() == SyntaxFactKind::Declaration
+                        && function.syntax_kind().as_str() == "python.function.declaration"
+                })
+            else {
+                continue;
+            };
+            let span = name.span();
+            unique(
+                &mut endpoints,
+                (span.file(), span.start_byte(), true),
+                *name,
+            )?;
+            unique(&mut endpoints, (span.file(), span.end_byte(), false), *name)?;
+            unique(&mut functions, function.local_id(), *name)?;
+        }
+        for call in facts.iter().filter(|fact| {
+            fact.kind() == SyntaxFactKind::Occurrence
+                && python_is_returned_function_call(fact.syntax_kind().as_str())
+        }) {
+            cancel.check()?;
+            let span = call.span();
+            let Some((head, _)) = text(span)?.split_once('(') else {
+                continue;
+            };
+            let before = returned_functions.get(&(span.file(), span.end_byte(), true));
+            let after = returned_functions.get(&(span.file(), span.start_byte(), false));
+            let endpoint = match (before, after) {
+                (Some(Some(marker)), None) if marker.span().start_byte() < span.start_byte() => {
+                    (span.file(), marker.span().start_byte(), true)
+                }
+                (None, Some(Some(marker))) if span.end_byte() < marker.span().end_byte() => {
+                    (span.file(), marker.span().end_byte(), false)
+                }
+                _ => continue,
+            };
+            let Some(Some(name)) = endpoints.get(&endpoint) else {
+                continue;
+            };
+            if name.span().start_byte() < span.end_byte()
+                && span.start_byte() < name.span().end_byte()
+            {
+                continue;
+            }
+            let Some(nested) = name.parent().and_then(|id| ids.get(&id)) else {
+                continue;
+            };
+            let Some(factory) = owner(&ids, nested, false, cancel)? else {
+                continue;
+            };
+            let Some(Some(factory_name)) = functions.get(&factory.local_id()) else {
+                continue;
+            };
+            if text(factory_name.span())? == head.trim_end()
+                && owner(&ids, factory, false, cancel)?
+                    .is_some_and(|module| module.kind() == SyntaxFactKind::Module)
+            {
+                unique(
+                    &mut targets,
+                    (span, OccurrenceRole::CallSite),
+                    (nested.local_id(), name.local_id()),
                 )?;
             }
         }

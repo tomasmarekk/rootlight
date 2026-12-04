@@ -360,6 +360,103 @@ fn python_generic_subscriptions_retain_the_plain_written_class_origin() {
 }
 
 #[test]
+fn python_returned_functions_keep_written_targets_and_runtime_negatives() {
+    let source = concat!(
+        "\"\"\"\n>>> build(1)(0)\n\"\"\"\n",
+        "def build(offset):\n",
+        "    def apply(value):\n        return value + offset\n",
+        "    return apply\n",
+        "def ordinary():\n    return build(2)(3)\n",
+        "def examples():\n",
+        "    \"\"\"\n    >>> build(4)(5)\n",
+        "    >>> build.__code__ = other.__code__\n    >>> build(13)(14)\n",
+        "    >>> build = other\n    >>> build(6)(7)\n    \"\"\"\n",
+        "def shadow(build):\n    return build(8)(9)\n",
+        "def choose(flag):\n",
+        "    if flag:\n        return other\n",
+        "    def apply(value):\n        return value\n",
+        "    return apply\n",
+        "ambiguous = choose(False)(10)\n",
+        "def generator():\n",
+        "    def apply(value):\n        return value\n",
+        "    yield 11\n    return apply\n",
+        "deferred = generator()(12)\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let binder = (source.find("def apply(value)").unwrap() + "def ".len()) as u64;
+    let binding = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span().start_byte() == binder
+                && site.source.span().end_byte() == binder + "apply".len() as u64
+        })
+        .unwrap();
+    let OccurrenceTarget::Resolved { symbol } = binding.target else {
+        panic!("the returned function must have an exact definition")
+    };
+    for (head, owner_kind, exact) in [
+        ("build(1)", EntityKind::Namespace, true),
+        ("build(2)", EntityKind::Function, true),
+        ("build(4)", EntityKind::Namespace, true),
+        ("build(13)", EntityKind::Namespace, false),
+        ("build(6)", EntityKind::Namespace, false),
+        ("build(8)", EntityKind::Function, false),
+        ("choose(False)", EntityKind::Module, false),
+        ("generator()", EntityKind::Module, false),
+    ] {
+        let start = source.find(&format!("{head}(")).unwrap() as u64;
+        let end = start + head.len() as u64;
+        let calls: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == end
+            })
+            .collect();
+        let [call] = calls.as_slice() else {
+            panic!("expected one written call at {head}")
+        };
+        assert!(
+            document
+                .entities
+                .iter()
+                .any(|entity| { Some(entity.id) == call.enclosing && entity.kind == owner_kind }),
+            "owner at {head}"
+        );
+        let edges: Vec<_> = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&call.source)
+            })
+            .collect();
+        if exact {
+            assert_eq!(
+                call.target,
+                OccurrenceTarget::Resolved { symbol },
+                "target at {head}"
+            );
+            let [edge] = edges.as_slice() else {
+                panic!("expected one invocation edge at {head}")
+            };
+            assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+        } else {
+            assert!(
+                matches!(call.target, OccurrenceTarget::Unresolved { .. }),
+                "unproved target at {head}"
+            );
+            assert!(edges.is_empty(), "unproved edges at {head}");
+        }
+    }
+}
+
+#[test]
 fn python_local_deletion_preserves_the_lexical_slot_without_dispatch() {
     let source = concat!(
         "def original():\n    return 'module'\n",

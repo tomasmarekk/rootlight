@@ -18657,6 +18657,8 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
                 | "python.class_base.signature"
                 | "python.class_base_import_target.signature"
                 | "python.from_import_target.signature"
+                | "python.module_member_import_target.signature"
+                | "python.written_module_export.signature"
                 | "python.class_method_target.signature"
                 | "python.plain_class.signature"
                 | "python.class_with_keywords.signature"

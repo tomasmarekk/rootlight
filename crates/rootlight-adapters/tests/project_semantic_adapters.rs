@@ -2598,6 +2598,270 @@ fn python_same_module_calls_resolve_to_the_declared_function() {
 }
 
 #[test]
+fn python_package_child_calls_bind_only_stable_written_exports() {
+    let consumer = concat!(
+        "from chart import vectors as provider\n",
+        "from chart import tempo as modified\n",
+        "def evaluate():\n",
+        "    return provider.normalize(4), provider.Point()\n",
+        "def through_parameter(provider):\n",
+        "    return provider.normalize(8)\n",
+        "unwritten = provider.missing()\n",
+        "replaced = provider.shadowed()\n",
+        "modified.normalize = callback\n",
+        "dynamic = modified.normalize(16)\n",
+    );
+    let provider = concat!(
+        "def normalize(value):\n    return value * 2\n",
+        "class Point:\n    pass\n",
+        "def shadowed():\n    return 17\n",
+        "shadowed = replacement\n",
+    );
+    let fixture = ProjectFixture::new(
+        [
+            "reader.py",
+            "chart/__init__.py",
+            "chart/vectors.py",
+            "chart/tempo.py",
+            "noise.py",
+        ],
+        [
+            consumer,
+            "",
+            provider,
+            "def normalize(value):\n    return value\n",
+            "def normalize(value):\n    return 0\ndef missing():\n    pass\n",
+        ],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let doc = output.document();
+    let reader = fixture.sources[0].span().file();
+    let provider = fixture.sources[2].span().file();
+    for (expression, head, name) in [
+        (
+            "provider.normalize(4)",
+            "provider.normalize",
+            Some("normalize"),
+        ),
+        ("provider.Point()", "provider.Point", Some("Point")),
+        ("provider.normalize(8)", "provider.normalize", None),
+        ("provider.missing()", "provider.missing", None),
+        ("provider.shadowed()", "provider.shadowed", None),
+        ("modified.normalize(16)", "modified.normalize", None),
+    ] {
+        let start = consumer.find(expression).unwrap();
+        let extent = span(reader, start, start + head.len());
+        let sites = doc
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite && site.source.span() == extent)
+            .collect::<Vec<_>>();
+        let [call] = sites.as_slice() else {
+            panic!("expected one call at {expression}")
+        };
+        let edges = doc
+            .relations
+            .iter()
+            .filter(|edge| {
+                matches!(
+                    edge.predicate,
+                    RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                ) && edge.evidence.source.as_ref() == Some(&call.source)
+            })
+            .collect::<Vec<_>>();
+        if let Some(name) = name {
+            let target = doc
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.canonical_name == name
+                        && entity
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| source.span().file() == provider)
+                })
+                .unwrap()
+                .id;
+            assert_eq!(
+                call.target,
+                OccurrenceTarget::Resolved { symbol: target },
+                "{expression}"
+            );
+            assert_eq!(
+                edges
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == RelationPredicate::Calls
+                            && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(call.id)
+                            && edge.object == rootlight_ir::RelationEndpoint::Entity(target)
+                    })
+                    .count(),
+                1,
+                "{expression}"
+            );
+        } else {
+            assert!(
+                matches!(call.target, OccurrenceTarget::Unresolved { .. }),
+                "{expression}"
+            );
+            assert!(edges.is_empty(), "{expression}");
+        }
+    }
+}
+
+#[test]
+fn python_returned_function_dispatch_uses_the_nested_definition_in_project_analysis() {
+    let source = concat!(
+        "\"\"\"\n>>> forge(1)(2)\n3\n\"\"\"\n",
+        "def forge(base):\n",
+        "    def increment(step):\n        return base + step\n",
+        "    return increment\n",
+        "answer = forge(2)(3)\n",
+    );
+    let project = ProjectFixture::new(
+        ["operations.py", "unrelated.py"],
+        [source, "def increment(step):\n    return step\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&project);
+    let doc = output.document();
+    let file = project.sources[0].span().file();
+    let start = source.find("def increment").unwrap() + "def ".len();
+    let definition = doc
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span() == span(file, start, start + "increment".len())
+        })
+        .unwrap();
+    let OccurrenceTarget::Resolved { symbol } = definition.target else {
+        panic!("nested declaration has no written identity")
+    };
+    for head in ["forge(1)", "forge(2)"] {
+        let start = source.find(head).unwrap();
+        let extent = span(file, start, start + head.len());
+        let calls = doc
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite && site.source.span() == extent)
+            .collect::<Vec<_>>();
+        let [call] = calls.as_slice() else {
+            panic!("expected one outer call for {head}")
+        };
+        assert_eq!(call.target, OccurrenceTarget::Resolved { symbol }, "{head}");
+        assert_eq!(
+            doc.relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Calls
+                        && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(call.id)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                        && edge.evidence.source.as_ref() == Some(&call.source)
+                })
+                .count(),
+            1,
+            "{head}"
+        );
+    }
+}
+
+#[test]
+fn python_comprehension_calls_distinguish_parameter_reads_from_runtime_dispatch() {
+    let source = concat!(
+        "def apply(values, callback):\n",
+        "    listed = [callback(item) for item in values]\n",
+        "    delayed = (callback(item + 1) for item in values)\n",
+        "    shadowed = [callback(21) for callback in values]\n",
+        "    return listed, delayed, shadowed\n",
+    );
+    let project = ProjectFixture::new(
+        ["apply.py", "other.py"],
+        [source, "def callback(item):\n    return item\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&project);
+    let doc = output.document();
+    let file = project.sources[0].span().file();
+    let formal = source.find("callback").unwrap();
+    let definition = doc
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span() == span(file, formal, formal + "callback".len())
+        })
+        .unwrap();
+    let OccurrenceTarget::Resolved { symbol } = definition.target else {
+        panic!("the parameter requires a written identity")
+    };
+    for (written, captured) in [
+        ("callback(item)", true),
+        ("callback(item + 1)", true),
+        ("callback(21)", false),
+    ] {
+        let start = source.find(written).unwrap();
+        let extent = span(file, start, start + "callback".len());
+        let site = |role| {
+            let matching = doc
+                .occurrences
+                .iter()
+                .filter(|site| site.role == role && site.source.span() == extent)
+                .collect::<Vec<_>>();
+            let [exact] = matching.as_slice() else {
+                panic!("one {role:?} at {written}")
+            };
+            *exact
+        };
+        let call = site(OccurrenceRole::CallSite);
+        assert!(
+            matches!(call.target, OccurrenceTarget::Unresolved { .. }),
+            "{written}"
+        );
+        assert!(
+            doc.entities
+                .iter()
+                .any(|entity| Some(entity.id) == call.enclosing
+                    && entity.kind == EntityKind::Closure)
+        );
+        assert!(
+            !doc.relations.iter().any(|edge| {
+                matches!(
+                    edge.predicate,
+                    RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                ) && edge.evidence.source.as_ref() == Some(&call.source)
+            }),
+            "{written}"
+        );
+        for (role, predicate) in [
+            (OccurrenceRole::Read, RelationPredicate::Reads),
+            (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+        ] {
+            let effect = site(role);
+            assert_eq!(effect.enclosing, call.enclosing, "{written} {role:?}");
+            let OccurrenceTarget::Resolved { symbol: target } = effect.target else {
+                panic!("expected a written name binding at {written}")
+            };
+            assert_eq!(target == symbol, captured, "{written} {role:?}");
+            assert_eq!(
+                doc.relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == predicate
+                            && edge.object == rootlight_ir::RelationEndpoint::Entity(target)
+                            && edge.evidence.source.as_ref() == Some(&effect.source)
+                    })
+                    .count(),
+                1,
+                "{written} {role:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn python_call_geometry_retains_parenthesized_and_computed_callees() {
     for (routine, registry, body) in [
         ("prepare", "table", "lambda value: value + 1"),
@@ -7952,6 +8216,12 @@ fn python_written_module_callable_reads_keep_their_executable_owner() {
         "    indexed = {value for value in transform(item + 1)}\n",
         "    observe(transform)\n",
         "    return selected\n",
+        "    def nested(item):\n",
+        "        return transform(item + 2)\n",
+        "class Handler:\n",
+        "    transform = obtain_callback()\n",
+        "    def execute(self, item):\n",
+        "        return transform(item + 3)\n",
         "def shadow(transform):\n",
         "    return transform(3)\n",
     );
@@ -8013,7 +8283,10 @@ fn check_python_module_callable_reads(source: &str) {
     let owner = |name| {
         doc.entities
             .iter()
-            .find(|entity| entity.kind == EntityKind::Function && entity.display_name == name)
+            .find(|entity| {
+                matches!(entity.kind, EntityKind::Function | EntityKind::Method)
+                    && entity.display_name == name
+            })
             .unwrap()
             .id
     };
@@ -8053,6 +8326,18 @@ fn check_python_module_callable_reads(source: &str) {
             "observe(transform)",
             "observe(",
             owner("consumer"),
+            module_callable,
+        ),
+        (
+            "return transform(item + 2)",
+            "return ",
+            owner("nested"),
+            module_callable,
+        ),
+        (
+            "return transform(item + 3)",
+            "return ",
+            owner("execute"),
             module_callable,
         ),
         ("return transform(3)", "return ", owner("shadow"), shadow),
@@ -8120,6 +8405,13 @@ fn check_python_module_callable_reads(source: &str) {
                 },
                 "{marker} binds to the module function in this file"
             );
+            let calls = doc.relations.iter().filter(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(call.id)
+                    && edge.object == rootlight_ir::RelationEndpoint::Entity(module_callable)
+                    && edge.evidence.source.as_ref() == Some(&call.source)
+            });
+            assert_eq!(calls.count(), 1, "{marker} has one authored Calls edge");
         } else {
             assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
         }

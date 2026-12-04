@@ -1549,6 +1549,8 @@ fn is_identity_capture_fact(fact: &SyntaxFact) -> bool {
             | PYTHON_FORMAL_WRITE
             | "python.class_method_target.signature"
             | "python.from_import_target.signature"
+            | "python.module_member_import_target.signature"
+            | "python.written_module_export.signature"
     ) || rootlight_adapter_sdk::is_python_scope_target_marker(fact)
         || rootlight_adapter_sdk::python_scope_binding_role(fact.syntax_kind().as_str()).is_some()
 }
@@ -2097,10 +2099,11 @@ fn is_python_class_base_import(fact: &SyntaxFact) -> bool {
 
 fn python_import_anchor<'src>(
     site: SourceSpan,
+    endpoint: u64,
     markers: &BTreeMap<u64, Option<SourceSpan>>,
     text: &impl Fn(SourceSpan) -> Option<&'src str>,
 ) -> Option<SourceSpan> {
-    let marker = markers.get(&site.end_byte()).copied().flatten()?;
+    let marker = markers.get(&endpoint).copied().flatten()?;
     let start = marker.start_byte();
     let end = start.checked_add(site.end_byte().checked_sub(site.start_byte())?)?;
     let binder = SourceSpan::new(site.file(), start, end).ok()?;
@@ -2401,6 +2404,8 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     python_scope_targets: BTreeMap<(SourceSpan, OccurrenceRole), u64>,
     python_class_base_imports: BTreeMap<SourceSpan, SourceSpan>,
     python_from_call_imports: BTreeMap<SourceSpan, SourceSpan>,
+    python_module_member_imports: BTreeMap<SourceSpan, SourceSpan>,
+    python_module_export_spans: BTreeSet<SourceSpan>,
     python_plain_classes: BTreeSet<SymbolId>,
     occurrences: Vec<OccurrenceDraft>,
     module_by_file: BTreeMap<FileId, SymbolId>,
@@ -2507,6 +2512,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             python_scope_targets: BTreeMap::new(),
             python_class_base_imports: BTreeMap::new(),
             python_from_call_imports: BTreeMap::new(),
+            python_module_member_imports: BTreeMap::new(),
+            python_module_export_spans: BTreeSet::new(),
             python_plain_classes: BTreeSet::new(),
             occurrences: Vec::new(),
             module_by_file: BTreeMap::new(),
@@ -3067,8 +3074,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let mut python_base_owners = BTreeMap::<SourceSpan, u64>::new();
             let mut python_base_import_markers = BTreeMap::<u64, Option<SourceSpan>>::new();
             let mut python_call_import_markers = BTreeMap::<u64, Option<SourceSpan>>::new();
+            let mut python_member_import_markers = BTreeMap::<u64, Option<SourceSpan>>::new();
             let mut python_import_statements = BTreeMap::<u64, SourceSpan>::new();
             let mut python_from_calls = Vec::new();
+            let mut python_member_calls = Vec::new();
             let python_plain_classes = ordered_facts
                 .iter()
                 .filter(|fact| is_python_plain_class(fact))
@@ -3104,6 +3113,22 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         && fact.syntax_kind().as_str() == "python.from_import_call.call"
                     {
                         python_from_calls.push(fact.span());
+                    } else if fact.kind() == SyntaxFactKind::Signature
+                        && fact.syntax_kind().as_str()
+                            == "python.module_member_import_target.signature"
+                    {
+                        python_member_import_markers
+                            .entry(fact.span().end_byte())
+                            .and_modify(|previous| *previous = None)
+                            .or_insert(Some(fact.span()));
+                    } else if fact.kind() == SyntaxFactKind::Occurrence
+                        && fact.syntax_kind().as_str() == "python.qualified_call.call"
+                    {
+                        python_member_calls.push(fact.span());
+                    } else if fact.kind() == SyntaxFactKind::Signature
+                        && fact.syntax_kind().as_str() == "python.written_module_export.signature"
+                    {
+                        self.python_module_export_spans.insert(fact.span());
                     }
                 }
                 if skip_native_shape(fact) {
@@ -3176,17 +3201,49 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
             }
             for base in python_base_owners.keys().copied() {
-                if let Some(binder) =
-                    python_import_anchor(base, &python_base_import_markers, &text_for)
-                {
+                if let Some(binder) = python_import_anchor(
+                    base,
+                    base.end_byte(),
+                    &python_base_import_markers,
+                    &text_for,
+                ) {
                     self.python_class_base_imports.insert(base, binder);
                 }
             }
             for call in python_from_calls {
-                if let Some(binder) =
-                    python_import_anchor(call, &python_call_import_markers, &text_for)
-                {
+                if let Some(binder) = python_import_anchor(
+                    call,
+                    call.end_byte(),
+                    &python_call_import_markers,
+                    &text_for,
+                ) {
                     self.python_from_call_imports.insert(call, binder);
+                }
+            }
+            for call in python_member_calls {
+                let Some((receiver, member)) = text_for(call).and_then(|text| text.split_once('.'))
+                else {
+                    continue;
+                };
+                if member.contains('.') {
+                    continue;
+                }
+                let Ok(width) = u64::try_from(receiver.trim_end().len()) else {
+                    continue;
+                };
+                let Some(end) = call.start_byte().checked_add(width) else {
+                    continue;
+                };
+                let Ok(receiver) = SourceSpan::new(call.file(), call.start_byte(), end) else {
+                    continue;
+                };
+                if let Some(binder) = python_import_anchor(
+                    receiver,
+                    call.end_byte(),
+                    &python_member_import_markers,
+                    &text_for,
+                ) {
+                    self.python_module_member_imports.insert(call, binder);
                 }
             }
             let positive_test_declarations =
@@ -5102,8 +5159,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 "rust.generic_call.call"
                                     | "python.computed_callee.call"
                                     | "python.generic_origin.call"
+                                    | "python.returned_function.call"
                                     | "python.doctest_callee.call"
                                     | "python.doctest_generic_origin.call"
+                                    | "python.doctest_returned_function.call"
                                     | "python.doctest_module_callee.call"
                             ) {
                             // Keep the entire expression as source evidence for this site.
@@ -5304,6 +5363,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     label,
                                     "python.doctest_callee.call"
                                         | "python.doctest_generic_origin.call"
+                                        | "python.doctest_returned_function.call"
                                         | "python.doctest_module_callee.call"
                                 );
                         let doctest_owner = if doctest_site && !nested_doctest_site {
@@ -6565,7 +6625,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 "python.parameter_callee.call" => {
                     Some("python-parameter-call-dispatch-unavailable")
                 }
-                "python.computed_callee.call" | "python.generic_origin.call"
+                "python.computed_callee.call"
+                | "python.generic_origin.call"
+                | "python.returned_function.call"
                     if candidates.is_empty() =>
                 {
                     Some("python-computed-call-target-unavailable")
@@ -6576,6 +6638,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 "python.doctest_callee.call"
                 | "python.doctest_module_callee.call"
                 | "python.doctest_generic_origin.call"
+                | "python.doctest_returned_function.call"
                     if candidates.is_empty() =>
                 {
                     Some("python-doctest-namespace-binding-unavailable")
@@ -7525,6 +7588,22 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         })
     }
 
+    fn python_named_import(&self, binding: SourceSpan, name: &str) -> Option<(&ImportDraft, &str)> {
+        let mut imports = self
+            .imports_for_file(binding.file())
+            .filter(|import| contains_span(import.span, binding));
+        let import = imports.next()?;
+        if imports.next().is_some() {
+            return None;
+        }
+        let mut names = import.bindings.iter().filter_map(|binding| match binding {
+            ImportBinding::Named { local, imported } if local == name => Some(imported.as_str()),
+            _ => None,
+        });
+        let name = names.next()?;
+        names.next().is_none().then_some((import, name))
+    }
+
     fn python_named_import_target(
         &self,
         binding: SourceSpan,
@@ -7533,25 +7612,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         import_targets: &ProjectImportTargetIndex,
         admitted_kind: impl Fn(EntityKind) -> bool,
     ) -> Result<Option<SymbolId>, AdapterError> {
-        let mut imports = self
-            .imports_for_file(binding.file())
-            .filter(|import| contains_span(import.span, binding));
-        let Some(import) = imports.next() else {
+        let Some((import, name)) = self.python_named_import(binding, name) else {
             return Ok(None);
         };
-        if imports.next().is_some() {
-            return Ok(None);
-        }
-        let mut names = import.bindings.iter().filter_map(|binding| match binding {
-            ImportBinding::Named { local, imported } if local == name => Some(imported.as_str()),
-            _ => None,
-        });
-        let Some(name) = names.next() else {
-            return Ok(None);
-        };
-        if names.next().is_some() {
-            return Ok(None);
-        }
         let Some([provider]) = import_targets
             .get(&(binding.file(), import.module.clone()))
             .map(Vec::as_slice)
@@ -7571,6 +7634,45 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         Ok(callables
             .next()
             .filter(|_| callables.next().is_none())
+            .map(|entity| entity.symbol))
+    }
+
+    fn python_module_member_target(
+        &self,
+        occurrence: &OccurrenceDraft,
+        definitions: &ProjectDefinitionIndex,
+        import_targets: &ProjectImportTargetIndex,
+    ) -> Result<Option<SymbolId>, AdapterError> {
+        let Some((binding, receiver)) = self
+            .python_module_member_imports
+            .get(&occurrence.source.span())
+            .copied()
+            .zip(occurrence.qualifier.as_deref())
+        else {
+            return Ok(None);
+        };
+        let Some((import, name)) = self.python_named_import(binding, receiver) else {
+            return Ok(None);
+        };
+        let Some(packages) = import_targets.get(&(binding.file(), import.module.clone())) else {
+            return Ok(None);
+        };
+        let Some(provider) = self.python_child_module_file(import, packages, name)? else {
+            return Ok(None);
+        };
+        let Some(candidates) = definitions.get(&occurrence.name) else {
+            return Ok(None);
+        };
+        self.budget
+            .expand(candidates.len(), self.request.limits(), self.cancellation)?;
+        let mut exports = candidates.iter().filter(|entity| {
+            entity.file == provider
+                && self.python_module_export_spans.contains(&entity.span)
+                && self.python_module_callables.contains(&entity.symbol)
+        });
+        Ok(exports
+            .next()
+            .filter(|_| exports.next().is_none())
             .map(|entity| entity.symbol))
     }
 
@@ -8119,12 +8221,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
     }
 
     /// Resolve a source-backed child of a package with no written initializer bindings.
-    fn python_child_module(
+    fn python_child_module_file(
         &self,
         import: &ImportDraft,
         packages: &[FileId],
         imported: &str,
-    ) -> Result<Option<SymbolId>, AdapterError> {
+    ) -> Result<Option<FileId>, AdapterError> {
         let [initializer] = packages else {
             return Ok(None);
         };
@@ -8148,7 +8250,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         let [file] = files.as_slice() else {
             return Ok(None);
         };
-        Ok(self.module_by_file.get(file).copied())
+        Ok(Some(*file))
     }
 
     fn admit_resolution_candidates(
@@ -8352,6 +8454,17 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             };
             return Ok(ResolutionCandidates {
                 symbols: target.into_iter().collect(),
+                kind: ResolutionKind::Binding,
+            });
+        }
+        if self.analyzer.language == SemanticProjectLanguage::Python
+            && occurrence.role == OccurrenceRole::CallSite
+            && occurrence.syntax_kind == "python.qualified_call.call"
+            && let Some(symbol) =
+                self.python_module_member_target(occurrence, definitions, import_targets)?
+        {
+            return Ok(ResolutionCandidates {
+                symbols: vec![symbol],
                 kind: ResolutionKind::Binding,
             });
         }
@@ -8998,8 +9111,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 .unwrap_or_default();
             for lookup_name in lookup_names {
                 if python_import
-                    && let Some(child) =
-                        self.python_child_module(import, &target_files, lookup_name)?
+                    && let Some(file) =
+                        self.python_child_module_file(import, &target_files, lookup_name)?
+                    && let Some(child) = self.module_by_file.get(&file).copied()
                 {
                     symbols.insert(child);
                     continue;

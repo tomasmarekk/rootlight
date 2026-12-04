@@ -12,10 +12,13 @@ use tree_sitter::Node;
 use super::{HARD_MAX_QUERY_CAPTURES, QueryCandidate, StructuralRole};
 
 mod class_calls;
+mod module_calls;
 mod module_scope;
 mod receiver_fields;
+mod returned_functions;
 
 pub(crate) use class_calls::generic_receiver;
+pub(crate) use returned_functions::factory_receiver;
 
 type NameKey = [u8; 32];
 type ComprehensionBindings = HashMap<NameKey, Option<usize>>;
@@ -146,6 +149,24 @@ impl PythonDoctestNamespace {
             .generic_origin(key)
             .and_then(|start| class_calls::generic_origin_marker(site, start, spelling.len())))
     }
+
+    pub(crate) fn returned_function(
+        &self,
+        changed: &Self,
+        spelling: &[u8],
+        site: QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<QueryCandidate>, AdapterError> {
+        let Some(key) = Self::binding_key(spelling, cancel)? else {
+            return Ok(None);
+        };
+        Ok(changed
+            .0
+            .keeps_factory_origin(key)
+            .then(|| self.0.returned_function(key))
+            .flatten()
+            .and_then(|binding| returned_functions::returned_function_marker(site, binding)))
+    }
 }
 
 struct FunctionLocals {
@@ -178,6 +199,7 @@ pub(super) struct CaptureCache<'source> {
     local_functions: HashMap<usize, Option<FunctionLocals>>,
     receiver_classes: HashMap<usize, Option<receiver_fields::ClassFields>>,
     plain_class_call_stability: HashMap<usize, bool>,
+    module_import_stability: HashMap<usize, bool>,
     comprehensions: HashMap<usize, Option<ComprehensionBindings>>,
     copied_scopes: HashMap<usize, module_scope::ModuleBindings>,
     has_type_parameters: Option<bool>,
@@ -210,6 +232,7 @@ impl<'source> CaptureCache<'source> {
             local_functions: HashMap::new(),
             receiver_classes: HashMap::new(),
             plain_class_call_stability: HashMap::new(),
+            module_import_stability: HashMap::new(),
             comprehensions: HashMap::new(),
             copied_scopes: HashMap::new(),
             has_type_parameters: None,
@@ -1461,6 +1484,33 @@ impl<'source> CaptureCache<'source> {
         .then_some(start))
     }
 
+    fn callee_formal_in_comprehension(
+        &mut self,
+        root: Node<'_>,
+        name: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<usize>, AdapterError> {
+        if name.kind() != "identifier"
+            || !name.parent().is_some_and(|call| {
+                call.kind() == "call" && call.child_by_field_name("function") == Some(name)
+            })
+        {
+            return Ok(None);
+        }
+        let Some(key) = self.key(name, cancel)? else {
+            return Ok(None);
+        };
+        let Some((function, true)) = self.named_assignment_owner(root, name, key, cancel)? else {
+            return Ok(None);
+        };
+        self.cache_locals(root, function, cancel)?;
+        Ok(self
+            .local_functions
+            .get(&function.id())
+            .and_then(Option::as_ref)
+            .and_then(|locals| locals.proof.written_formal(key)))
+    }
+
     pub(super) fn refine_comprehension(
         &mut self,
         root: Node<'_>,
@@ -1482,11 +1532,17 @@ impl<'source> CaptureCache<'source> {
                 self.enclosing_assignment_in_comprehension(root, name, cancel)?
             {
                 (Some(binding), "python.enclosing_assignment_read")
+            } else if let Some(binding) = self.callee_formal_in_comprehension(root, name, cancel)? {
+                (Some(binding), "python.comprehension_formal_read")
             } else {
                 return Ok(None);
             };
         if role == StructuralRole::Call {
-            candidate.syntax = "python.local_call_unavailable";
+            candidate.syntax = if reference == "python.comprehension_formal_read" {
+                "python.parameter_callee"
+            } else {
+                "python.local_call_unavailable"
+            };
             candidate.required = true;
             return Ok(Some(true));
         }
@@ -1521,6 +1577,14 @@ impl<'source> CaptureCache<'source> {
                 .is_some() =>
             {
                 candidate.syntax = "python.enclosing_assignment_value_read";
+                candidate.required = true;
+                Ok(true)
+            }
+            None if self
+                .callee_formal_in_comprehension(root, name, cancel)?
+                .is_some() =>
+            {
+                candidate.syntax = "python.comprehension_formal_value_read";
                 candidate.required = true;
                 Ok(true)
             }
@@ -2612,7 +2676,10 @@ impl<'source> CaptureCache<'source> {
         let Some(scope) = self.conditional_scope.take() else {
             return Ok(None);
         };
-        let binding = scope.callee_binding(self, node, role == StructuralRole::Call, cancel);
+        let binding = match scope.callee_binding(self, node, role == StructuralRole::Call, cancel) {
+            Ok(None) if bare_callee => scope.visible_module_function(self, root, node, cancel),
+            result => result,
+        };
         self.conditional_scope = Some(scope);
         let Some(start) = binding? else {
             return Ok(None);
@@ -2662,8 +2729,8 @@ impl<'source> CaptureCache<'source> {
         let binding = scope.visible_from_import(self, root, node, callee, cancel);
         self.conditional_scope = Some(scope);
         let start = match binding? {
-            Some(module_scope::ImportSlot::Import(start)) => start,
-            Some(module_scope::ImportSlot::TypeParameter) if role == StructuralRole::Call => {
+            Some(module_scope::ModuleSlot::Written(start)) => start,
+            Some(module_scope::ModuleSlot::TypeParameter) if role == StructuralRole::Call => {
                 candidate.syntax = "python.module_call_unavailable";
                 candidate.required = true;
                 return Ok(true);

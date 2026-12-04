@@ -62,6 +62,8 @@ pub(super) fn admits_scope_target(
     let class_method = reference.syntax_kind == "python.written_class_method.call";
     let generic_origin =
         rootlight_adapter_sdk::python_is_generic_origin_call(&reference.syntax_kind);
+    let returned_function =
+        rootlight_adapter_sdk::python_is_returned_function_call(&reference.syntax_kind);
     let target_name = if class_method {
         text.split_once('.').map(|(_, member)| member.trim_start())
     } else if generic_origin {
@@ -73,6 +75,8 @@ pub(super) fn admits_scope_target(
         target.record.kind == EntityKind::Method
     } else if generic_origin {
         target.record.kind == EntityKind::Class
+    } else if returned_function {
+        target.record.kind == EntityKind::Function
     } else if rootlight_adapter_sdk::python_type_parameter_use_role(&reference.syntax_kind)
         .is_some()
     {
@@ -106,7 +110,7 @@ pub(super) fn admits_scope_target(
         && target.record.generation == reference.generation
         && target.record.provenance == reference.provenance
         && target.definition_local_id == Some(definition)
-        && target_name == Some(target.record.canonical_name.as_str())
+        && (returned_function || target_name == Some(target.record.canonical_name.as_str()))
         && target
             .record
             .evidence

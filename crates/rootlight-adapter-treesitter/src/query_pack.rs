@@ -129,7 +129,8 @@ mod python_parameters;
 pub(crate) use python_parameters::doctest_formals;
 mod python_variables;
 pub(crate) use python_variables::{
-    PythonDoctestNamespace, generic_receiver as python_generic_receiver,
+    PythonDoctestNamespace, factory_receiver as python_factory_receiver,
+    generic_receiver as python_generic_receiver,
 };
 mod python_written_effects;
 pub(crate) use python_written_effects::{
@@ -5132,6 +5133,16 @@ impl QueryPack {
                         retain(candidate)?;
                         continue;
                     }
+                    if role == StructuralRole::Declaration
+                        && let Some(export) = python_variables.written_module_export(
+                            input.tree.root_node(),
+                            capture.node,
+                            candidate,
+                            input.cancellation,
+                        )?
+                    {
+                        retain(export)?;
+                    }
                     if role == StructuralRole::Call
                         && matches!(
                             candidate.syntax,
@@ -5139,19 +5150,39 @@ impl QueryPack {
                         )
                     {
                         let method = if candidate.syntax == "python.qualified_call" {
-                            python_variables.written_class_call(
+                            let method = python_variables.written_class_call(
                                 input.tree.root_node(),
                                 capture.node,
                                 &mut candidate,
                                 input.cancellation,
-                            )?
+                            )?;
+                            if method.is_some() {
+                                method
+                            } else {
+                                python_variables.written_module_member_call(
+                                    input.tree.root_node(),
+                                    capture.node,
+                                    &mut candidate,
+                                    input.cancellation,
+                                )?
+                            }
                         } else {
-                            python_variables.written_generic_call(
+                            let origin = python_variables.written_generic_call(
                                 input.tree.root_node(),
                                 capture.node,
                                 &mut candidate,
                                 input.cancellation,
-                            )?
+                            )?;
+                            if origin.is_some() {
+                                origin
+                            } else {
+                                python_variables.written_returned_call(
+                                    input.tree.root_node(),
+                                    capture.node,
+                                    &mut candidate,
+                                    input.cancellation,
+                                )?
+                            }
                         };
                         if python_variables.exhausted() {
                             refusal = Some(IdentityRefusal::helper(

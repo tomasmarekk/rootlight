@@ -677,20 +677,39 @@ fn record_example(
                     required: false,
                     native_depth: owner_depth.saturating_add(cursor.depth() as usize),
                 };
+                let receiver = crate::query_pack::python_generic_receiver(expression)
+                    .map(|receiver| (receiver, true))
+                    .or_else(|| {
+                        crate::query_pack::python_factory_receiver(expression)
+                            .map(|receiver| (receiver, false))
+                    });
                 if !skipped
-                    && let Some(receiver) = crate::query_pack::python_generic_receiver(expression)
+                    && let Some((receiver, generic)) = receiver
                     && in_transcript_scope(current, false, cancellation)?
                     && let Some(written) = source.origin(receiver.byte_range())
                     && let Some(spelling) = source.code.get(receiver.byte_range())
                     && bindings.bytes.get(written.start..written.end) == Some(spelling)
-                    && let Some(marker) = bindings.namespace.generic_origin(
-                        bindings.changed,
-                        spelling,
-                        candidate,
-                        cancellation,
-                    )?
+                    && let Some(marker) = if generic {
+                        bindings.namespace.generic_origin(
+                            bindings.changed,
+                            spelling,
+                            candidate,
+                            cancellation,
+                        )?
+                    } else {
+                        bindings.namespace.returned_function(
+                            bindings.changed,
+                            spelling,
+                            candidate,
+                            cancellation,
+                        )?
+                    }
                 {
-                    candidate.syntax = "python.doctest_generic_origin";
+                    candidate.syntax = if generic {
+                        "python.doctest_generic_origin"
+                    } else {
+                        "python.doctest_returned_function"
+                    };
                     candidate.required = true;
                     rows.try_reserve(2)
                         .map_err(|_| SinkError::AllocationFailed)?;

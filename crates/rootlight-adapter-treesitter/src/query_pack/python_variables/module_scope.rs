@@ -1,7 +1,8 @@
 //! Certify written bindings using a complete census of native lexical scopes.
 
-use super::{CaptureCache, EvaluationScope, NameKey};
+use super::{CaptureCache, EvaluationScope, NameKey, returned_functions::returned_binding};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use rootlight_adapter_sdk::{AdapterError, SinkError};
 use rootlight_cancel::Cancellation;
@@ -18,6 +19,7 @@ pub(super) struct ModuleBindings {
     bindings: HashMap<NameKey, u8>,
     context_targets: HashMap<NameKey, ModuleContextTarget>,
     direct_imports: HashMap<NameKey, WrittenImport>,
+    attribute_writes: HashSet<(NameKey, NameKey)>,
     directives: HashMap<usize, Directives>,
     callables: HashMap<NameKey, WrittenCallable>,
     function_locals: HashMap<usize, LocalNames>,
@@ -109,6 +111,8 @@ struct WrittenCallable {
     name_start: usize,
     declaration_end: usize,
     generic: bool,
+    function: bool,
+    returned_function: Option<Range<usize>>,
     decorated_class: bool,
     plain_generic_class: bool,
 }
@@ -119,8 +123,8 @@ struct WrittenImport {
     from_module: bool,
 }
 
-pub(super) enum ImportSlot {
-    Import(usize),
+pub(super) enum ModuleSlot {
+    Written(usize),
     TypeParameter,
 }
 
@@ -212,7 +216,7 @@ impl ModuleBindings {
         site: Node<'_>,
         direct_callee: bool,
         cancel: &Cancellation,
-    ) -> Result<Option<ImportSlot>, AdapterError> {
+    ) -> Result<Option<ModuleSlot>, AdapterError> {
         let Some(key) = cache.key(site, cancel)? else {
             return Ok(None);
         };
@@ -242,7 +246,7 @@ impl ModuleBindings {
         binding_start: usize,
         direct_callee: bool,
         cancel: &Cancellation,
-    ) -> Result<Option<ImportSlot>, AdapterError> {
+    ) -> Result<Option<ModuleSlot>, AdapterError> {
         let mut current = site;
         let mut skips_class_namespace = false;
         let mut in_for_iterable = false;
@@ -276,13 +280,13 @@ impl ModuleBindings {
                         return Ok(None);
                     };
                     if binder_key == key {
-                        return Ok(Some(ImportSlot::TypeParameter));
+                        return Ok(Some(ModuleSlot::TypeParameter));
                     }
                 }
             }
             let body = scope.child_by_field_name("body") == Some(current);
             match scope.kind() {
-                "module" => return Ok(Some(ImportSlot::Import(binding_start))),
+                "module" => return Ok(Some(ModuleSlot::Written(binding_start))),
                 "function_definition" if body => {
                     cache.cache_locals(root, scope, cancel)?;
                     if !cache
@@ -391,7 +395,7 @@ impl ModuleBindings {
         }
         let visible =
             Self::visible_module_binding(cache, root, receiver, key, start, true, cancel)?;
-        Ok(matches!(visible, Some(ImportSlot::Import(_))).then_some(start))
+        Ok(matches!(visible, Some(ModuleSlot::Written(_))).then_some(start))
     }
 
     /// Certify the module binding visible to one bare callee, without claiming dispatch.
@@ -435,6 +439,56 @@ impl ModuleBindings {
             Some(Owner::Comprehension) | None => false,
         };
         Ok(visible.then_some(callable.name_start))
+    }
+
+    pub(super) fn visible_module_function(
+        &self,
+        cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
+        site: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<usize>, AdapterError> {
+        let Some(key) = cache.key(site, cancel)? else {
+            return Ok(None);
+        };
+        let Some(function) = self
+            .callables
+            .get(&key)
+            .filter(|item| item.function && self.unique_written_name(key))
+        else {
+            return Ok(None);
+        };
+        if function.declaration_end > site.start_byte()
+            && cache.local_owner(site, cancel)?.is_none()
+        {
+            return Ok(None);
+        }
+        let start = function.name_start;
+        let slot = Self::visible_module_binding(cache, root, site, key, start, true, cancel)?;
+        Ok(matches!(slot, Some(ModuleSlot::Written(_))).then_some(start))
+    }
+
+    pub(super) fn returned_function(&self, key: NameKey) -> Option<Range<usize>> {
+        (self.unique_written_name(key) && !self.has_attribute_write(key)).then_some(())?;
+        self.callables.get(&key)?.returned_function.clone()
+    }
+
+    pub(super) fn written_export(&self, key: NameKey, start: usize) -> bool {
+        self.unique_written_name(key)
+            && self
+                .callables
+                .get(&key)
+                .is_some_and(|item| item.name_start == start && !item.decorated_class)
+    }
+
+    pub(super) fn member_written(&self, receiver: NameKey, member: NameKey) -> bool {
+        self.attribute_writes.contains(&(receiver, member))
+    }
+
+    fn has_attribute_write(&self, key: NameKey) -> bool {
+        self.attribute_writes
+            .iter()
+            .any(|(receiver, _)| *receiver == key)
     }
 
     /// Inspect native scope ownership without changing the older read census.
@@ -587,6 +641,10 @@ impl ModuleBindings {
         !self.generic_subscription_unknown && self.can_read_original_binding(key)
     }
 
+    pub(super) fn keeps_factory_origin(&self, key: NameKey) -> bool {
+        self.can_read_original_binding(key) && !self.has_attribute_write(key)
+    }
+
     pub(super) fn written_formal(&self, key: NameKey) -> Option<usize> {
         (self.complete && !self.unknown).then_some(())?;
         self.local.as_ref()?.formals.get(&key).copied().flatten()
@@ -612,6 +670,13 @@ impl ModuleBindings {
         for (key, count) in incoming.bindings {
             cancel.check()?;
             self.record_binding_count(key, count)?;
+        }
+        self.attribute_writes
+            .try_reserve(incoming.attribute_writes.len())
+            .map_err(|_| SinkError::AllocationFailed)?;
+        for written in incoming.attribute_writes {
+            cancel.check()?;
+            self.attribute_writes.insert(written);
         }
         Ok(())
     }
@@ -1262,6 +1327,11 @@ impl ModuleBindings {
         if (!decorated || decorated_class)
             && let Some(key) = cache.key(name, cancel)?
         {
+            let returned_function = if class {
+                None
+            } else {
+                returned_binding(cache, declaration, cancel)?
+            };
             self.callables
                 .try_reserve(1)
                 .map_err(|_| SinkError::AllocationFailed)?;
@@ -1271,6 +1341,8 @@ impl ModuleBindings {
                     name_start: name.start_byte(),
                     declaration_end: declaration.end_byte(),
                     generic,
+                    function: !class,
+                    returned_function,
                     decorated_class,
                     plain_generic_class,
                 },
@@ -1482,6 +1554,16 @@ impl ModuleBindings {
                     "attribute" | "subscript" => {
                         if self.local.is_none() && Self::namespace_receiver(cache, node, cancel)? {
                             self.unknown = true;
+                        }
+                        if self.local.is_none()
+                            && let Some((receiver, member)) = super::module_calls::bare_member(node)
+                            && let (Some(receiver), Some(member)) =
+                                (cache.key(receiver, cancel)?, cache.key(member, cancel)?)
+                        {
+                            self.attribute_writes
+                                .try_reserve(1)
+                                .map_err(|_| SinkError::AllocationFailed)?;
+                            self.attribute_writes.insert((receiver, member));
                         }
                         true
                     }

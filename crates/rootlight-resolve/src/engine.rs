@@ -2597,6 +2597,8 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.computed_callee.call"
             | "python.generic_origin.call"
             | "python.doctest_generic_origin.call"
+            | "python.returned_function.call"
+            | "python.doctest_returned_function.call"
             | "python.qualified_call.call"
             | "python.written_class_method.call"
             | "python.from_import_call.call"
@@ -4719,6 +4721,11 @@ mod python_parameter_source_tests {
             ("python.parameter_callee.call", OccurrenceRole::CallSite),
             ("python.computed_callee.call", OccurrenceRole::CallSite),
             ("python.generic_origin.call", OccurrenceRole::CallSite),
+            ("python.returned_function.call", OccurrenceRole::CallSite),
+            (
+                "python.doctest_returned_function.call",
+                OccurrenceRole::CallSite,
+            ),
             (
                 "python.doctest_generic_origin.call",
                 OccurrenceRole::CallSite,
