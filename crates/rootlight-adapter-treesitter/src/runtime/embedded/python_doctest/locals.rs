@@ -13,10 +13,16 @@ type NameKey = [u8; 32];
 
 struct Binding {
     name: Origin,
-    extent: Origin,
     callable: bool,
     depth: usize,
     writes: usize,
+}
+
+struct WrittenFunction {
+    key: NameKey,
+    name: Origin,
+    extent: Origin,
+    depth: usize,
     formals: Vec<QueryCandidate>,
 }
 
@@ -35,6 +41,7 @@ struct Load {
 pub(super) struct Locals {
     first_example: Option<usize>,
     bindings: HashMap<NameKey, Binding>,
+    functions: Vec<WrittenFunction>,
     updates: Vec<Use>,
     uses: Vec<Load>,
 }
@@ -94,23 +101,36 @@ impl Locals {
         let mut cursor = root.walk();
         for statement in root.named_children(&mut cursor) {
             cancellation.check()?;
-            if statement.kind() == "function_definition"
-                && statement.child_by_field_name("type_parameters").is_none()
-                && let Some(name) = statement.child_by_field_name("name")
+            let function = if statement.kind() == "decorated_definition" {
+                statement.child_by_field_name("definition")
+            } else {
+                Some(statement)
+            };
+            if let Some(function) = function.filter(|node| {
+                node.kind() == "function_definition"
+                    && node.child_by_field_name("type_parameters").is_none()
+            }) && let Some(name) = function.child_by_field_name("name")
             {
-                if let Some(binding) =
-                    self.insert(name, source, bytes, true, depth, cancellation)?
-                    && binding.callable
-                    && source
-                        .origin(name.byte_range())
-                        .is_some_and(|origin| origin.start == binding.name.start)
-                    && let Some(extent) = source.origin(statement.byte_range())
+                if function == statement {
+                    self.insert(name, source, bytes, true, depth, cancellation)?;
+                }
+                if let Some((key, name)) = exact_name(name, source, bytes, cancellation)?
+                    && let Some(extent) = source.origin(function.byte_range())
                     && let Some(formals) =
-                        project_formals(statement, source, bytes, depth, scope_work, cancellation)?
+                        project_formals(function, source, bytes, depth, scope_work, cancellation)?
                 {
-                    // The declaration owns its body, while its definition remains at the written name.
-                    binding.extent = extent;
-                    binding.formals = formals;
+                    // This lexical scope belongs to the written body. The separate
+                    // transcript binding must prove which callable a later prompt sees.
+                    self.functions
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    self.functions.push(WrittenFunction {
+                        key,
+                        name,
+                        extent,
+                        depth,
+                        formals,
+                    });
                 }
             }
             if statement.kind() != "expression_statement" {
@@ -128,7 +148,7 @@ impl Locals {
                         .child_by_field_name("left")
                         .filter(|node| node.kind() == "identifier")
                 {
-                    let _ = self.insert(name, source, bytes, false, depth, cancellation)?;
+                    self.insert(name, source, bytes, false, depth, cancellation)?;
                 }
             }
         }
@@ -143,20 +163,18 @@ impl Locals {
         callable: bool,
         depth: usize,
         cancellation: &Cancellation,
-    ) -> Result<Option<&mut Binding>, AdapterError> {
+    ) -> Result<(), AdapterError> {
         let Some((key, name)) = exact_name(name, source, bytes, cancellation)? else {
-            return Ok(None);
+            return Ok(());
         };
         self.bindings
             .try_reserve(1)
             .map_err(|_| SinkError::AllocationFailed)?;
         let binding = self.bindings.entry(key).or_insert(Binding {
             name,
-            extent: name,
             callable,
             depth,
             writes: 0,
-            formals: Vec::new(),
         });
         if !callable {
             binding.writes = binding.writes.saturating_add(1);
@@ -171,7 +189,7 @@ impl Locals {
                 });
             }
         }
-        Ok(Some(binding))
+        Ok(())
     }
 
     pub(super) fn finish(
@@ -196,6 +214,10 @@ impl Locals {
         written_calls
             .try_reserve(self.uses.len())
             .map_err(|_| SinkError::AllocationFailed)?;
+        let mut function_names = HashSet::new();
+        function_names
+            .try_reserve(self.functions.len())
+            .map_err(|_| SinkError::AllocationFailed)?;
         let capture_count = self
             .uses
             .len()
@@ -204,8 +226,10 @@ impl Locals {
                 total.saturating_add(load.scopes.len().saturating_mul(3))
             }))
             .saturating_add(bindings.len().saturating_mul(3))
-            .saturating_add(bindings.values().fold(0usize, |total, binding| {
-                total.saturating_add(binding.formals.len())
+            .saturating_add(self.functions.iter().fold(0usize, |total, function| {
+                total
+                    .saturating_add(2)
+                    .saturating_add(function.formals.len())
             }))
             .saturating_add(self.updates.len().saturating_mul(2))
             .saturating_add(2);
@@ -235,8 +259,39 @@ impl Locals {
                 "python.doctest_body",
             ),
         ]);
-        for binding in bindings.values_mut() {
+        for mut function in self.functions {
             cancellation.check()?;
+            if !function_names.insert(function.name.start) {
+                continue;
+            }
+            let name_syntax = if bindings.get(&function.key).is_some_and(|binding| {
+                binding.callable && binding.name.start == function.name.start
+            }) {
+                "python.doctest_binding_name"
+            } else {
+                "python.doctest_function_scope_name"
+            };
+            candidates.extend([
+                candidate(
+                    function.extent,
+                    function.depth,
+                    StructuralRole::Declaration,
+                    "python.doctest_function",
+                ),
+                candidate(
+                    function.name,
+                    function.depth + 1,
+                    StructuralRole::Definition,
+                    name_syntax,
+                ),
+            ]);
+            candidates.append(&mut function.formals);
+        }
+        for binding in bindings.values() {
+            cancellation.check()?;
+            if binding.callable && function_names.contains(&binding.name.start) {
+                continue;
+            }
             let declaration = if binding.callable {
                 "python.doctest_function"
             } else {
@@ -244,7 +299,7 @@ impl Locals {
             };
             candidates.extend([
                 candidate(
-                    binding.extent,
+                    binding.name,
                     binding.depth,
                     StructuralRole::Declaration,
                     declaration,
@@ -256,7 +311,6 @@ impl Locals {
                     "python.doctest_binding_name",
                 ),
             ]);
-            candidates.append(&mut binding.formals);
             if !binding.callable {
                 candidates.push(candidate(
                     binding.name,

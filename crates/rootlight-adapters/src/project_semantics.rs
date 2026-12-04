@@ -4265,7 +4265,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         String::new()
                     };
                     let arity = parameter_arity(&signature);
-                    let identity_discriminator = if typescript_parameter_property_field {
+                    let identity_discriminator = if definition.is_some_and(|definition| {
+                        definition.syntax_kind().as_str()
+                            == "python.doctest_function_scope_name.definition"
+                    }) {
+                        let Some(identity) =
+                            python_scopes.doctest_function_identity(declaration.local_id())
+                        else {
+                            identity_refused = true;
+                            break 'draft None;
+                        };
+                        Some(identity.to_vec())
+                    } else if typescript_parameter_property_field {
                         Some(rootlight_adapter_sdk::TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR.to_vec())
                     } else if kind == EntityKind::Field
                         && parameter_properties

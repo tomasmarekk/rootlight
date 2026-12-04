@@ -14,6 +14,7 @@ const FIRST_ITERABLE: &str = "python.first_comprehension_iterable.scope_type";
 const DOCTEST_BODY: &str = "python.doctest_body.scope_type";
 pub(crate) const DOCTEST_NAMESPACE: &str = "python.doctest_namespace.declaration";
 pub(crate) const DOCTEST_FUNCTION: &str = "python.doctest_function.declaration";
+const DOCTEST_FUNCTION_SCOPE_NAME: &str = "python.doctest_function_scope_name.definition";
 
 /// The lexical container and source-order identity of an anonymous expression.
 pub struct PythonExpressionScope {
@@ -30,6 +31,7 @@ pub struct PythonExpressionScope {
 pub struct PythonExpressionScopes {
     anonymous: BTreeMap<u64, PythonExpressionScope>,
     calls: BTreeMap<u64, Option<u64>>,
+    doctest_functions: BTreeMap<u64, [u8; 32]>,
 }
 
 impl PythonExpressionScopes {
@@ -47,6 +49,11 @@ impl PythonExpressionScopes {
     /// An admitted site with no local owner belongs to the file module.
     pub fn call_owner(&self, id: u64) -> Option<Option<u64>> {
         self.calls.get(&id).copied()
+    }
+
+    /// Identify a written function body independently of its transcript binding.
+    pub fn doctest_function_identity(&self, id: u64) -> Option<[u8; 32]> {
+        self.doctest_functions.get(&id).copied()
     }
 
     /// Find a named-expression binding owner outside its comprehension scopes.
@@ -180,6 +187,7 @@ fn collect_scopes<'a>(
     let mut boundaries = BTreeMap::<u64, Vec<SourceSpan>>::new();
     let mut anonymous = Vec::new();
     let mut calls = Vec::new();
+    let mut doctest_names = Vec::new();
     for fact in facts {
         cancellation.check()?;
         by_id.insert(fact.local_id(), fact);
@@ -190,6 +198,13 @@ fn collect_scopes<'a>(
                 .try_reserve(1)
                 .map_err(|_| SinkError::AllocationFailed)?;
             anonymous.push(fact);
+        } else if fact.kind() == SyntaxFactKind::Occurrence
+            && fact.syntax_kind().as_str() == DOCTEST_FUNCTION_SCOPE_NAME
+        {
+            doctest_names
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            doctest_names.push(fact);
         } else if include_calls
             && fact.kind() == SyntaxFactKind::Occurrence
             && matches!(
@@ -203,7 +218,7 @@ fn collect_scopes<'a>(
             calls.push(fact);
         }
     }
-    if anonymous.is_empty() && calls.is_empty() {
+    if anonymous.is_empty() && calls.is_empty() && doctest_names.is_empty() {
         return Ok(PythonExpressionScopes::default());
     }
     for marker in by_id.values().filter(|fact| {
@@ -285,8 +300,49 @@ fn collect_scopes<'a>(
             call_owners.insert(call.local_id(), owner);
         }
     }
+    doctest_names.sort_by_key(|name| (name.span().start_byte(), name.local_id()));
+    let mut doctest_functions = BTreeMap::new();
+    let mut next_in_transcript = BTreeMap::<u64, u64>::new();
+    for name in doctest_names {
+        cancellation.check()?;
+        let Some(declaration) = name
+            .parent()
+            .and_then(|id| by_id.get(&id))
+            .filter(|declaration| {
+                declaration.kind() == SyntaxFactKind::Declaration
+                    && declaration.syntax_kind().as_str() == DOCTEST_FUNCTION
+                    && declaration.depth() < name.depth()
+                    && contains(declaration.span(), name.span())
+            })
+        else {
+            continue;
+        };
+        let Some(Some(transcript)) =
+            lexical_parent(declaration, &by_id, &boundaries, cancellation)?
+        else {
+            continue;
+        };
+        if !by_id
+            .get(&transcript)
+            .is_some_and(|owner| owner.syntax_kind().as_str() == DOCTEST_NAMESPACE)
+        {
+            continue;
+        }
+        let ordinal = next_in_transcript.entry(transcript).or_default();
+        let identity = derive_structural_occurrence_identity(
+            "rootlight.python-doctest-function-scope/1",
+            None,
+            DOCTEST_FUNCTION_SCOPE_NAME,
+            *ordinal,
+        );
+        *ordinal = ordinal
+            .checked_add(1)
+            .ok_or(SinkError::AccountingOverflow)?;
+        doctest_functions.insert(declaration.local_id(), identity);
+    }
     Ok(PythonExpressionScopes {
         anonymous: scopes,
         calls: call_owners,
+        doctest_functions,
     })
 }

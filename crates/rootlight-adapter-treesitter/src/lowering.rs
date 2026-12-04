@@ -11882,9 +11882,26 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 typescript_formals
                     .insert(fact.local_id(), signature_capture.map(SyntaxFact::local_id));
             }
-            let identity_discriminator = if self.language_for_fact(fact) == "typescript"
-                && !bodyless_typescript
-            {
+            let identity_discriminator = if definition.is_some_and(|definition| {
+                definition.syntax_kind().as_str() == "python.doctest_function_scope_name.definition"
+            }) {
+                let Some(identity) = python_scopes.doctest_function_identity(fact.local_id())
+                else {
+                    unsupported_scope_entities.insert(fact.local_id());
+                    parent_scope
+                        .get_or_insert_with(ScopeContext::default)
+                        .unsupported_semantic_identity = true;
+                    nearest_entity_ancestor.insert(fact.local_id(), None);
+                    nearest_scope_ancestor.insert(fact.local_id(), parent_scope);
+                    continue;
+                };
+                account_string(
+                    total_string_bytes,
+                    identity.len(),
+                    self.request.limits().ir(),
+                )?;
+                Some(identity.to_vec())
+            } else if self.language_for_fact(fact) == "typescript" && !bodyless_typescript {
                 let lookup = |id| {
                     self.coordinates
                         .facts()

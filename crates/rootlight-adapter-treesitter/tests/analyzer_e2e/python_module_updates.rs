@@ -2910,6 +2910,101 @@ fn python_doctest_formal_reads_choose_the_function_slot() {
 }
 
 #[test]
+fn python_doctest_written_function_formals_survive_rebinding_and_decoration() {
+    let text = concat!(
+        "def demonstrate():\n",
+        "    \"\"\"\n",
+        "    >>> def convert(number):\n",
+        "    ...     return number + 1\n",
+        "    >>> convert(2)\n",
+        "    3\n",
+        "    >>> def convert(text):\n",
+        "    ...     return text\n",
+        "    >>> convert('abc')\n",
+        "    'abc'\n",
+        "    >>> @decorate\n",
+        "    ... def render(item):\n",
+        "    ...     return item\n",
+        "    >>> render(4)\n",
+        "    4\n",
+        "    \"\"\"\n",
+    );
+    let analyzed = output(text.as_bytes());
+    let document = analyzed.document();
+    let offset = |source: &str| text.find(source).unwrap() as u64;
+    let mut owners = Vec::new();
+    for (name, formal, use_text) in [
+        ("convert", "number", "return number"),
+        ("convert", "text", "return text"),
+        ("render", "item", "return item"),
+    ] {
+        let declaration = offset(&format!("{name}({formal}"));
+        let name_end = declaration + name.len() as u64;
+        let function =
+            definition_of_kind(document, name, declaration, name_end, EntityKind::Function);
+        assert!(!owners.contains(&function));
+        owners.push(function);
+        let length = formal.len() as u64;
+        let binder = name_end + 1;
+        let parameter = definition_of_kind(
+            document,
+            formal,
+            binder,
+            binder + length,
+            EntityKind::Parameter,
+        );
+        assert!(document.entities.iter().any(|entity| entity.id == parameter
+            && entity.container == Some(rootlight_ir::ContainerRef::Entity(function))));
+        let use_start = offset(use_text) + "return ".len() as u64;
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == use_start
+                        && site.source.span().end_byte() == use_start + length
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("one {role:?} for {formal}");
+            };
+            assert_eq!(site.enclosing, Some(function));
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: parameter }
+            );
+            let (subject, predicate) = if role == OccurrenceRole::Read {
+                (RelationEndpoint::Entity(function), RelationPredicate::Reads)
+            } else {
+                (
+                    RelationEndpoint::Occurrence(site.id),
+                    RelationPredicate::RefersTo,
+                )
+            };
+            assert!(document.relations.iter().any(|edge| edge.subject == subject
+                && edge.predicate == predicate
+                && edge.object == RelationEndpoint::Entity(parameter)
+                && edge.evidence.source.as_ref() == Some(&site.source)));
+        }
+    }
+    for prompt in ["convert(2)", "convert('abc')", "render(4)"] {
+        let start = offset(prompt);
+        let calls: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite && site.source.span().start_byte() == start
+            })
+            .collect();
+        let [call] = calls.as_slice() else {
+            panic!("one written call at {prompt}");
+        };
+        assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+    }
+}
+
+#[test]
 fn python_doctest_artifact_preserves_written_bindings_at_the_required_floor() {
     let text = concat!(
         "def demonstrate():\n",

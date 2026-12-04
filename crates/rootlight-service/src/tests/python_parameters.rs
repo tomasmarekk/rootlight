@@ -723,6 +723,13 @@ fn deep_python_doctest_formals_stay_with_the_documented_function() {
         "    5\n",
         "    >>> delta\n",
         "    9\n",
+        "    >>> def swap(number):\n",
+        "    ...     return number\n",
+        "    >>> def swap(text):\n",
+        "    ...     return text\n",
+        "    >>> @decorate\n",
+        "    ... def render(item):\n",
+        "    ...     return item\n",
         "    \"\"\"\n",
     );
     write_language_fixture(fixture.path(), &[("documented.py", source)]);
@@ -829,6 +836,55 @@ fn deep_python_doctest_formals_stay_with_the_documented_function() {
             assert_eq!(site.enclosing, owner);
         }
         assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+    }
+    for (name, formal) in [("swap", "number"), ("swap", "text"), ("render", "item")] {
+        let declaration = at(&format!("def {name}({formal}"));
+        let body = at(&format!("return {formal}")) + "return ".len() as u64;
+        let functions: Vec<_> = document
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Function
+                    && entity.canonical_name == name
+                    && entity.evidence.source.as_ref().is_some_and(|source| {
+                        source.span().start_byte() == declaration
+                            && source.span().end_byte() == body + formal.len() as u64
+                    })
+            })
+            .collect();
+        let [function] = functions.as_slice() else {
+            panic!("one physical scope for {name}({formal})");
+        };
+        let parameter = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Parameter
+                    && entity.canonical_name == formal
+                    && entity.container == Some(ContainerRef::Entity(function.id))
+            })
+            .unwrap();
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == body
+                        && site.source.span().end_byte() == body + formal.len() as u64
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("one {role:?} for {formal} inside {name}");
+            };
+            assert_eq!(site.enclosing, Some(function.id));
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved {
+                    symbol: parameter.id
+                }
+            );
+        }
     }
 }
 

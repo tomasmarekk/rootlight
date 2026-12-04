@@ -1450,13 +1450,18 @@ impl<'a> CandidateIndex<'a> {
                     occurrence.syntax_kind.as_str(),
                     "python.local_variable_name.definition"
                         | "python.doctest_binding_name.definition"
+                        | "python.doctest_function_scope_name.definition"
                 )
                 && let OccurrenceTarget::Resolved { symbol } = occurrence.target
                 && index.entities.get(&symbol).is_some_and(|entity| {
                     entity.language == "python"
                         && (entity.kind == EntityKind::Variable
-                            || occurrence.syntax_kind == "python.doctest_binding_name.definition"
-                                && entity.kind == EntityKind::Function)
+                            || entity.kind == EntityKind::Function
+                                && matches!(
+                                    occurrence.syntax_kind.as_str(),
+                                    "python.doctest_binding_name.definition"
+                                        | "python.doctest_function_scope_name.definition"
+                                ))
                 })
             {
                 index.python_local_symbols.insert(symbol);
