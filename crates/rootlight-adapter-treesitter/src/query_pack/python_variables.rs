@@ -2475,6 +2475,45 @@ impl<'source> CaptureCache<'source> {
         Ok(Some(true))
     }
 
+    fn refine_class_base_import(
+        &mut self,
+        root: Node<'_>,
+        name: Node<'_>,
+        role: StructuralRole,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        if role != StructuralRole::Scope
+            || name.kind() != "identifier"
+            || !super::python_class_base_argument(name)
+            || !self.complete
+            || !matches!(
+                self.evaluation_scope_with_headers(name, true, cancel)?,
+                Some(EvaluationScope::Module)
+            )
+        {
+            return Ok(false);
+        }
+        let Some(key) = self.key(name, cancel)? else {
+            return Ok(false);
+        };
+        if self.conditional_scope.is_none() {
+            self.conditional_scope = Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+        }
+        let Some(start) = self
+            .conditional_scope
+            .as_ref()
+            .and_then(|scope| scope.preceding_import(key, name.start_byte()))
+        else {
+            return Ok(false);
+        };
+        candidate.role = StructuralRole::Signature;
+        candidate.syntax = "python.class_base_import_target";
+        candidate.start = start;
+        candidate.required = true;
+        Ok(true)
+    }
+
     fn refine_module_callable(
         &mut self,
         root: Node<'_>,
@@ -2912,6 +2951,9 @@ impl<'source> CaptureCache<'source> {
         }
         if let Some(keep) = self.refine_module_context_use(root, node, role, candidate, cancel)? {
             return Ok(keep);
+        }
+        if self.refine_class_base_import(root, node, role, candidate, cancel)? {
+            return Ok(true);
         }
         if let Some(keep) = self.refine_module_callable(root, node, role, candidate, cancel)? {
             return Ok(keep);

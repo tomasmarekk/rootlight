@@ -6286,6 +6286,11 @@ fn candidate_for_capture(
         {
             "python.parameter"
         }
+        StructuralRole::Signature
+            if family == GrammarFamily::Python && python_class_base_argument(capture.node) =>
+        {
+            "python.class_base"
+        }
         StructuralRole::ScopeType if family == GrammarFamily::Python => {
             match capture.node.parent().map(|node| node.kind()) {
                 Some("function_definition") => "python.function_body",
@@ -7063,6 +7068,15 @@ fn candidate_for_capture(
         syntax,
         required: false,
         native_depth: capture_depth,
+    })
+}
+
+fn python_class_base_argument(node: tree_sitter::Node<'_>) -> bool {
+    node.parent().is_some_and(|arguments| {
+        arguments.parent().is_some_and(|class| {
+            class.kind() == "class_definition"
+                && class.child_by_field_name("superclasses") == Some(arguments)
+        })
     })
 }
 

@@ -1478,6 +1478,7 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
         fact.kind() == SyntaxFactKind::Declaration
             && fact.syntax_kind().as_str() == "python.doctest_namespace.declaration"
     });
+    let has_class_base = facts.iter().any(is_python_class_base);
     let mut selected = BTreeSet::new();
     for fact in facts.iter().filter(|fact| {
         structural_entity_kind(fact).is_some()
@@ -1491,7 +1492,12 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
                         | "python.function_body.scope_type"
                         | "python.class_body.scope_type"
                 ))
+            || (has_class_base
+                && fact.kind() == SyntaxFactKind::Signature
+                && fact.syntax_kind().as_str() == "python.class_body.scope_type")
             || TypeScriptHeritageBase::from_fact(fact).is_some()
+            || is_python_class_base(fact)
+            || is_python_class_base_import(fact)
             || rootlight_adapter_sdk::is_typescript_signature_parameter_metadata(fact)
             || is_typescript_parameter_field_owner_metadata(fact)
             || ecmascript::source_shapes::is_metadata(fact)
@@ -2034,6 +2040,7 @@ struct DeclarationDraft {
     name: String,
     header: String,
     typescript_bases: Vec<TypeScriptHeritageBase>,
+    python_bases: Vec<SourceSpan>,
     signature: String,
     identity_discriminator: Option<Vec<u8>>,
     kind: EntityKind,
@@ -2071,6 +2078,16 @@ struct TypeScriptHeritageBase {
     predicate: RelationPredicate,
     role: OccurrenceRole,
     span: SourceSpan,
+}
+
+fn is_python_class_base(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && fact.syntax_kind().as_str() == "python.class_base.signature"
+}
+
+fn is_python_class_base_import(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && fact.syntax_kind().as_str() == "python.class_base_import_target.signature"
 }
 
 impl TypeScriptHeritageBase {
@@ -2359,6 +2376,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     python_local_targets: PythonScopedTargets,
     python_formal_targets: PythonScopedTargets,
     python_scope_targets: BTreeMap<(SourceSpan, OccurrenceRole), u64>,
+    python_class_base_imports: BTreeMap<SourceSpan, SourceSpan>,
     occurrences: Vec<OccurrenceDraft>,
     module_by_file: BTreeMap<FileId, SymbolId>,
     path_by_file: BTreeMap<FileId, String>,
@@ -2462,6 +2480,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             python_local_targets: BTreeMap::new(),
             python_formal_targets: BTreeMap::new(),
             python_scope_targets: BTreeMap::new(),
+            python_class_base_imports: BTreeMap::new(),
             occurrences: Vec::new(),
             module_by_file: BTreeMap::new(),
             path_by_file: BTreeMap::new(),
@@ -3017,11 +3036,22 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let mut definition_captures = BTreeMap::<u64, Vec<&SyntaxFact>>::new();
             let mut signature_captures = BTreeMap::<u64, Vec<&SyntaxFact>>::new();
             let mut typescript_bases = BTreeMap::<u64, Vec<TypeScriptHeritageBase>>::new();
+            let mut python_bases = BTreeMap::<u64, Vec<SourceSpan>>::new();
+            let mut python_base_owners = BTreeMap::<SourceSpan, u64>::new();
+            let mut python_base_import_markers = BTreeMap::<u64, Option<SourceSpan>>::new();
             let mut rust_impl_captures = BTreeMap::<u64, RustImplCaptures<'_>>::new();
             for fact in &ordered_facts {
                 let parent_declaration = fact
                     .parent()
                     .and_then(|parent| nearest_declaration.get(&parent).copied().flatten());
+                if self.analyzer.language == SemanticProjectLanguage::Python
+                    && is_python_class_base_import(fact)
+                {
+                    python_base_import_markers
+                        .entry(fact.span().end_byte())
+                        .and_modify(|previous| *previous = None)
+                        .or_insert(Some(fact.span()));
+                }
                 if skip_native_shape(fact) {
                     if let Some(kind) = ecmascript::source_shapes::named_method_kind(fact)
                         && let Some(method) = parent_declaration
@@ -3048,6 +3078,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             && let Some(base) = TypeScriptHeritageBase::from_fact(fact)
                         {
                             typescript_bases.entry(declaration).or_default().push(base);
+                        } else if self.analyzer.language == SemanticProjectLanguage::Python
+                            && is_python_class_base(fact)
+                        {
+                            python_bases
+                                .entry(declaration)
+                                .or_default()
+                                .push(fact.span());
+                            python_base_owners.insert(fact.span(), declaration);
                         } else if is_definition_fact(fact) {
                             definition_captures
                                 .entry(declaration)
@@ -3081,6 +3119,24 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             .insert_self_type(fact),
                         _ => {}
                     }
+                }
+            }
+            for base in python_base_owners.keys().copied() {
+                let Some(Some(marker)) = python_base_import_markers.get(&base.end_byte()) else {
+                    continue;
+                };
+                let start = marker.start_byte();
+                let Some(end) = start.checked_add(base.end_byte() - base.start_byte()) else {
+                    continue;
+                };
+                let binder = SourceSpan::new(base.file(), start, end)
+                    .map_err(|_| provider_failure("python-class-base-import-source"))?;
+                if marker.file() == base.file()
+                    && end <= base.start_byte()
+                    && let (Some(binder_text), Some(base_text)) = (text_for(binder), text_for(base))
+                    && binder_text == base_text
+                {
+                    self.python_class_base_imports.insert(base, binder);
                 }
             }
             let positive_test_declarations =
@@ -4280,6 +4336,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             typescript_bases: typescript_bases
                                 .remove(&declaration.local_id())
                                 .unwrap_or_default(),
+                            python_bases: python_bases
+                                .remove(&declaration.local_id())
+                                .unwrap_or_default(),
                             signature,
                             identity_discriminator,
                             kind,
@@ -5219,13 +5278,29 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         } else {
                             nearest_declaration
                         };
-                        let enclosing_declaration = if role == OccurrenceRole::Definition {
+                        let class_base = python_base_owners
+                            .get(&fact.span())
+                            .copied()
+                            .filter(|class| enclosing_declaration == Some(*class))
+                            .filter(|_| {
+                                matches!(role, OccurrenceRole::Read | OccurrenceRole::Reference)
+                            });
+                        let enclosing_declaration = if let Some(class) = class_base {
+                            facts_by_id
+                                .get(&class)
+                                .and_then(|class| class.parent())
+                                .and_then(|parent| nearest_materialized_declaration.get(&parent))
+                                .copied()
+                                .flatten()
+                        } else if role == OccurrenceRole::Definition {
                             enclosing_declaration
                         } else {
                             python_scopes.evaluation_owner(enclosing_declaration, fact.span())
                         };
                         let module = self.module_by_file.get(&fact.span().file()).copied();
-                        let enclosing = if python_written_owner {
+                        let enclosing = if python_written_owner
+                            || (class_base.is_some() && enclosing_declaration.is_none())
+                        {
                             module
                         } else {
                             enclosing_scope(fact, &facts_by_id, &scope_symbols).or(module)
@@ -6219,7 +6294,20 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             } else {
                 None
             };
-            let unbounded = if let Some(symbol) = lexical_target.or(initialized) {
+            let class_base_import =
+                if matches!(draft.role, OccurrenceRole::Read | OccurrenceRole::Reference) {
+                    self.python_class_base_import_target(
+                        draft.source.span(),
+                        &draft.name,
+                        &definitions,
+                        &import_targets,
+                    )?
+                } else {
+                    None
+                };
+            let unbounded = if let Some(symbol) =
+                lexical_target.or(initialized).or(class_base_import)
+            {
                 ResolutionCandidates {
                     symbols: vec![symbol],
                     kind: ResolutionKind::Binding,
@@ -7061,6 +7149,15 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             else {
                 continue;
             };
+            if self.analyzer.language == SemanticProjectLanguage::Python {
+                self.materialize_python_class_bases(
+                    &declaration,
+                    subject,
+                    definitions,
+                    import_targets,
+                )?;
+                continue;
+            }
             let bases = if self.analyzer.language == SemanticProjectLanguage::TypeScript {
                 let input = self.input_for_file(declaration.file)?;
                 let maximum = self.request.limits().ir().max_string_bytes;
@@ -7219,6 +7316,146 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             }
         }
         Ok(())
+    }
+
+    fn materialize_python_class_bases(
+        &mut self,
+        declaration: &DeclarationDraft,
+        child: SymbolId,
+        definitions: &ProjectDefinitionIndex,
+        import_targets: &ProjectImportTargetIndex,
+    ) -> Result<(), AdapterError> {
+        if declaration.kind != EntityKind::Class || declaration.python_bases.is_empty() {
+            return Ok(());
+        }
+        let file = declaration.file;
+        let input = self.input_for_file(file)?.clone();
+        let enclosing = declaration
+            .parent_declaration
+            .and_then(|owner| self.symbol_by_declaration.get(&(file, owner)).copied())
+            .or_else(|| self.module_by_file.get(&file).copied());
+        let provenance = self.provenance_for_file(file)?;
+        for &span in &declaration.python_bases {
+            self.cancellation.check()?;
+            if !contains_span(declaration.span, span) {
+                return Err(provider_failure("python-class-base-source"));
+            }
+            let written = source_text(input.source().bytes(), span)
+                .ok_or_else(|| provider_failure("python-class-base-source"))?;
+            let spelling_hash = content_hash(written.as_bytes());
+            let source = source_for_span(&input, span);
+            let local = self
+                .python_scope_targets
+                .get(&(span, OccurrenceRole::Read))
+                .and_then(|binding| self.symbol_by_declaration.get(&(file, *binding)))
+                .copied()
+                .filter(|symbol| {
+                    definitions.get(written).is_some_and(|entities| {
+                        entities.iter().any(|entity| {
+                            entity.symbol == *symbol && entity.kind == EntityKind::Class
+                        })
+                    })
+                });
+            let confirmed = if local.is_some() {
+                local
+            } else {
+                self.python_class_base_import_target(span, written, definitions, import_targets)?
+            };
+            let mut occurrence = OccurrenceRecord {
+                id: FactId::from_bytes([0; 20]),
+                repository: source.repository(),
+                generation: source.generation(),
+                file,
+                source: source.clone(),
+                role: OccurrenceRole::InheritanceUse,
+                enclosing,
+                target: confirmed.map_or(
+                    OccurrenceTarget::Unresolved {
+                        text_hash: spelling_hash,
+                    },
+                    |symbol| OccurrenceTarget::Resolved { symbol },
+                ),
+                syntactic_text_hash: spelling_hash,
+                syntax_kind: "python.class_base.inheritance_use".to_owned(),
+                provenance,
+                confidence: confidence(if confirmed.is_some() {
+                    STATIC_CALL_CONFIDENCE
+                } else {
+                    0
+                })?,
+                evidence: direct_evidence(source.clone()),
+            };
+            occurrence.id = derive_occurrence_record_id(&occurrence)
+                .map_err(|_| provider_failure("python-class-base-identity"))?;
+            self.push_record(IrRecord::Occurrence(occurrence))?;
+            self.state_mut_by_file(file)?
+                .increment(FactDomain::Occurrences)?;
+            if let Some(parent) = confirmed {
+                self.push_relation(
+                    file,
+                    RelationEndpoint::Entity(child),
+                    RelationPredicate::Extends,
+                    RelationEndpoint::Entity(parent),
+                    STATIC_CALL_CONFIDENCE,
+                    EvidenceKind::Derived,
+                    source,
+                )?;
+            } else {
+                self.push_relation_gap(&input, span, "python-class-base-target-unavailable")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn python_class_base_import_target(
+        &self,
+        base: SourceSpan,
+        name: &str,
+        definitions: &ProjectDefinitionIndex,
+        import_targets: &ProjectImportTargetIndex,
+    ) -> Result<Option<SymbolId>, AdapterError> {
+        let Some(binding) = self.python_class_base_imports.get(&base).copied() else {
+            return Ok(None);
+        };
+        let mut imports = self
+            .imports_for_file(base.file())
+            .filter(|import| contains_span(import.span, binding));
+        let Some(import) = imports.next() else {
+            return Ok(None);
+        };
+        if imports.next().is_some() {
+            return Ok(None);
+        }
+        let mut names = import.bindings.iter().filter_map(|binding| match binding {
+            ImportBinding::Named { local, imported } if local == name => Some(imported.as_str()),
+            _ => None,
+        });
+        let Some(name) = names.next() else {
+            return Ok(None);
+        };
+        if names.next().is_some() {
+            return Ok(None);
+        }
+        let Some([provider]) = import_targets
+            .get(&(base.file(), import.module.clone()))
+            .map(Vec::as_slice)
+        else {
+            return Ok(None);
+        };
+        let Some(candidates) = definitions.get(name) else {
+            return Ok(None);
+        };
+        self.budget
+            .expand(candidates.len(), self.request.limits(), self.cancellation)?;
+        let mut classes = candidates.iter().filter(|entity| {
+            entity.file == *provider
+                && entity.kind == EntityKind::Class
+                && self.python_module_callables.contains(&entity.symbol)
+        });
+        Ok(classes
+            .next()
+            .filter(|_| classes.next().is_none())
+            .map(|entity| entity.symbol))
     }
 
     fn materialize_generated_mappings(&mut self) -> Result<(), AdapterError> {
@@ -11745,7 +11982,6 @@ fn inheritance_names(
         SemanticProjectLanguage::TypeScript | SemanticProjectLanguage::JavaScript => {
             matches!(kind, EntityKind::Class | EntityKind::Interface)
         }
-        SemanticProjectLanguage::Python => kind == EntityKind::Class,
         SemanticProjectLanguage::Go => kind == EntityKind::Interface,
         SemanticProjectLanguage::Java
         | SemanticProjectLanguage::Cpp
@@ -11761,6 +11997,7 @@ fn inheritance_names(
         ),
         SemanticProjectLanguage::Rust
         | SemanticProjectLanguage::C
+        | SemanticProjectLanguage::Python
         | SemanticProjectLanguage::Dart => false,
     };
     if !eligible {
@@ -11775,23 +12012,6 @@ fn inheritance_names(
                     "implements",
                     RelationPredicate::Implements,
                 ))
-                .collect()
-        }
-        SemanticProjectLanguage::Python => {
-            let Some((_, bases)) = header.split_once('(') else {
-                return Vec::new();
-            };
-            bases
-                .split(')')
-                .next()
-                .unwrap_or_default()
-                .split(',')
-                .filter_map(|base| {
-                    tokenize_identifiers(base)
-                        .into_iter()
-                        .next()
-                        .map(|name| (RelationPredicate::Extends, name))
-                })
                 .collect()
         }
         SemanticProjectLanguage::Go => {
@@ -11820,6 +12040,7 @@ fn inheritance_names(
         }
         SemanticProjectLanguage::Rust
         | SemanticProjectLanguage::C
+        | SemanticProjectLanguage::Python
         | SemanticProjectLanguage::Dart => Vec::new(),
     }
 }
@@ -13608,6 +13829,7 @@ mod typescript_method_parameter_owner_tests {
                 name: "owner".to_owned(),
                 header: String::new(),
                 typescript_bases: vec![],
+                python_bases: vec![],
                 signature: String::new(),
                 identity_discriminator: None,
                 kind,

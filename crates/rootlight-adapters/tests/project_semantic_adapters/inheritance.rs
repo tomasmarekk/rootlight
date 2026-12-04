@@ -218,6 +218,232 @@ fn python_function_parameters_do_not_become_base_classes() {
 }
 
 #[test]
+fn python_class_bases_keep_written_positions_and_the_evaluating_scope() {
+    let source = concat!(
+        "import external as provider\n\n",
+        "class Parent:\n",
+        "    pass\n\n",
+        "class Child(Parent, provider.Remote, Mapping[Key, Value], metaclass=Meta):\n",
+        "    class Parent:\n",
+        "        pass\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["main.py", "other.py"],
+        [source, "class Parent:\n    pass\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.sources[0].span().file();
+    let module = document
+        .entities
+        .iter()
+        .find(|candidate| {
+            candidate.kind == EntityKind::Module
+                && candidate
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span().file() == file)
+        })
+        .unwrap();
+    let declaration = source.find("class Parent").unwrap() + "class ".len();
+    let parents = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span() == span(file, declaration, declaration + "Parent".len())
+        })
+        .collect::<Vec<_>>();
+    let [parent] = parents.as_slice() else {
+        panic!("one written outer Parent definition");
+    };
+    let OccurrenceTarget::Resolved { symbol: parent } = parent.target else {
+        panic!("the written outer Parent has an identity");
+    };
+    let child = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == "Child")
+        .unwrap();
+    let authored = [
+        (
+            "Parent",
+            source.find("Child(Parent").unwrap() + "Child(".len(),
+        ),
+        ("provider.Remote", source.find("provider.Remote").unwrap()),
+        (
+            "Mapping[Key, Value]",
+            source.find("Mapping[Key, Value]").unwrap(),
+        ),
+    ];
+    for (spelling, start) in authored {
+        let geometry = span(file, start, start + spelling.len());
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span() == geometry && site.role == OccurrenceRole::InheritanceUse
+            })
+            .collect::<Vec<_>>();
+        let [site] = sites.as_slice() else {
+            panic!("one complete authored base {spelling}");
+        };
+        assert_eq!(site.enclosing, Some(module.id));
+        if spelling == "Parent" {
+            let effects = document
+                .occurrences
+                .iter()
+                .filter(|effect| effect.source.span() == geometry)
+                .map(|effect| (effect.role, effect.syntax_kind.as_str(), &effect.target))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: parent },
+                "{effects:?}"
+            );
+        } else {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        }
+    }
+    let parent_site = span(file, authored[0].1, authored[0].1 + authored[0].0.len());
+    for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == role && site.source.span() == parent_site)
+            .collect::<Vec<_>>();
+        let [site] = sites.as_slice() else {
+            panic!("one authored {role:?} for Parent");
+        };
+        assert_eq!(site.enclosing, Some(module.id));
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: parent });
+    }
+    let edges = document
+        .relations
+        .iter()
+        .filter(|relation| {
+            relation.predicate == RelationPredicate::Extends
+                && relation.subject == RelationEndpoint::Entity(child.id)
+        })
+        .collect::<Vec<_>>();
+    let [edge] = edges.as_slice() else {
+        panic!("one proven repository base for Child");
+    };
+    assert_eq!(edge.object, RelationEndpoint::Entity(parent));
+    assert_eq!(edge.evidence.source.as_ref().unwrap().span(), parent_site);
+}
+
+#[test]
+fn python_class_base_imports_require_the_written_binding_to_be_available() {
+    let source = concat!(
+        "from provider import Root as Parent\n",
+        "class Direct(Parent):\n",
+        "    pass\n",
+        "if enabled:\n",
+        "    from provider import Root as Conditional\n",
+        "class Possible(Conditional):\n",
+        "    pass\n",
+        "class Later(Before):\n",
+        "    pass\n",
+        "from provider import Root as Before\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["main.py", "provider.py", "unrelated.py"],
+        [source, "class Root:\n    pass\n", "class Root:\n    pass\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let result = analyze_with_real_parser(&fixture);
+    let document = result.document();
+    let file = fixture.sources[0].span().file();
+    let provider = fixture.sources[1].span().file();
+    let base = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Class
+                && entity.canonical_name == "Root"
+                && entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span().file() == provider)
+        })
+        .unwrap();
+    let module = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Module
+                && entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span().file() == file)
+        })
+        .unwrap();
+    for (class, spelling, resolved) in [
+        ("Direct", "Parent", true),
+        ("Possible", "Conditional", false),
+        ("Later", "Before", false),
+    ] {
+        let prefix = format!("{class}(");
+        let start = source.find(&prefix).unwrap() + prefix.len();
+        let geometry = span(file, start, start + spelling.len());
+        let elements = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span() == geometry && site.role == OccurrenceRole::InheritanceUse
+            })
+            .collect::<Vec<_>>();
+        let [site] = elements.as_slice() else {
+            panic!("one authored base for {class}");
+        };
+        assert_eq!(site.enclosing, Some(module.id));
+        if resolved {
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: base.id });
+            for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+                let effects = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.source.span() == geometry && site.role == role)
+                    .collect::<Vec<_>>();
+                let [effect] = effects.as_slice() else {
+                    panic!("one {role:?} for {class}");
+                };
+                assert_eq!(effect.enclosing, Some(module.id));
+                assert_eq!(
+                    effect.target,
+                    OccurrenceTarget::Resolved { symbol: base.id }
+                );
+            }
+        } else {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        }
+        let subject = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == class)
+            .unwrap();
+        let edges = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Extends
+                    && edge.subject == RelationEndpoint::Entity(subject.id)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(edges.len(), usize::from(resolved));
+        if let [edge] = edges.as_slice() {
+            assert_eq!(edge.object, RelationEndpoint::Entity(base.id));
+            assert_eq!(edge.evidence.source.as_ref().unwrap().span(), geometry);
+        }
+    }
+}
+
+#[test]
 fn java_generic_bounds_do_not_replace_the_declared_base() {
     let source = concat!(
         "class Constraint {}\n",

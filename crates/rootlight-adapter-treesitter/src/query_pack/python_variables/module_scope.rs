@@ -16,6 +16,7 @@ pub(super) struct ModuleBindings {
     copied_namespace: bool,
     bindings: HashMap<NameKey, u8>,
     context_targets: HashMap<NameKey, ModuleContextTarget>,
+    direct_imports: HashMap<NameKey, (usize, usize)>,
     directives: HashMap<usize, Directives>,
     callables: HashMap<NameKey, WrittenCallable>,
     function_locals: HashMap<usize, LocalNames>,
@@ -140,6 +141,12 @@ impl ModuleBindings {
         self.context_targets.get(&key).copied()
     }
 
+    pub(super) fn preceding_import(&self, key: NameKey, use_start: usize) -> Option<usize> {
+        self.unique_written_name(key).then_some(())?;
+        let (start, available_after) = self.direct_imports.get(&key).copied()?;
+        (available_after <= use_start).then_some(start)
+    }
+
     /// Certify the module binding visible to one bare callee, without claiming dispatch.
     pub(super) fn callee_binding(
         &self,
@@ -166,7 +173,8 @@ impl ModuleBindings {
         let owner = if for_call {
             Self::owner(cache, site, Target::Ordinary, cancel)?
         } else {
-            match cache.evaluation_scope(site, cancel)? {
+            let in_class_base = super::super::python_class_base_argument(site);
+            match cache.evaluation_scope_with_headers(site, in_class_base, cancel)? {
                 Some(EvaluationScope::Module) => Some(Owner::Module),
                 Some(EvaluationScope::Function(function)) => Some(Owner::Local(function.id())),
                 Some(EvaluationScope::Comprehension(_)) | None => None,
@@ -1321,6 +1329,19 @@ impl ModuleBindings {
             }
             if let Some(binder) = super::super::python_import_binder(name) {
                 self.name(cache, binder, target, cancel)?;
+                if matches!(target, Target::Import(_))
+                    && !self.copied_namespace
+                    && node
+                        .parent()
+                        .is_some_and(|parent| parent.kind() == "module")
+                    && let Some(key) = cache.key(binder, cancel)?
+                {
+                    self.direct_imports
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    self.direct_imports
+                        .insert(key, (binder.start_byte(), node.end_byte()));
+                }
             } else {
                 self.unknown = true;
             }

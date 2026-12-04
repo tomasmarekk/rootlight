@@ -385,6 +385,7 @@ fn scope_targets<'src>(
     let mut ids = HashMap::new();
     let mut markers = HashMap::<(FileId, u64, bool), Option<&SyntaxFact>>::new();
     let mut definitions = HashMap::new();
+    let mut class_bases = HashMap::new();
     let mut evaluation_boundaries = Vec::new();
     ids.try_reserve(facts.len())
         .map_err(|_| SinkError::AllocationFailed)?;
@@ -419,6 +420,11 @@ fn scope_targets<'src>(
                     )))
         {
             unique(&mut definitions, span, fact)?;
+        } else if has_module_callables
+            && fact.kind() == SyntaxFactKind::Signature
+            && fact.syntax_kind().as_str() == "python.class_base.signature"
+        {
+            unique(&mut class_bases, span, fact)?;
         } else if fact.kind() == SyntaxFactKind::Signature
             && ((has_function_bindings
                 || has_module_bindings
@@ -432,7 +438,9 @@ fn scope_targets<'src>(
                         "python.class_body.scope_type"
                             | "python.lambda_body.scope_type"
                             | "python.first_comprehension_iterable.scope_type"
-                    ))
+                    )
+                || has_module_callables
+                    && fact.syntax_kind().as_str() == "python.class_body.scope_type")
         {
             evaluation_boundaries
                 .try_reserve(1)
@@ -463,7 +471,14 @@ fn scope_targets<'src>(
     let mut boundaries_by_scope = HashMap::new();
     for boundary in evaluation_boundaries {
         cancel.check()?;
-        if let Some(scope) = owner(&ids, boundary, true, cancel)?
+        // A body containing one nested declaration shares its start with that declaration.
+        let mut scope = owner(&ids, boundary, true, cancel)?;
+        while let Some(nested) =
+            scope.filter(|scope| scope.span().start_byte() == boundary.span().start_byte())
+        {
+            scope = owner(&ids, nested, true, cancel)?;
+        }
+        if let Some(scope) = scope
             && match (
                 boundary.syntax_kind().as_str(),
                 scope.syntax_kind().as_str(),
@@ -715,6 +730,22 @@ fn scope_targets<'src>(
                     inside_function_body(&boundaries_by_scope, reader, span)
                         && owner(&ids, reader, false, cancel)?
                             .is_some_and(|parent| parent.local_id() == destination.local_id())
+                }
+                Some(reader) if reader.syntax_kind().as_str() == "python.class.declaration" => {
+                    if let Some(Some(base)) = class_bases.get(&span) {
+                        declaration.span().end_byte() <= span.start_byte()
+                            && owner(&ids, base, false, cancel)?
+                                .is_some_and(|parent| parent.local_id() == reader.local_id())
+                            && module_evaluation_owner(
+                                &ids,
+                                &boundaries_by_scope,
+                                current,
+                                span,
+                                cancel,
+                            )? == Some(destination.local_id())
+                    } else {
+                        false
+                    }
                 }
                 _ => false,
             };
