@@ -117,6 +117,15 @@ fn python_from_import_value_loads_retain_their_lexical_slot() {
         "        return accept(apply)\n",
         "    def shadowed(self, apply):\n",
         "        return refuse(apply)\n",
+        "class Derived(Job):\n",
+        "    @apply\n",
+        "    def extra(self):\n        return 1\n",
+        "class Prepared(metaclass=custom):\n",
+        "    prepared = apply\n",
+        "def generic[Value](value: Value):\n",
+        "    return use_generic(apply, value)\n",
+        "def rebound[Value](apply: Value):\n",
+        "    return use_parameter(apply)\n",
         "values = [apply for item in values]\n",
         "other = [apply for apply in callbacks]\n",
     );
@@ -140,6 +149,20 @@ fn python_from_import_value_loads_retain_their_lexical_slot() {
         ("initial = apply", "initial = ", EntityKind::Class, true),
         ("accept(apply)", "accept(", EntityKind::Method, true),
         ("refuse(apply)", "refuse(", EntityKind::Method, false),
+        ("@apply", "@", EntityKind::Class, true),
+        ("prepared = apply", "prepared = ", EntityKind::Class, false),
+        (
+            "use_generic(apply,",
+            "use_generic(",
+            EntityKind::Function,
+            true,
+        ),
+        (
+            "use_parameter(apply)",
+            "use_parameter(",
+            EntityKind::Function,
+            false,
+        ),
         ("values = [apply", "values = [", EntityKind::Closure, true),
         ("other = [apply", "other = [", EntityKind::Closure, false),
     ] {
@@ -183,6 +206,70 @@ fn python_from_import_value_loads_retain_their_lexical_slot() {
         assert!(effects.iter().all(|site| {
             !matches!(site.role, OccurrenceRole::CallSite | OccurrenceRole::Write)
         }));
+    }
+}
+
+#[test]
+fn python_generic_function_uses_written_local_variables_and_type_parameters() {
+    let source = concat!(
+        "def measure[Entry](values: list[Entry]):\n",
+        "    count = 0\n",
+        "    latest: Entry | None = None\n",
+        "    for current in values:\n",
+        "        count += 1\n",
+        "        latest = current\n",
+        "    return count, latest, list[Entry]\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let owner = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "measure")
+        .unwrap()
+        .id;
+    for (name, written_use, kind) in [
+        ("count", "count, latest", EntityKind::Variable),
+        ("latest", "latest, list", EntityKind::Variable),
+        ("current", "current\n", EntityKind::Variable),
+        ("Entry", "Entry]\n", EntityKind::TypeParameter),
+    ] {
+        let declaration = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == kind
+                    && entity.canonical_name == name
+                    && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner))
+            })
+            .expect("one written slot in the generic function");
+        let start = source
+            .find(written_use)
+            .unwrap_or_else(|| panic!("missing written use {written_use}"))
+            as u64;
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + name.len() as u64
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("expected one {role:?} at {written_use}");
+            };
+            assert_eq!(site.enclosing, Some(owner), "{role:?} at {written_use}");
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved {
+                    symbol: declaration.id
+                },
+                "{role:?} at {written_use} with {}",
+                site.syntax_kind,
+            );
+        }
     }
 }
 
@@ -840,6 +927,105 @@ fn python_captured_callables_keep_the_written_lexical_target() {
                 use_site.target,
                 OccurrenceTarget::Resolved { symbol: target }
             );
+        }
+    }
+}
+
+#[test]
+fn python_direct_local_callable_uses_preserve_the_written_slot_and_dispatch() {
+    let source = concat!(
+        "def factory(flag):\n",
+        "    saved_early = future()\n",
+        "    def future():\n        return 0\n",
+        "    def prepare(value):\n        return value + 1\n",
+        "    @decorate\n    def wrapped(value):\n        return value\n",
+        "    saved = prepare\n",
+        "    if flag:\n",
+        "        def branch(value):\n            return value - 1\n",
+        "        result = branch(1)\n",
+        "    return prepare(2), wrapped(3), branch(4), saved\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let factory = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "factory")
+        .expect("outer lexical owner")
+        .id;
+    for (name, written_use, callable) in [
+        ("future", "future()\n", Some(false)),
+        ("prepare", "prepare\n", None),
+        ("branch", "branch(1)", Some(true)),
+        ("prepare", "prepare(2)", Some(true)),
+        ("wrapped", "wrapped(3)", Some(false)),
+        ("branch", "branch(4)", Some(false)),
+    ] {
+        let binding = source.find(&format!("def {name}")).expect("written name") as u64 + 4;
+        let definition = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span().start_byte() == binding
+                    && site.source.span().end_byte() == binding + name.len() as u64
+            })
+            .expect("written declaration anchor");
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("written declaration lacks a symbol");
+        };
+        let start = source.find(written_use).expect("written use") as u64;
+        let end = start + name.len() as u64;
+        for (role, predicate) in [
+            (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+            (OccurrenceRole::Read, RelationPredicate::Reads),
+            (OccurrenceRole::CallSite, RelationPredicate::Calls),
+        ] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == end
+                })
+                .collect();
+            let edges: Vec<_> = document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == predicate
+                        && edge.evidence.source.as_ref().is_some_and(|evidence| {
+                            evidence.span().start_byte() == start
+                                && evidence.span().end_byte() == end
+                        })
+                })
+                .collect();
+            if role == OccurrenceRole::CallSite && callable.is_none() {
+                assert!(sites.is_empty() && edges.is_empty(), "{written_use}");
+                continue;
+            }
+            let [site] = sites.as_slice() else {
+                panic!("expected exactly one {role:?} at {written_use}");
+            };
+            assert_eq!(site.enclosing, Some(factory), "{role:?} at {written_use}");
+            if role == OccurrenceRole::CallSite && callable == Some(false) {
+                assert!(
+                    matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                    "{written_use}"
+                );
+                assert!(edges.is_empty(), "{written_use}");
+            } else {
+                assert_eq!(
+                    site.target,
+                    OccurrenceTarget::Resolved { symbol },
+                    "{role:?} at {written_use}"
+                );
+                let [edge] = edges.as_slice() else {
+                    panic!("expected exactly one {predicate:?} at {written_use}");
+                };
+                assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+            }
         }
     }
 }

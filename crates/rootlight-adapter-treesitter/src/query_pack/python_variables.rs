@@ -37,7 +37,11 @@ enum EvaluationScope<'tree> {
 enum CapturedBinding {
     Formal(usize),
     Variable(usize),
-    Callable { start: usize, static_dispatch: bool },
+    Callable {
+        start: usize,
+        static_dispatch: bool,
+        direct: bool,
+    },
 }
 
 fn spelling_key(
@@ -154,7 +158,7 @@ pub(super) struct CaptureCache<'source> {
     receiver_classes: HashMap<usize, Option<receiver_fields::ClassFields>>,
     plain_class_call_stability: HashMap<usize, bool>,
     comprehensions: HashMap<usize, Option<ComprehensionBindings>>,
-    type_scope_changes: HashMap<usize, module_scope::ModuleBindings>,
+    copied_scopes: HashMap<usize, module_scope::ModuleBindings>,
     has_type_parameters: Option<bool>,
 }
 
@@ -186,7 +190,7 @@ impl<'source> CaptureCache<'source> {
             receiver_classes: HashMap::new(),
             plain_class_call_stability: HashMap::new(),
             comprehensions: HashMap::new(),
-            type_scope_changes: HashMap::new(),
+            copied_scopes: HashMap::new(),
             has_type_parameters: None,
         }
     }
@@ -276,21 +280,21 @@ impl<'source> CaptureCache<'source> {
         }
     }
 
-    fn scope_keeps_type_name(
+    fn scope_leaves_name_unbound(
         &mut self,
         scope: Node<'_>,
         name: NameKey,
         cancel: &Cancellation,
     ) -> Result<bool, AdapterError> {
         let id = scope.id();
-        if !self.type_scope_changes.contains_key(&id) {
+        if !self.copied_scopes.contains_key(&id) {
             let changes = module_scope::ModuleBindings::copied_scope(self, scope, cancel)?;
-            self.type_scope_changes
+            self.copied_scopes
                 .try_reserve(1)
                 .map_err(|_| SinkError::AllocationFailed)?;
-            self.type_scope_changes.insert(id, changes);
+            self.copied_scopes.insert(id, changes);
         }
-        Ok(self.type_scope_changes[&id].can_read_original_binding(name))
+        Ok(self.copied_scopes[&id].can_read_original_binding(name))
     }
 
     fn file_has_type_parameters(
@@ -392,7 +396,7 @@ impl<'source> CaptureCache<'source> {
                         key = Some(spelling);
                         spelling
                     };
-                    if body && !self.scope_keeps_type_name(parent, key, cancel)? {
+                    if body && !self.scope_leaves_name_unbound(parent, key, cancel)? {
                         return Ok(None);
                     }
                     if (annotation || body)
@@ -1939,7 +1943,6 @@ impl<'source> CaptureCache<'source> {
                 && !(root.start_byte() == 3 && self.source.starts_with(b"\xef\xbb\xbf")))
             || root.has_error()
             || root.end_byte() != self.source.len()
-            || function.child_by_field_name("type_parameters").is_some()
         {
             return Ok(None);
         }
@@ -2047,27 +2050,29 @@ impl<'source> CaptureCache<'source> {
                 if let Some((binding, _)) = locals.proof.unique_written_assignment(key) {
                     return Ok(Some(CapturedBinding::Variable(binding)));
                 }
-                if let Some((start, static_dispatch)) =
-                    locals
-                        .proof
-                        .captured_callable(key, reader, name.start_byte())
-                {
-                    let static_dispatch = if static_dispatch && self.possible_directives(cancel)? {
-                        if self.conditional_scope.is_none() {
-                            self.conditional_scope =
-                                Some(module_scope::ModuleBindings::build(self, root, cancel)?);
-                        }
-                        self.conditional_scope
-                            .as_ref()
-                            .is_some_and(|scope| scope.confirms_no_nonlocal_write(key))
-                    } else {
-                        static_dispatch
-                    };
-                    return Ok(Some(CapturedBinding::Callable {
-                        start,
-                        static_dispatch,
-                    }));
-                }
+            }
+            if let Some(callable) = locals.proof.written_local_callable(key) {
+                let static_dispatch = if outer {
+                    callable.captured_dispatch(reader, name.start_byte())
+                } else {
+                    callable.direct_dispatch(self, name, cancel)?
+                };
+                let static_dispatch = if static_dispatch && self.possible_directives(cancel)? {
+                    if self.conditional_scope.is_none() {
+                        self.conditional_scope =
+                            Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+                    }
+                    self.conditional_scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.confirms_no_nonlocal_write(key))
+                } else {
+                    static_dispatch
+                };
+                return Ok(Some(CapturedBinding::Callable {
+                    start: callable.name_start,
+                    static_dispatch,
+                    direct: !outer,
+                }));
             }
             if !locals.proof.can_read_original_binding(key) {
                 return Ok(None);
@@ -2126,8 +2131,12 @@ impl<'source> CaptureCache<'source> {
             (StructuralRole::Reference, CapturedBinding::Variable(_)) => {
                 candidate.syntax = "python.captured_local_read";
             }
-            (StructuralRole::Reference, CapturedBinding::Callable { .. }) => {
-                candidate.syntax = "python.captured_callable_read";
+            (StructuralRole::Reference, CapturedBinding::Callable { direct, .. }) => {
+                candidate.syntax = if direct {
+                    "python.local_callable_read"
+                } else {
+                    "python.captured_callable_read"
+                };
             }
             (StructuralRole::Call, CapturedBinding::Formal(_)) => {
                 candidate.syntax = "python.parameter_callee";
@@ -2136,10 +2145,15 @@ impl<'source> CaptureCache<'source> {
                 StructuralRole::Call,
                 CapturedBinding::Callable {
                     static_dispatch: true,
+                    direct,
                     ..
                 },
             ) => {
-                candidate.syntax = "python.declared_captured_callable";
+                candidate.syntax = if direct {
+                    "python.declared_local_callable"
+                } else {
+                    "python.declared_captured_callable"
+                };
             }
             (
                 StructuralRole::Call,
@@ -2718,6 +2732,7 @@ impl<'source> CaptureCache<'source> {
             && let Some(syntax) = local_value_read_syntax(witness.syntax).or(match witness.syntax {
                 "python.captured_formal_read" => Some("python.captured_formal_value_read"),
                 "python.captured_callable_read" => Some("python.captured_callable_value_read"),
+                "python.local_callable_read" => Some("python.local_callable_value_read"),
                 "python.module_callable_read" => Some("python.module_callable_value_read"),
                 "python.from_import_read" => Some("python.from_import_value_read"),
                 "python.local_iteration_read" => Some("python.local_iteration_value_read"),

@@ -53,6 +53,9 @@ const CLASS_METHOD_TARGET: &str = "python.class_method_target.signature";
 const FROM_IMPORT_TARGET: &str = "python.from_import_target.signature";
 const FROM_IMPORT_READ: &str = "python.from_import_read.reference";
 const FROM_IMPORT_VALUE_READ: &str = "python.from_import_value_read.reference";
+const LOCAL_CALLABLE_READ: &str = "python.local_callable_read.reference";
+const LOCAL_CALLABLE_VALUE_READ: &str = "python.local_callable_value_read.reference";
+const LOCAL_CALLABLE_CALL: &str = "python.declared_local_callable.call";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -76,7 +79,7 @@ pub fn python_captured_formal_role(label: &str) -> Option<OccurrenceRole> {
     }
 }
 
-/// Identify reads that need an enclosing function's written binding.
+/// Identify effects that need a function's written binding.
 pub fn python_captured_binding_role(label: &str) -> Option<OccurrenceRole> {
     match label {
         "python.captured_local_read.reference" => Some(OccurrenceRole::Reference),
@@ -96,11 +99,16 @@ pub fn python_import_annotation_role(label: &str) -> Option<OccurrenceRole> {
     }
 }
 
-/// Identify reads of a written callable in an enclosing function.
+/// Identify effects of a written function-local callable.
 pub fn python_captured_callable_role(label: &str) -> Option<OccurrenceRole> {
     match label {
-        "python.captured_callable_read.reference" => Some(OccurrenceRole::Reference),
-        "python.captured_callable_value_read.reference" => Some(OccurrenceRole::Read),
+        "python.captured_callable_read.reference" | LOCAL_CALLABLE_READ => {
+            Some(OccurrenceRole::Reference)
+        }
+        "python.captured_callable_value_read.reference" | LOCAL_CALLABLE_VALUE_READ => {
+            Some(OccurrenceRole::Read)
+        }
+        LOCAL_CALLABLE_CALL => Some(OccurrenceRole::CallSite),
         _ => None,
     }
 }
@@ -940,6 +948,24 @@ fn scope_targets<'src>(
                 continue;
             };
             if destination.syntax_kind().as_str() != "python.function.declaration" {
+                continue;
+            }
+            if matches!(
+                label,
+                LOCAL_CALLABLE_READ | LOCAL_CALLABLE_VALUE_READ | LOCAL_CALLABLE_CALL
+            ) {
+                if reader.local_id() == destination.local_id()
+                    && inside_function_body(&boundaries_by_scope, reader, span)
+                    && inside_function_body(&boundaries_by_scope, reader, binding)
+                    && (role != OccurrenceRole::CallSite
+                        || declaration.span().end_byte() <= span.start_byte())
+                {
+                    unique(
+                        &mut targets,
+                        (span, role),
+                        (declaration.local_id(), name.local_id()),
+                    )?;
+                }
                 continue;
             }
             let parent = owner(&ids, reader, false, cancel)?;

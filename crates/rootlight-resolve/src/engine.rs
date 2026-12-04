@@ -2560,6 +2560,9 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.module_call_unavailable.call"
             | "python.local_binding_unavailable.reference"
             | "python.local_call_unavailable.call"
+            | "python.local_callable_read.reference"
+            | "python.local_callable_value_read.reference"
+            | "python.declared_local_callable.call"
             | "python.local_read.reference"
             | "python.local_value_read.reference"
             | "python.comprehension_read.reference"
@@ -4581,6 +4584,18 @@ mod python_parameter_source_tests {
             ("python.module_read.reference", OccurrenceRole::Reference),
             ("python.local_read.reference", OccurrenceRole::Reference),
             ("python.local_value_read.reference", OccurrenceRole::Read),
+            (
+                "python.local_callable_read.reference",
+                OccurrenceRole::Reference,
+            ),
+            (
+                "python.local_callable_value_read.reference",
+                OccurrenceRole::Read,
+            ),
+            (
+                "python.declared_local_callable.call",
+                OccurrenceRole::CallSite,
+            ),
             (
                 "python.comprehension_read.reference",
                 OccurrenceRole::Reference,

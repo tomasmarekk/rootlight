@@ -42,11 +42,46 @@ struct LocalScopeBindings {
     written: HashSet<NameKey>,
 }
 
-struct WrittenLocalCallable {
-    name_start: usize,
+#[derive(Clone, Copy)]
+pub(super) struct WrittenLocalCallable {
+    pub(super) name_start: usize,
     declaration: usize,
     direct_body: bool,
     decorated: bool,
+    direct_suite: Option<(usize, usize)>,
+}
+
+impl WrittenLocalCallable {
+    pub(super) fn captured_dispatch(self, reader: usize, site: usize) -> bool {
+        !self.decorated
+            && self.name_start < site
+            && (self.direct_body || self.declaration == reader)
+    }
+
+    pub(super) fn direct_dispatch(
+        self,
+        cache: &mut CaptureCache<'_>,
+        mut site: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        let Some((suite, declaration_end)) = self.direct_suite else {
+            return Ok(false);
+        };
+        if site.start_byte() < declaration_end {
+            return Ok(false);
+        }
+        // Reaching a later statement in the same suite requires executing the definition.
+        while let Some(parent) = site.parent() {
+            if !cache.step(cancel)? {
+                return Ok(false);
+            }
+            if parent.id() == suite {
+                return Ok(site.start_byte() >= declaration_end);
+            }
+            site = parent;
+        }
+        Ok(false)
+    }
 }
 
 struct RepeatedAssignment {
@@ -171,7 +206,7 @@ impl ModuleBindings {
         cache: &mut CaptureCache<'_>,
         root: Node<'_>,
         site: Node<'_>,
-        allow_class_header: bool,
+        direct_callee: bool,
         cancel: &Cancellation,
     ) -> Result<Option<ImportSlot>, AdapterError> {
         let Some(key) = cache.key(site, cancel)? else {
@@ -192,8 +227,7 @@ impl ModuleBindings {
                 return Ok(None);
             }
             if scope.kind() == "class_definition"
-                && ((!allow_class_header
-                    && scope.child_by_field_name("superclasses") == Some(current))
+                && ((!direct_callee && scope.child_by_field_name("superclasses") == Some(current))
                     || cache.source.get(site.byte_range()).is_some_and(|spelling| {
                         spelling.starts_with(b"__") && !spelling.ends_with(b"__")
                     }))
@@ -238,9 +272,14 @@ impl ModuleBindings {
                     skips_class_namespace = true;
                 }
                 "class_definition" if body && !skips_class_namespace => {
-                    if scope.child_by_field_name("superclasses").is_some()
-                        || !Self::copied_scope(cache, scope, cancel)?.can_read_original_binding(key)
+                    // The written namespace can certify lexical fallback without certifying a call.
+                    if let Some(arguments) = scope.child_by_field_name("superclasses")
+                        && (direct_callee
+                            || Self::explicit_class_namespace(cache, arguments, cancel)?)
                     {
+                        return Ok(None);
+                    }
+                    if !cache.scope_leaves_name_unbound(scope, key, cancel)? {
                         return Ok(None);
                     }
                 }
@@ -275,6 +314,26 @@ impl ModuleBindings {
             current = scope;
         }
         Ok(None)
+    }
+
+    fn explicit_class_namespace(
+        cache: &mut CaptureCache<'_>,
+        arguments: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        let mut cursor = arguments.walk();
+        for argument in arguments.named_children(&mut cursor) {
+            if !cache.step(cancel)?
+                || argument.kind() == "dictionary_splat"
+                || (argument.kind() == "keyword_argument"
+                    && argument.child_by_field_name("name").is_some_and(|name| {
+                        cache.source.get(name.byte_range()) == Some(b"metaclass")
+                    }))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Certify the module binding visible to one bare callee, without claiming dispatch.
@@ -475,20 +534,9 @@ impl ModuleBindings {
         self.local.as_ref()?.formals.get(&key).copied().flatten()
     }
 
-    pub(super) fn captured_callable(
-        &self,
-        key: NameKey,
-        reader: usize,
-        site: usize,
-    ) -> Option<(usize, bool)> {
+    pub(super) fn written_local_callable(&self, key: NameKey) -> Option<WrittenLocalCallable> {
         self.unique_written_name(key).then_some(())?;
-        let callable = self.local.as_ref()?.callables.get(&key)?;
-        Some((
-            callable.name_start,
-            !callable.decorated
-                && callable.name_start < site
-                && (callable.direct_body || callable.declaration == reader),
-        ))
+        self.local.as_ref()?.callables.get(&key).copied()
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -1095,6 +1143,15 @@ impl ModuleBindings {
                             && function.child_by_field_name("body") == Some(block)
                     })
                 });
+                let direct_suite = (!decorated
+                    && (declaration.kind() != "class_definition"
+                        || declaration
+                            .child_by_field_name("superclasses")
+                            .is_none_or(|arguments| arguments.named_child_count() == 0)))
+                .then(|| statement.parent())
+                .flatten()
+                .filter(|block| block.kind() == "block")
+                .map(|block| (block.id(), statement.end_byte()));
                 local
                     .callables
                     .try_reserve(1)
@@ -1106,6 +1163,7 @@ impl ModuleBindings {
                         declaration: declaration.id(),
                         direct_body,
                         decorated,
+                        direct_suite,
                     },
                 );
             }
