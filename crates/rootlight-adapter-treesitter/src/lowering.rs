@@ -1085,7 +1085,7 @@ fn required_syntax_fact_count_from_output(
             || handlebars::required(fact)
             || bash_module_references::required(fact)
             || bash::assignment_write(fact)
-            || bash::pipeline_input_access(fact)
+            || bash::pipeline_load_definition(fact).is_some()
             || (fact.kind() == SyntaxFactKind::Occurrence
                 && fact.syntax_kind().as_str() == "bash.default_parameter_read.reference")
             || (fact.kind() == SyntaxFactKind::Occurrence
@@ -2207,7 +2207,7 @@ fn preflight_lowering_limits(
                         && parse_output.report().coverage().status() == CoverageStatus::Complete
                         && (bash_module_references::required(fact)
                             || bash::assignment_write(fact)
-                            || bash::pipeline_input_access(fact)))
+                            || bash::pipeline_load_definition(fact).is_some()))
                     || (request.language().as_str() == "mojo"
                         && request.included_ranges().is_empty()
                         && parse_output.report().coverage().status() != CoverageStatus::Unknown
@@ -8496,22 +8496,17 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         relations.insert(relation.id, relation);
                     }
                 }
-                if bash::pipeline_input_access(fact)
+                if let Some(definition_label) = bash::pipeline_load_definition(fact)
                     && let Some(bindings) = &bash_reads
                     && let Some(enclosing) = enclosing_entity
-                    && let Some((owner, variable)) = bindings.pipeline_input_target(
-                        enclosing,
-                        &occurrence,
-                        text,
-                        cancellation,
-                    )?
+                    && let Some((owner, variable)) =
+                        bindings.pipeline_target(enclosing, &occurrence, text, cancellation)?
                     && variable
                         .definition_local_id
                         .and_then(|id| facts_by_id.get(&id))
                         .is_some_and(|definition| {
                             definition.kind() == SyntaxFactKind::Occurrence
-                                && definition.syntax_kind().as_str()
-                                    == "bash.pipeline_input_name.definition"
+                                && definition.syntax_kind().as_str() == definition_label
                         })
                 {
                     let symbol = variable.record.id;
@@ -20023,8 +20018,8 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     if bash::assignment_write(fact) {
         return Some("bash-assignment-binding-unavailable");
     }
-    if bash::pipeline_input_access(fact) {
-        return Some("bash-pipeline-input-binding-unavailable");
+    if bash::pipeline_load_definition(fact).is_some() {
+        return Some("bash-pipeline-binding-unavailable");
     }
     if fact.syntax_kind().as_str() == "ada.direct_call.reference" {
         return Some("ada-direct-nested-procedure-binding-unavailable");
@@ -20515,6 +20510,7 @@ fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
                 | "bash.unproven_read.reference"
                 | "bash.default_parameter_read.reference"
                 | "bash.pipeline_input_read.reference"
+                | "bash.pipeline_assignment_read.reference"
         )
     {
         return Some(OccurrenceRole::Read);

@@ -399,7 +399,11 @@ fn read_pipeline_input_owns_its_definition_write_and_body_uses() {
 
 #[test]
 fn read_pipeline_input_does_not_skip_competing_writes() {
-    for competing_write in ["candidate=other", "read -r candidate"] {
+    for competing_write in [
+        "candidate=other",
+        "read -r candidate",
+        "printf -v candidate '%s' other",
+    ] {
         let source = format!(
             "printf '%s\\n' data | while read -r candidate; do\n  {competing_write}\n  echo \"$candidate\"\ndone\n"
         );
@@ -423,6 +427,100 @@ fn read_pipeline_input_does_not_skip_competing_writes() {
                 RelationPredicate::Reads | RelationPredicate::RefersTo
             ) && edge.evidence.source.as_ref() == Some(&read.source)
         }));
+    }
+}
+
+#[test]
+fn read_pipeline_locals_use_one_earlier_direct_assignment() {
+    let source = concat!(
+        "printf '%s\\n' data | while read -r entry; do\n",
+        "  copied=$(printf '%s' \"$entry\")\n",
+        "  if [[ -n \"${copied}\" ]]; then echo \"$copied\"; fi\n",
+        "done\n",
+        "echo \"$copied\"\n",
+    );
+    let result = run(source);
+    let document = result.document();
+    let namespace = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Namespace && entity.canonical_name == "<pipeline-loop>"
+        })
+        .unwrap();
+    let variable = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Variable
+                && entity.canonical_name == "copied"
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(namespace.id))
+        })
+        .unwrap();
+    let expected = OccurrenceTarget::Resolved {
+        symbol: variable.id,
+    };
+    for (written, prefix) in [("${copied}", 2), ("\"$copied\"; fi", 2)] {
+        let start = (source.find(written).unwrap() + prefix) as u64;
+        let facts: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 6
+            })
+            .collect();
+        assert_eq!(facts.len(), 2);
+        for (role, predicate) in [
+            (OccurrenceRole::Read, RelationPredicate::Reads),
+            (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+        ] {
+            let site = facts.iter().find(|site| site.role == role).unwrap();
+            assert_eq!(site.enclosing, Some(namespace.id));
+            assert_eq!(site.target, expected);
+            let subject = if role == OccurrenceRole::Read {
+                RelationEndpoint::Entity(namespace.id)
+            } else {
+                RelationEndpoint::Occurrence(site.id)
+            };
+            assert!(
+                document
+                    .relations
+                    .iter()
+                    .any(|edge| edge.predicate == predicate
+                        && edge.subject == subject
+                        && edge.object == RelationEndpoint::Entity(variable.id)
+                        && edge.evidence.source.as_ref() == Some(&site.source))
+            );
+        }
+    }
+    let outside = source.rfind("$copied").unwrap() as u64 + 1;
+    assert!(
+        document
+            .occurrences
+            .iter()
+            .all(|site| { site.source.span().start_byte() != outside || site.target != expected })
+    );
+
+    for competing_write in ["if true; then copied=other; fi", "copied=other"] {
+        let changed = source.replacen("  if [[", &format!("  {competing_write}\n  if [["), 1);
+        let result = run(&changed);
+        let start = changed.find("${copied}").unwrap() as u64 + 2;
+        let facts: Vec<_> = result
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 6
+            })
+            .collect();
+        assert!(facts.iter().any(|site| site.role == OccurrenceRole::Read));
+        assert!(
+            facts
+                .iter()
+                .all(|site| matches!(site.target, OccurrenceTarget::Unresolved { .. }))
+        );
     }
 }
 

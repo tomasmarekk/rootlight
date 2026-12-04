@@ -16,6 +16,14 @@ fn certified_shell_sites_require_current_native_source_binding() {
             "bash.pipeline_input_reference.reference",
             OccurrenceRole::Reference,
         ),
+        (
+            "bash.pipeline_assignment_read.reference",
+            OccurrenceRole::Read,
+        ),
+        (
+            "bash.pipeline_assignment_reference.reference",
+            OccurrenceRole::Reference,
+        ),
         ("bash.unproven_read.reference", OccurrenceRole::Read),
     ] {
         let repository = RepositoryId::from_bytes([1; 16]);

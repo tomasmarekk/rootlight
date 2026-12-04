@@ -7,6 +7,8 @@ use rootlight_adapter_sdk::{AdapterError, SinkError};
 use rootlight_cancel::Cancellation;
 use tree_sitter::Node;
 
+use crate::bash_module_references::{Work, readonly_printf};
+
 #[derive(Default)]
 struct Binding {
     end: Option<usize>,
@@ -14,11 +16,39 @@ struct Binding {
     barrier: Option<usize>,
 }
 
+#[derive(Default)]
+struct PipelineAssignment {
+    end: Option<usize>,
+    ambiguous: bool,
+}
+
+pub(super) enum PipelineLoad {
+    Input,
+    Assignment,
+}
+
+impl PipelineLoad {
+    pub(super) const fn read(self) -> &'static str {
+        match self {
+            Self::Input => "bash.pipeline_input_read",
+            Self::Assignment => "bash.pipeline_assignment_read",
+        }
+    }
+
+    pub(super) const fn reference(self) -> &'static str {
+        match self {
+            Self::Input => "bash.pipeline_input_reference",
+            Self::Assignment => "bash.pipeline_assignment_reference",
+        }
+    }
+}
+
 pub(super) struct CaptureCache<'source> {
     source: &'source [u8],
     bindings: HashMap<&'source str, Binding>,
+    pipeline_assignments: HashMap<(usize, &'source str), PipelineAssignment>,
     functions: HashSet<&'source str>,
-    read_commands: Vec<usize>,
+    pipeline_binding_barriers: Vec<usize>,
     barrier: Option<usize>,
     namespace_barrier: Option<usize>,
     maximum: usize,
@@ -32,8 +62,9 @@ impl<'source> CaptureCache<'source> {
         Self {
             source,
             bindings: HashMap::new(),
+            pipeline_assignments: HashMap::new(),
             functions: HashSet::new(),
-            read_commands: Vec::new(),
+            pipeline_binding_barriers: Vec::new(),
             barrier: None,
             namespace_barrier: None,
             maximum,
@@ -162,13 +193,13 @@ impl<'source> CaptureCache<'source> {
         Ok(proven.then_some(variable))
     }
 
-    pub(super) fn pipeline_input_load(
+    pub(super) fn pipeline_load(
         &mut self,
         node: Node<'_>,
         cancel: &Cancellation,
-    ) -> Result<bool, AdapterError> {
+    ) -> Result<Option<PipelineLoad>, AdapterError> {
         if !crate::bash_module_references::simple(node, self.source) {
-            return Ok(false);
+            return Ok(None);
         }
         let mut ancestor = node;
         while let Some(parent) = ancestor.parent() {
@@ -177,40 +208,48 @@ impl<'source> CaptureCache<'source> {
                 parent.kind(),
                 "function_definition" | "heredoc_body" | "process_substitution"
             ) {
-                return Ok(false);
+                return Ok(None);
             }
             if parent.kind() == "while_statement" {
                 if parent.child_by_field_name("body") != Some(ancestor) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 let Some(binder) = self.pipeline_input(parent, cancel)? else {
-                    return Ok(false);
+                    return Ok(None);
                 };
-                let Some(name) = self
-                    .name(node)
-                    .filter(|name| Some(*name) == self.name(binder))
-                else {
-                    return Ok(false);
+                let Some(name) = self.name(node) else {
+                    return Ok(None);
                 };
-                if self
-                    .bindings
-                    .get(name)
-                    .and_then(|binding| binding.barrier)
-                    .is_some_and(|position| position < parent.end_byte())
-                {
-                    return Ok(false);
-                }
                 let first = self
-                    .read_commands
+                    .pipeline_binding_barriers
                     .partition_point(|start| *start < ancestor.start_byte());
-                return Ok(self
-                    .read_commands
+                if self
+                    .pipeline_binding_barriers
                     .get(first)
-                    .is_none_or(|position| *position >= parent.end_byte()));
+                    .is_some_and(|position| *position < parent.end_byte())
+                {
+                    return Ok(None);
+                }
+                if self.name(binder) == Some(name) {
+                    return Ok(self
+                        .bindings
+                        .get(name)
+                        .and_then(|binding| binding.barrier)
+                        .is_none_or(|position| position >= parent.end_byte())
+                        .then_some(PipelineLoad::Input));
+                }
+                return Ok(self
+                    .pipeline_assignments
+                    .get(&(parent.start_byte(), name))
+                    .filter(|binding| {
+                        !binding.ambiguous
+                            && binding.end.is_some_and(|end| end <= node.start_byte())
+                    })
+                    .map(|_| PipelineLoad::Assignment));
             }
             ancestor = parent;
         }
-        Ok(false)
+        Ok(None)
     }
 
     pub(super) fn default_parameter(&self, name: Node<'_>) -> bool {
@@ -286,6 +325,42 @@ impl<'source> CaptureCache<'source> {
         self.barrier = Some(self.barrier.map_or(position, |old| old.min(position)));
     }
 
+    fn record_pipeline_assignment(
+        &mut self,
+        assignment: Node<'_>,
+        name_node: Node<'_>,
+        name: &'source str,
+        work: &mut Work,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let direct = self.plain_assignment(name_node) == Some(assignment);
+        let mut ancestor = assignment;
+        while let Some(parent) = ancestor.parent() {
+            if !work.step(cancel)? {
+                return Ok(());
+            }
+            if parent.kind() == "while_statement"
+                && parent.child_by_field_name("body") == Some(ancestor)
+            {
+                self.pipeline_assignments
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                let binding = self
+                    .pipeline_assignments
+                    .entry((parent.start_byte(), name))
+                    .or_default();
+                if !direct
+                    || assignment.parent() != Some(ancestor)
+                    || binding.end.replace(assignment.end_byte()).is_some()
+                {
+                    binding.ambiguous = true;
+                }
+            }
+            ancestor = parent;
+        }
+        Ok(())
+    }
+
     fn initialize(&mut self, node: Node<'_>, cancel: &Cancellation) -> Result<(), AdapterError> {
         self.initialized = true;
         let mut root = node;
@@ -297,15 +372,13 @@ impl<'source> CaptureCache<'source> {
             return Ok(());
         }
         let mut cursor = root.walk();
-        let mut visited = 0;
+        let mut work = Work::new(self.maximum);
         let mut commands = Vec::new();
         loop {
-            cancel.check()?;
-            if visited >= self.maximum {
+            if !work.step(cancel)? {
                 self.exhausted = true;
                 return Ok(());
             }
-            visited += 1;
             let current = cursor.node();
             if current.kind() == "&" {
                 // The sibling terminator makes even a program-owned assignment
@@ -329,6 +402,11 @@ impl<'source> CaptureCache<'source> {
                 if let Some(name_node) = current.child_by_field_name("name")
                     && let Some(name) = self.name(name_node)
                 {
+                    self.record_pipeline_assignment(current, name_node, name, &mut work, cancel)?;
+                    if work.exhausted() {
+                        self.exhausted = true;
+                        return Ok(());
+                    }
                     let ordinary = current.parent() == Some(root)
                         && current.child_by_field_name("value").is_some_and(|value| {
                             value.kind() != "array"
@@ -406,13 +484,22 @@ impl<'source> CaptureCache<'source> {
                     ) {
                         if name == "read" {
                             self.block_value(current.start_byte());
-                            self.read_commands
-                                .try_reserve(1)
-                                .map_err(|_| SinkError::AllocationFailed)?;
-                            self.read_commands.push(current.start_byte());
                         } else {
                             self.block(current.start_byte());
                         }
+                    }
+                    if matches!(name, "read" | "getopts")
+                        || name == "printf"
+                            && !readonly_printf(current, self.source, &mut work, cancel)?
+                    {
+                        self.pipeline_binding_barriers
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        self.pipeline_binding_barriers.push(current.start_byte());
+                    }
+                    if work.exhausted() {
+                        self.exhausted = true;
+                        return Ok(());
                     }
                     commands
                         .try_reserve(1)

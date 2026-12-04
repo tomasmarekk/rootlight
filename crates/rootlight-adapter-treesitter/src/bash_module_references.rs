@@ -473,7 +473,7 @@ fn context(
 
 // printf can assign with both -v and %n. Admit only a bounded literal format
 // whose directives are %s or %%; GNU Bash Builtins documents both write forms.
-fn readonly_printf(
+pub(crate) fn readonly_printf(
     node: Node<'_>,
     source: &[u8],
     work: &mut Work,

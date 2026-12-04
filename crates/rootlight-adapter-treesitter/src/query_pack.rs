@@ -1278,6 +1278,8 @@ impl QueryPack {
                                 | "bash.pipeline_input_write"
                                 | "bash.pipeline_input_read"
                                 | "bash.pipeline_input_reference"
+                                | "bash.pipeline_assignment_read"
+                                | "bash.pipeline_assignment_reference"
                         ))
                     || (family == GrammarFamily::Html
                         && candidate.required
@@ -5345,9 +5347,10 @@ impl QueryPack {
                 }
                 if input.family == GrammarFamily::Bash && role == StructuralRole::Reference {
                     if complete_file_input
-                        && bash_reads.pipeline_input_load(capture.node, input.cancellation)?
+                        && let Some(binding) =
+                            bash_reads.pipeline_load(capture.node, input.cancellation)?
                     {
-                        candidate.syntax = "bash.pipeline_input_read";
+                        candidate.syntax = binding.read();
                         candidate.required = true;
                     } else if let Some(syntax) =
                         bash_reads.syntax(capture.node, input.cancellation)?
@@ -5406,9 +5409,10 @@ impl QueryPack {
                     && capture.node.kind() == "variable_name"
                 {
                     let syntax = if complete_file_input
-                        && bash_reads.pipeline_input_load(capture.node, input.cancellation)?
+                        && let Some(binding) =
+                            bash_reads.pipeline_load(capture.node, input.cancellation)?
                     {
-                        Some("bash.pipeline_input_reference")
+                        Some(binding.reference())
                     } else if complete_file_input
                         && (bash_reads.standalone_assignment_name(capture.node)
                             || bash_reads

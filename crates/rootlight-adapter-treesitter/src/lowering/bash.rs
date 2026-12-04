@@ -23,12 +23,18 @@ pub(super) fn assignment_write(fact: &SyntaxFact) -> bool {
         )
 }
 
-pub(super) fn pipeline_input_access(fact: &SyntaxFact) -> bool {
-    fact.kind() == SyntaxFactKind::Occurrence
-        && matches!(
-            fact.syntax_kind().as_str(),
-            "bash.pipeline_input_read.reference" | "bash.pipeline_input_reference.reference"
-        )
+pub(super) fn pipeline_load_definition(fact: &SyntaxFact) -> Option<&'static str> {
+    if fact.kind() != SyntaxFactKind::Occurrence {
+        return None;
+    }
+    match fact.syntax_kind().as_str() {
+        "bash.pipeline_input_read.reference" | "bash.pipeline_input_reference.reference" => {
+            Some("bash.pipeline_input_name.definition")
+        }
+        "bash.pipeline_assignment_read.reference"
+        | "bash.pipeline_assignment_reference.reference" => Some("bash.variable.definition"),
+        _ => None,
+    }
 }
 
 pub(super) struct Bindings<'a> {
@@ -156,7 +162,7 @@ impl<'a> Bindings<'a> {
         Ok(exact.then_some(owner))
     }
 
-    pub(super) fn pipeline_input_target(
+    pub(super) fn pipeline_target(
         &self,
         enclosing: &'a MaterializedEntity,
         site: &OccurrenceRecord,

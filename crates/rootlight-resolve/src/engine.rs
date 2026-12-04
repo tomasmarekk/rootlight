@@ -2446,6 +2446,8 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
                 | "bash.pipeline_input_write.reference"
                 | "bash.pipeline_input_read.reference"
                 | "bash.pipeline_input_reference.reference"
+                | "bash.pipeline_assignment_read.reference"
+                | "bash.pipeline_assignment_reference.reference"
         ))
         && !matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
     {
