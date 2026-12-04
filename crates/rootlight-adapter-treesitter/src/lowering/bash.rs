@@ -17,7 +17,18 @@ use super::{
 
 pub(super) fn assignment_write(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Occurrence
-        && fact.syntax_kind().as_str() == "bash.assignment_write.reference"
+        && matches!(
+            fact.syntax_kind().as_str(),
+            "bash.assignment_write.reference" | "bash.pipeline_input_write.reference"
+        )
+}
+
+pub(super) fn pipeline_input_access(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && matches!(
+            fact.syntax_kind().as_str(),
+            "bash.pipeline_input_read.reference" | "bash.pipeline_input_reference.reference"
+        )
 }
 
 pub(super) struct Bindings<'a> {
@@ -120,7 +131,8 @@ impl<'a> Bindings<'a> {
         };
         let source = variable.record.evidence.source.as_ref();
         let name = variable.record.canonical_name.as_str();
-        let binding = if self.modules.contains(&owner) {
+        let is_input = site.syntax_kind == "bash.pipeline_input_write.reference";
+        let binding = if self.modules.contains(&owner) && !is_input {
             self.names.get(name)
         } else {
             self.loop_assignments.get(&(owner, name))
@@ -135,9 +147,46 @@ impl<'a> Bindings<'a> {
                     && source.content_hash() == site.source.content_hash()
                     && source.span().file() == site.file
                     && source.span().start_byte() == site.source.span().start_byte()
-                    && site.source.span().end_byte() < source.span().end_byte()
+                    && if is_input {
+                        site.source.span() == source.span()
+                    } else {
+                        site.source.span().end_byte() < source.span().end_byte()
+                    }
             });
         Ok(exact.then_some(owner))
+    }
+
+    pub(super) fn pipeline_input_target(
+        &self,
+        enclosing: &'a MaterializedEntity,
+        site: &OccurrenceRecord,
+        name: &'a str,
+        cancel: &Cancellation,
+    ) -> Result<Option<(SymbolId, &'a MaterializedEntity)>, AdapterError> {
+        cancel.check()?;
+        let owner = if enclosing.record.kind == EntityKind::Namespace {
+            enclosing.record.id
+        } else if let ContainerRef::Entity(parent) = enclosing.direct_parent {
+            parent
+        } else {
+            return Ok(None);
+        };
+        let Some(target) = self.loop_assignments.get(&(owner, name)).copied().flatten() else {
+            return Ok(None);
+        };
+        Ok(target
+            .record
+            .evidence
+            .source
+            .as_ref()
+            .filter(|source| {
+                source.repository() == site.repository
+                    && source.generation() == site.generation
+                    && source.content_hash() == site.source.content_hash()
+                    && source.span().file() == site.file
+                    && source.span().end_byte() <= site.source.span().start_byte()
+            })
+            .map(|_| (owner, target)))
     }
 
     /// Derive a dependency only for a source-owned variable value containing the read.

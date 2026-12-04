@@ -18,7 +18,7 @@ pub(super) struct CaptureCache<'source> {
     source: &'source [u8],
     bindings: HashMap<&'source str, Binding>,
     functions: HashSet<&'source str>,
-    commands: Vec<(usize, &'source str)>,
+    read_commands: Vec<usize>,
     barrier: Option<usize>,
     namespace_barrier: Option<usize>,
     maximum: usize,
@@ -33,7 +33,7 @@ impl<'source> CaptureCache<'source> {
             source,
             bindings: HashMap::new(),
             functions: HashSet::new(),
-            commands: Vec::new(),
+            read_commands: Vec::new(),
             barrier: None,
             namespace_barrier: None,
             maximum,
@@ -95,11 +95,20 @@ impl<'source> CaptureCache<'source> {
         node: Node<'_>,
         cancel: &Cancellation,
     ) -> Result<bool, AdapterError> {
+        Ok(self.pipeline_input(node, cancel)?.is_some())
+    }
+
+    /// Return the written identifier argument of a certified pipeline read condition.
+    pub(super) fn pipeline_input<'tree>(
+        &mut self,
+        node: Node<'tree>,
+        cancel: &Cancellation,
+    ) -> Result<Option<Node<'tree>>, AdapterError> {
         cancel.check()?;
         if node.kind() != "while_statement"
             || !node.child(0).is_some_and(|token| token.kind() == "while")
         {
-            return Ok(false);
+            return Ok(None);
         }
         if !node.parent().is_some_and(|parent| {
             parent.kind() == "pipeline"
@@ -108,13 +117,13 @@ impl<'source> CaptureCache<'source> {
                     .is_some_and(|program| program.kind() == "program")
                 && parent.next_sibling().is_none_or(|next| next.kind() != "&")
         }) {
-            return Ok(false);
+            return Ok(None);
         }
         let mut sibling = node.next_named_sibling();
         while let Some(next) = sibling {
             cancel.check()?;
             if next.kind() != "comment" {
-                return Ok(false);
+                return Ok(None);
             }
             sibling = next.next_named_sibling();
         }
@@ -122,14 +131,14 @@ impl<'source> CaptureCache<'source> {
             .child_by_field_name("condition")
             .filter(|condition| condition.kind() == "command")
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let (Some(head), Some(option), Some(variable)) = (
             condition.child_by_field_name("name"),
             condition.named_child(1),
             condition.named_child(2),
         ) else {
-            return Ok(false);
+            return Ok(None);
         };
         if condition.named_child_count() != 3
             || condition.named_child(0) != Some(head)
@@ -138,18 +147,70 @@ impl<'source> CaptureCache<'source> {
             || variable.kind() != "word"
             || self.name(variable).is_none()
         {
-            return Ok(false);
+            return Ok(None);
         }
         if !self.initialized {
             self.initialize(node, cancel)?;
         }
         // A namespace mutation before or within the loop can change its assignment targets.
         // The written scope is independent of the runtime lastpipe option.
-        Ok(self.complete
+        let proven = self.complete
             && !self.functions.contains("read")
             && self
                 .namespace_barrier
-                .is_none_or(|start| start >= node.end_byte()))
+                .is_none_or(|start| start >= node.end_byte());
+        Ok(proven.then_some(variable))
+    }
+
+    pub(super) fn pipeline_input_load(
+        &mut self,
+        node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        if !crate::bash_module_references::simple(node, self.source) {
+            return Ok(false);
+        }
+        let mut ancestor = node;
+        while let Some(parent) = ancestor.parent() {
+            cancel.check()?;
+            if matches!(
+                parent.kind(),
+                "function_definition" | "heredoc_body" | "process_substitution"
+            ) {
+                return Ok(false);
+            }
+            if parent.kind() == "while_statement" {
+                if parent.child_by_field_name("body") != Some(ancestor) {
+                    return Ok(false);
+                }
+                let Some(binder) = self.pipeline_input(parent, cancel)? else {
+                    return Ok(false);
+                };
+                let Some(name) = self
+                    .name(node)
+                    .filter(|name| Some(*name) == self.name(binder))
+                else {
+                    return Ok(false);
+                };
+                if self
+                    .bindings
+                    .get(name)
+                    .and_then(|binding| binding.barrier)
+                    .is_some_and(|position| position < parent.end_byte())
+                {
+                    return Ok(false);
+                }
+                let first = self
+                    .read_commands
+                    .partition_point(|start| *start < ancestor.start_byte());
+                return Ok(self
+                    .read_commands
+                    .get(first)
+                    .is_none_or(|position| *position >= parent.end_byte()));
+            }
+            ancestor = parent;
+        }
+        Ok(false)
     }
 
     pub(super) fn default_parameter(&self, name: Node<'_>) -> bool {
@@ -237,6 +298,7 @@ impl<'source> CaptureCache<'source> {
         }
         let mut cursor = root.walk();
         let mut visited = 0;
+        let mut commands = Vec::new();
         loop {
             cancel.check()?;
             if visited >= self.maximum {
@@ -344,14 +406,18 @@ impl<'source> CaptureCache<'source> {
                     ) {
                         if name == "read" {
                             self.block_value(current.start_byte());
+                            self.read_commands
+                                .try_reserve(1)
+                                .map_err(|_| SinkError::AllocationFailed)?;
+                            self.read_commands.push(current.start_byte());
                         } else {
                             self.block(current.start_byte());
                         }
                     }
-                    self.commands
+                    commands
                         .try_reserve(1)
                         .map_err(|_| SinkError::AllocationFailed)?;
-                    self.commands.push((current.start_byte(), name));
+                    commands.push((current.start_byte(), name));
                 } else {
                     self.block(current.start_byte());
                 }
@@ -366,9 +432,8 @@ impl<'source> CaptureCache<'source> {
                     break;
                 }
                 if !cursor.goto_parent() {
-                    for index in 0..self.commands.len() {
+                    for (position, name) in commands {
                         cancel.check()?;
-                        let (position, name) = self.commands[index];
                         if self.functions.contains(name) {
                             self.block(position);
                         }

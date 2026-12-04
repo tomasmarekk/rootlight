@@ -1275,6 +1275,9 @@ impl QueryPack {
                                 | "bash.unproven_module_reference"
                                 | "bash.assignment_write"
                                 | "bash.default_parameter_read"
+                                | "bash.pipeline_input_write"
+                                | "bash.pipeline_input_read"
+                                | "bash.pipeline_input_reference"
                         ))
                     || (family == GrammarFamily::Html
                         && candidate.required
@@ -5275,6 +5278,42 @@ impl QueryPack {
                     }
                 }
                 if input.family == GrammarFamily::Bash {
+                    if capture.node.kind() == "word"
+                        && matches!(
+                            role,
+                            StructuralRole::Declaration
+                                | StructuralRole::Definition
+                                | StructuralRole::Signature
+                        )
+                        && let Some(condition) = capture.node.parent()
+                        && condition.kind() == "command"
+                        && let Some(scope) = condition.parent()
+                        && scope.kind() == "while_statement"
+                        && scope.child_by_field_name("condition") == Some(condition)
+                    {
+                        let input_name = if complete_file_input {
+                            bash_reads.pipeline_input(scope, input.cancellation)?
+                        } else {
+                            None
+                        };
+                        if bash_reads.exhausted() {
+                            refusal = Some(IdentityRefusal::helper(RefusalOrigin::BashReads));
+                            limit = Some(QueryLimit::Capture);
+                            break 'query;
+                        }
+                        if input_name != Some(capture.node) {
+                            continue;
+                        }
+                        candidate.required = true;
+                        candidate.syntax = match role {
+                            StructuralRole::Declaration => "bash.pipeline_input_variable",
+                            StructuralRole::Definition => "bash.pipeline_input_name",
+                            _ => {
+                                candidate.role = StructuralRole::Reference;
+                                "bash.pipeline_input_write"
+                            }
+                        };
+                    }
                     if role == StructuralRole::Declaration
                         && capture.node.kind() == "while_statement"
                     {
@@ -5305,7 +5344,14 @@ impl QueryPack {
                     }
                 }
                 if input.family == GrammarFamily::Bash && role == StructuralRole::Reference {
-                    if let Some(syntax) = bash_reads.syntax(capture.node, input.cancellation)? {
+                    if complete_file_input
+                        && bash_reads.pipeline_input_load(capture.node, input.cancellation)?
+                    {
+                        candidate.syntax = "bash.pipeline_input_read";
+                        candidate.required = true;
+                    } else if let Some(syntax) =
+                        bash_reads.syntax(capture.node, input.cancellation)?
+                    {
                         candidate.syntax = syntax;
                         candidate.required |= syntax == "bash.default_parameter_read";
                     }
@@ -5360,6 +5406,10 @@ impl QueryPack {
                     && capture.node.kind() == "variable_name"
                 {
                     let syntax = if complete_file_input
+                        && bash_reads.pipeline_input_load(capture.node, input.cancellation)?
+                    {
+                        Some("bash.pipeline_input_reference")
+                    } else if complete_file_input
                         && (bash_reads.standalone_assignment_name(capture.node)
                             || bash_reads
                                 .pipeline_assignment_name(capture.node, input.cancellation)?)

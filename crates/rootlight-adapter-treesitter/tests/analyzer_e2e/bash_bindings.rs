@@ -273,6 +273,160 @@ fn final_read_pipelines_write_within_their_own_source_namespaces() {
 }
 
 #[test]
+fn read_pipeline_input_owns_its_definition_write_and_body_uses() {
+    let source = concat!(
+        "printf '%s\\n' data | while read -r candidate; do\n",
+        "  copied=$(printf '%s' \"$candidate\")\n",
+        "  [[ -n \"$candidate\" ]]\n",
+        "  printf '%s' '$candidate'\n",
+        "done\n",
+        "printf '%s' \"$candidate\"\n",
+    );
+    let result = run(source);
+    let document = result.document();
+    let namespace = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Namespace && entity.canonical_name == "<pipeline-loop>"
+        })
+        .unwrap();
+    let variable = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Variable
+                && entity.canonical_name == "candidate"
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(namespace.id))
+        })
+        .unwrap();
+    let width = "candidate".len() as u64;
+    let start = source.find("candidate;").unwrap() as u64;
+    let presentations: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            (
+                site.source.span().start_byte(),
+                site.source.span().end_byte(),
+            ) == (start, start + width)
+        })
+        .collect();
+    let definitions: Vec<_> = presentations
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Definition)
+        .collect();
+    let [definition] = definitions.as_slice() else {
+        panic!("one Definition of the read target");
+    };
+    assert_eq!(
+        definition.target,
+        OccurrenceTarget::Resolved {
+            symbol: variable.id
+        }
+    );
+    let writes: Vec<_> = presentations
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Write)
+        .collect();
+    let [write] = writes.as_slice() else {
+        panic!("one Write of the read target");
+    };
+    assert_eq!(write.target, definition.target);
+    assert_eq!(write.enclosing, Some(namespace.id));
+    assert!(
+        document
+            .relations
+            .iter()
+            .any(|edge| edge.predicate == RelationPredicate::Writes
+                && edge.subject == RelationEndpoint::Occurrence(write.id)
+                && edge.object == RelationEndpoint::Entity(variable.id)
+                && edge.evidence.source.as_ref() == Some(&write.source))
+    );
+    let uses: Vec<_> = source
+        .match_indices("$candidate")
+        .map(|(start, _)| start as u64 + 1)
+        .collect();
+    assert_eq!(uses.len(), 4);
+    for (index, start) in uses.into_iter().enumerate() {
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                (
+                    site.source.span().start_byte(),
+                    site.source.span().end_byte(),
+                ) == (start, start + width)
+            })
+            .collect();
+        if index < 2 {
+            assert_eq!(sites.len(), 2);
+            for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+                let site = sites.iter().find(|site| site.role == role).unwrap();
+                assert_eq!(site.enclosing, Some(namespace.id));
+                assert_eq!(
+                    site.target,
+                    OccurrenceTarget::Resolved {
+                        symbol: variable.id
+                    }
+                );
+                let (subject, predicate) = if role == OccurrenceRole::Read {
+                    (
+                        RelationEndpoint::Entity(namespace.id),
+                        RelationPredicate::Reads,
+                    )
+                } else {
+                    (
+                        RelationEndpoint::Occurrence(site.id),
+                        RelationPredicate::RefersTo,
+                    )
+                };
+                assert!(document.relations.iter().any(|edge| edge.subject == subject
+                    && edge.predicate == predicate
+                    && edge.object == RelationEndpoint::Entity(variable.id)
+                    && edge.evidence.source.as_ref() == Some(&site.source)));
+            }
+        } else if index == 2 {
+            assert!(sites.is_empty());
+        } else {
+            assert!(sites.iter().all(|site| site.target
+                != (OccurrenceTarget::Resolved {
+                    symbol: variable.id
+                })));
+        }
+    }
+}
+
+#[test]
+fn read_pipeline_input_does_not_skip_competing_writes() {
+    for competing_write in ["candidate=other", "read -r candidate"] {
+        let source = format!(
+            "printf '%s\\n' data | while read -r candidate; do\n  {competing_write}\n  echo \"$candidate\"\ndone\n"
+        );
+        let result = run(&source);
+        let start = source.find("$candidate").unwrap() as u64 + 1;
+        let reads: Vec<_> = result
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Read && site.source.span().start_byte() == start
+            })
+            .collect();
+        let [read] = reads.as_slice() else {
+            panic!("expected one written expansion following {competing_write}");
+        };
+        assert!(matches!(read.target, OccurrenceTarget::Unresolved { .. }));
+        assert!(!result.document().relations.iter().any(|edge| {
+            matches!(
+                edge.predicate,
+                RelationPredicate::Reads | RelationPredicate::RefersTo
+            ) && edge.evidence.source.as_ref() == Some(&read.source)
+        }));
+    }
+}
+
+#[test]
 fn bash_default_parameter_expansions_keep_both_written_unbound_reads() {
     let source = concat!(
         "if [ ! -d \"${selection:-$fallback/cache}/tool\" ]; then\n",

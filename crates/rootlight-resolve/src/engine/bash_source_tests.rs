@@ -6,10 +6,17 @@ use rootlight_ids::{GenerationId, RepositoryId};
 use rootlight_ir::{FactEvidence, SourceRef, SourceSpan};
 
 #[test]
-fn shell_wrapper_calls_require_current_native_source_binding() {
-    for label in [
-        "bash.direct_wrapper_call.call",
-        "bash.direct_wrapper_call.extra",
+fn certified_shell_sites_require_current_native_source_binding() {
+    for (label, role) in [
+        ("bash.direct_wrapper_call.call", OccurrenceRole::CallSite),
+        ("bash.direct_wrapper_call.extra", OccurrenceRole::CallSite),
+        ("bash.pipeline_input_write.reference", OccurrenceRole::Write),
+        ("bash.pipeline_input_read.reference", OccurrenceRole::Read),
+        (
+            "bash.pipeline_input_reference.reference",
+            OccurrenceRole::Reference,
+        ),
+        ("bash.unproven_read.reference", OccurrenceRole::Read),
     ] {
         let repository = RepositoryId::from_bytes([1; 16]);
         let generation = GenerationId::from_bytes([2; 20]);
@@ -29,7 +36,7 @@ fn shell_wrapper_calls_require_current_native_source_binding() {
             generation,
             file,
             source: source.clone(),
-            role: OccurrenceRole::CallSite,
+            role,
             enclosing: None,
             target: OccurrenceTarget::Unresolved { text_hash: hash },
             syntactic_text_hash: hash,
@@ -51,6 +58,7 @@ fn shell_wrapper_calls_require_current_native_source_binding() {
         site.target = OccurrenceTarget::Resolved { symbol };
         assert!(resolvable_occurrence(&site));
         site.target = OccurrenceTarget::Unresolved { text_hash: hash };
+        site.role = OccurrenceRole::CallSite;
         site.syntax_kind = "bash.call.call".to_owned();
         assert!(resolvable_occurrence(&site));
     }

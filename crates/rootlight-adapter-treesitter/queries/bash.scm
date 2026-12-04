@@ -4,6 +4,7 @@
 (program) @root @module @scope
 [(compound_statement) (subshell) (do_group)] @scope
 (while_statement) @declaration
+(while_statement condition: (command argument: (word) @declaration @definition @signature))
 (function_definition name: (word) @definition) @declaration @scope @signature
 (variable_assignment name: (variable_name) @definition) @declaration
 (variable_assignment name: (subscript name: (variable_name) @definition)) @declaration
