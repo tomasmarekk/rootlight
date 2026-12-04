@@ -1373,6 +1373,8 @@ impl QueryPack {
                                 | "python.captured_local_value_read"
                                 | "python.import_annotation_read"
                                 | "python.import_annotation_value_read"
+                                | "python.from_import_read"
+                                | "python.from_import_value_read"
                                 | "python.receiver_field_reference"
                                 | "python.receiver_field_read"
                                 | "python.receiver_field_write"
@@ -1386,6 +1388,7 @@ impl QueryPack {
                             "python.call"
                                 | "python.local_call_unavailable"
                                 | "python.written_class_method"
+                                | "python.from_import_call"
                         ))
                     || (family == GrammarFamily::Glsl
                         && candidate.required

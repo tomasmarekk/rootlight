@@ -16,7 +16,7 @@ pub(super) struct ModuleBindings {
     copied_namespace: bool,
     bindings: HashMap<NameKey, u8>,
     context_targets: HashMap<NameKey, ModuleContextTarget>,
-    direct_imports: HashMap<NameKey, (usize, usize)>,
+    direct_imports: HashMap<NameKey, WrittenImport>,
     directives: HashMap<usize, Directives>,
     callables: HashMap<NameKey, WrittenCallable>,
     function_locals: HashMap<usize, LocalNames>,
@@ -73,6 +73,12 @@ struct WrittenCallable {
     declaration_end: usize,
     generic: bool,
     decorated_class: bool,
+}
+
+struct WrittenImport {
+    name_start: usize,
+    available_after: usize,
+    from_module: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -151,8 +157,56 @@ impl ModuleBindings {
 
     pub(super) fn preceding_import(&self, key: NameKey, use_start: usize) -> Option<usize> {
         self.unique_written_name(key).then_some(())?;
-        let (start, available_after) = self.direct_imports.get(&key).copied()?;
-        (available_after <= use_start).then_some(start)
+        let binding = self.direct_imports.get(&key)?;
+        (binding.available_after <= use_start).then_some(binding.name_start)
+    }
+
+    pub(super) fn visible_from_import(
+        &self,
+        cache: &mut CaptureCache<'_>,
+        site: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<usize>, AdapterError> {
+        let Some(key) = cache.key(site, cancel)? else {
+            return Ok(None);
+        };
+        let Some(binding) = self.direct_imports.get(&key).filter(|binding| {
+            binding.from_module
+                && self.unique_written_name(key)
+                && binding.available_after <= site.start_byte()
+        }) else {
+            return Ok(None);
+        };
+        let mut current = match cache.evaluation_scope_with_headers(site, true, cancel)? {
+            Some(EvaluationScope::Module) => return Ok(Some(binding.name_start)),
+            Some(EvaluationScope::Function(function)) => Some(function),
+            Some(EvaluationScope::Comprehension(_)) | None => return Ok(None),
+        };
+        while let Some(scope) = current {
+            if !cache.step(cancel)? {
+                return Ok(None);
+            }
+            if scope.kind() == "function_definition"
+                && !self
+                    .function_locals
+                    .get(&scope.id())
+                    .is_some_and(|locals| !locals.unknown && !locals.names.contains(&key))
+            {
+                return Ok(None);
+            }
+            if matches!(scope.kind(), "class_definition" | "function_definition")
+                && (scope.child_by_field_name("type_parameters").is_some()
+                    || cache.source.get(site.byte_range()).is_some_and(|spelling| {
+                        scope.kind() == "class_definition"
+                            && spelling.starts_with(b"__")
+                            && !spelling.ends_with(b"__")
+                    }))
+            {
+                return Ok(None);
+            }
+            current = scope.parent();
+        }
+        Ok(Some(binding.name_start))
     }
 
     /// Certify the module binding visible to one bare callee, without claiming dispatch.
@@ -1357,8 +1411,14 @@ impl ModuleBindings {
                     self.direct_imports
                         .try_reserve(1)
                         .map_err(|_| SinkError::AllocationFailed)?;
-                    self.direct_imports
-                        .insert(key, (binder.start_byte(), node.end_byte()));
+                    self.direct_imports.insert(
+                        key,
+                        WrittenImport {
+                            name_start: binder.start_byte(),
+                            available_after: node.end_byte(),
+                            from_module: node.kind() == "import_from_statement",
+                        },
+                    );
                 }
             } else {
                 self.unknown = true;

@@ -1548,6 +1548,7 @@ fn is_identity_capture_fact(fact: &SyntaxFact) -> bool {
             | STATIC_CLASS_FIELD_SIGNATURE
             | PYTHON_FORMAL_WRITE
             | "python.class_method_target.signature"
+            | "python.from_import_target.signature"
     ) || rootlight_adapter_sdk::is_python_scope_target_marker(fact)
         || rootlight_adapter_sdk::python_scope_binding_role(fact.syntax_kind().as_str()).is_some()
 }
@@ -2094,6 +2095,19 @@ fn is_python_class_base_import(fact: &SyntaxFact) -> bool {
         && fact.syntax_kind().as_str() == "python.class_base_import_target.signature"
 }
 
+fn python_import_anchor<'src>(
+    site: SourceSpan,
+    markers: &BTreeMap<u64, Option<SourceSpan>>,
+    text: &impl Fn(SourceSpan) -> Option<&'src str>,
+) -> Option<SourceSpan> {
+    let marker = markers.get(&site.end_byte()).copied().flatten()?;
+    let start = marker.start_byte();
+    let end = start.checked_add(site.end_byte().checked_sub(site.start_byte())?)?;
+    let binder = SourceSpan::new(site.file(), start, end).ok()?;
+    (marker.file() == site.file() && end <= site.start_byte() && text(binder)? == text(site)?)
+        .then_some(binder)
+}
+
 fn is_python_plain_class(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Signature
         && fact.syntax_kind().as_str() == "python.plain_class.signature"
@@ -2386,6 +2400,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     python_formal_targets: PythonScopedTargets,
     python_scope_targets: BTreeMap<(SourceSpan, OccurrenceRole), u64>,
     python_class_base_imports: BTreeMap<SourceSpan, SourceSpan>,
+    python_from_call_imports: BTreeMap<SourceSpan, SourceSpan>,
     python_plain_classes: BTreeSet<SymbolId>,
     occurrences: Vec<OccurrenceDraft>,
     module_by_file: BTreeMap<FileId, SymbolId>,
@@ -2491,6 +2506,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             python_formal_targets: BTreeMap::new(),
             python_scope_targets: BTreeMap::new(),
             python_class_base_imports: BTreeMap::new(),
+            python_from_call_imports: BTreeMap::new(),
             python_plain_classes: BTreeSet::new(),
             occurrences: Vec::new(),
             module_by_file: BTreeMap::new(),
@@ -2912,6 +2928,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 && facts.iter().any(|fact| {
                     // A comprehension binder witnesses its own write at the definition span.
                     rootlight_adapter_sdk::is_python_scope_target_marker(fact)
+                        || fact.syntax_kind().as_str() == "python.from_import_target.signature"
                         || (fact.kind() == SyntaxFactKind::Occurrence
                             && rootlight_adapter_sdk::python_scope_binding_role(
                                 fact.syntax_kind().as_str(),
@@ -3049,6 +3066,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let mut python_bases = BTreeMap::<u64, Vec<SourceSpan>>::new();
             let mut python_base_owners = BTreeMap::<SourceSpan, u64>::new();
             let mut python_base_import_markers = BTreeMap::<u64, Option<SourceSpan>>::new();
+            let mut python_call_import_markers = BTreeMap::<u64, Option<SourceSpan>>::new();
+            let mut python_from_calls = Vec::new();
             let python_plain_classes = ordered_facts
                 .iter()
                 .filter(|fact| is_python_plain_class(fact))
@@ -3066,6 +3085,20 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         .entry(fact.span().end_byte())
                         .and_modify(|previous| *previous = None)
                         .or_insert(Some(fact.span()));
+                }
+                if self.analyzer.language == SemanticProjectLanguage::Python {
+                    if fact.kind() == SyntaxFactKind::Signature
+                        && fact.syntax_kind().as_str() == "python.from_import_target.signature"
+                    {
+                        python_call_import_markers
+                            .entry(fact.span().end_byte())
+                            .and_modify(|previous| *previous = None)
+                            .or_insert(Some(fact.span()));
+                    } else if fact.kind() == SyntaxFactKind::Occurrence
+                        && fact.syntax_kind().as_str() == "python.from_import_call.call"
+                    {
+                        python_from_calls.push(fact.span());
+                    }
                 }
                 if skip_native_shape(fact) {
                     if let Some(kind) = ecmascript::source_shapes::named_method_kind(fact)
@@ -3137,21 +3170,17 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
             }
             for base in python_base_owners.keys().copied() {
-                let Some(Some(marker)) = python_base_import_markers.get(&base.end_byte()) else {
-                    continue;
-                };
-                let start = marker.start_byte();
-                let Some(end) = start.checked_add(base.end_byte() - base.start_byte()) else {
-                    continue;
-                };
-                let binder = SourceSpan::new(base.file(), start, end)
-                    .map_err(|_| provider_failure("python-class-base-import-source"))?;
-                if marker.file() == base.file()
-                    && end <= base.start_byte()
-                    && let (Some(binder_text), Some(base_text)) = (text_for(binder), text_for(base))
-                    && binder_text == base_text
+                if let Some(binder) =
+                    python_import_anchor(base, &python_base_import_markers, &text_for)
                 {
                     self.python_class_base_imports.insert(base, binder);
+                }
+            }
+            for call in python_from_calls {
+                if let Some(binder) =
+                    python_import_anchor(call, &python_call_import_markers, &text_for)
+                {
+                    self.python_from_call_imports.insert(call, binder);
                 }
             }
             let positive_test_declarations =
@@ -7467,8 +7496,21 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         let Some(binding) = self.python_class_base_imports.get(&base).copied() else {
             return Ok(None);
         };
+        self.python_named_import_target(binding, name, definitions, import_targets, |kind| {
+            kind == EntityKind::Class
+        })
+    }
+
+    fn python_named_import_target(
+        &self,
+        binding: SourceSpan,
+        name: &str,
+        definitions: &ProjectDefinitionIndex,
+        import_targets: &ProjectImportTargetIndex,
+        admitted_kind: impl Fn(EntityKind) -> bool,
+    ) -> Result<Option<SymbolId>, AdapterError> {
         let mut imports = self
-            .imports_for_file(base.file())
+            .imports_for_file(binding.file())
             .filter(|import| contains_span(import.span, binding));
         let Some(import) = imports.next() else {
             return Ok(None);
@@ -7487,7 +7529,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             return Ok(None);
         }
         let Some([provider]) = import_targets
-            .get(&(base.file(), import.module.clone()))
+            .get(&(binding.file(), import.module.clone()))
             .map(Vec::as_slice)
         else {
             return Ok(None);
@@ -7497,14 +7539,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         };
         self.budget
             .expand(candidates.len(), self.request.limits(), self.cancellation)?;
-        let mut classes = candidates.iter().filter(|entity| {
+        let mut callables = candidates.iter().filter(|entity| {
             entity.file == *provider
-                && entity.kind == EntityKind::Class
+                && admitted_kind(entity.kind)
                 && self.python_module_callables.contains(&entity.symbol)
         });
-        Ok(classes
+        Ok(callables
             .next()
-            .filter(|_| classes.next().is_none())
+            .filter(|_| callables.next().is_none())
             .map(|entity| entity.symbol))
     }
 
@@ -8263,6 +8305,29 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .copied()
                     .into_iter()
                     .collect(),
+                kind: ResolutionKind::Binding,
+            });
+        }
+        if self.analyzer.language == SemanticProjectLanguage::Python
+            && occurrence.role == OccurrenceRole::CallSite
+            && occurrence.syntax_kind == "python.from_import_call.call"
+        {
+            let target = match self
+                .python_from_call_imports
+                .get(&occurrence.source.span())
+                .copied()
+            {
+                Some(binding) => self.python_named_import_target(
+                    binding,
+                    &occurrence.name,
+                    definitions,
+                    import_targets,
+                    |kind| matches!(kind, EntityKind::Function | EntityKind::Class),
+                )?,
+                None => None,
+            };
+            return Ok(ResolutionCandidates {
+                symbols: target.into_iter().collect(),
                 kind: ResolutionKind::Binding,
             });
         }

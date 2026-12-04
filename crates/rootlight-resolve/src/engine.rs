@@ -2551,6 +2551,8 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.module_context_read.reference"
             | "python.module_context_value_read.reference"
             | "python.module_context_write.reference"
+            | "python.from_import_read.reference"
+            | "python.from_import_value_read.reference"
             | "python.global_directive.reference"
             | "python.nonlocal_directive.reference"
             | "python.scope_directive_unavailable.reference"
@@ -2566,6 +2568,7 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.computed_callee.call"
             | "python.qualified_call.call"
             | "python.written_class_method.call"
+            | "python.from_import_call.call"
             | "python.doctest_callee.call"
             | "python.doctest_module_callee.call"
             | "python.doctest_local_callee.call"
@@ -4673,6 +4676,7 @@ mod python_parameter_source_tests {
             ("python.parameter_callee.call", OccurrenceRole::CallSite),
             ("python.computed_callee.call", OccurrenceRole::CallSite),
             ("python.qualified_call.call", OccurrenceRole::CallSite),
+            ("python.from_import_call.call", OccurrenceRole::CallSite),
             ("python.doctest_callee.call", OccurrenceRole::CallSite),
             (
                 "python.doctest_module_callee.call",

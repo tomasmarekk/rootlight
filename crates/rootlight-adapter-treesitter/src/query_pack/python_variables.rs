@@ -1681,10 +1681,21 @@ impl<'source> CaptureCache<'source> {
         cancel: &Cancellation,
         emit: &mut impl FnMut(QueryCandidate) -> Result<(), AdapterError>,
     ) -> Result<(), AdapterError> {
-        let Some(function) = self.local_owner(statement, cancel)? else {
-            return Ok(());
-        };
-        self.cache_locals(root, function, cancel)?;
+        let function = self.local_owner(statement, cancel)?;
+        if let Some(function) = function {
+            self.cache_locals(root, function, cancel)?;
+        } else {
+            if !self.complete
+                || statement.kind() != "import_from_statement"
+                || statement.parent() != Some(root)
+            {
+                return Ok(());
+            }
+            if self.conditional_scope.is_none() {
+                self.conditional_scope =
+                    Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+            }
+        }
         let mut names = statement.walk();
         for imported in statement.children_by_field_name("name", &mut names) {
             if !self.step(cancel)? {
@@ -1696,12 +1707,30 @@ impl<'source> CaptureCache<'source> {
             let Some(key) = self.key(name, cancel)? else {
                 continue;
             };
-            let binding = self
-                .local_functions
-                .get(&function.id())
-                .and_then(Option::as_ref)
-                .and_then(|locals| locals.proof.unique_written_import(key));
-            if binding.is_none_or(|(start, _)| start != name.start_byte()) {
+            let (binding, declaration, definition) = if let Some(function) = function {
+                let binding = self
+                    .local_functions
+                    .get(&function.id())
+                    .and_then(Option::as_ref)
+                    .and_then(|locals| locals.proof.unique_written_import(key))
+                    .map(|(start, _)| start);
+                (
+                    binding,
+                    "python.local_variable",
+                    "python.local_variable_name",
+                )
+            } else {
+                let binding = self
+                    .conditional_scope
+                    .as_ref()
+                    .and_then(|scope| scope.preceding_import(key, statement.end_byte()));
+                (
+                    binding,
+                    "python.module_context_variable",
+                    "python.module_context_variable_name",
+                )
+            };
+            if binding != Some(name.start_byte()) {
                 continue;
             }
             // The local slot is separate from the import's provider identity.
@@ -1709,14 +1738,14 @@ impl<'source> CaptureCache<'source> {
                 start: name.start_byte(),
                 end: name.end_byte(),
                 role: StructuralRole::Declaration,
-                syntax: "python.local_variable",
+                syntax: declaration,
                 required: true,
                 native_depth: 0,
             };
             emit(declaration)?;
             emit(QueryCandidate {
                 role: StructuralRole::Definition,
-                syntax: "python.local_variable_name",
+                syntax: definition,
                 ..declaration
             })?;
         }
@@ -2563,6 +2592,51 @@ impl<'source> CaptureCache<'source> {
         Ok(Some(true))
     }
 
+    fn refine_from_import_call(
+        &mut self,
+        root: Node<'_>,
+        node: Node<'_>,
+        role: StructuralRole,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        if !self.complete
+            || !matches!(
+                role,
+                StructuralRole::Call | StructuralRole::Scope | StructuralRole::Reference
+            )
+            || node.kind() != "identifier"
+            || !node.parent().is_some_and(|call| {
+                call.kind() == "call" && call.child_by_field_name("function") == Some(node)
+            })
+        {
+            return Ok(false);
+        }
+        if self.conditional_scope.is_none() {
+            self.conditional_scope = Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+        }
+        let Some(scope) = self.conditional_scope.take() else {
+            return Ok(false);
+        };
+        let binding = scope.visible_from_import(self, node, cancel);
+        self.conditional_scope = Some(scope);
+        let Some(start) = binding? else {
+            return Ok(false);
+        };
+        match role {
+            StructuralRole::Scope => {
+                candidate.start = start;
+                candidate.role = StructuralRole::Signature;
+                candidate.syntax = "python.from_import_target";
+            }
+            StructuralRole::Reference => candidate.syntax = "python.from_import_read",
+            StructuralRole::Call => candidate.syntax = "python.from_import_call",
+            _ => return Ok(false),
+        }
+        candidate.required = true;
+        Ok(true)
+    }
+
     pub(super) fn refine_lexical_load(
         &mut self,
         root: Node<'_>,
@@ -2617,11 +2691,23 @@ impl<'source> CaptureCache<'source> {
                 cancel,
             )?;
         }
+        if decision.is_none()
+            && self.refine_from_import_call(
+                root,
+                node,
+                StructuralRole::Reference,
+                &mut witness,
+                cancel,
+            )?
+        {
+            decision = Some(true);
+        }
         if decision == Some(true)
             && let Some(syntax) = local_value_read_syntax(witness.syntax).or(match witness.syntax {
                 "python.captured_formal_read" => Some("python.captured_formal_value_read"),
                 "python.captured_callable_read" => Some("python.captured_callable_value_read"),
                 "python.module_callable_read" => Some("python.module_callable_value_read"),
+                "python.from_import_read" => Some("python.from_import_value_read"),
                 "python.local_iteration_read" => Some("python.local_iteration_value_read"),
                 "python.module_context_read" | "python.module_read" => {
                     Some("python.module_context_value_read")
@@ -2960,6 +3046,9 @@ impl<'source> CaptureCache<'source> {
         }
         if let Some(keep) = self.refine_module_callable(root, node, role, candidate, cancel)? {
             return Ok(keep);
+        }
+        if self.refine_from_import_call(root, node, role, candidate, cancel)? {
+            return Ok(true);
         }
         if role == StructuralRole::Signature && node.kind() == "module" {
             self.inspect(root, cancel)?;

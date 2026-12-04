@@ -38,6 +38,81 @@ fn output(bytes: &[u8]) -> AnalysisOutput {
 }
 
 #[test]
+fn python_from_import_call_witnesses_respect_written_shadowing() {
+    let source = concat!(
+        "from supplier import render as apply\n",
+        "def execute(value):\n",
+        "    return apply(value)\n",
+        "def outer(apply):\n",
+        "    def inner():\n",
+        "        return apply(0)\n",
+        "    return inner\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let alias = (source.find("as apply").unwrap() + 3) as u64;
+    let declaration = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span().start_byte() == alias
+                && site.source.span().end_byte() == alias + 5
+        })
+        .expect("written local import alias");
+    let OccurrenceTarget::Resolved { symbol: local } = declaration.target else {
+        panic!("written import alias resolves to its lexical slot");
+    };
+    for (expression, owner, is_import) in [
+        ("apply(value)", "execute", true),
+        ("apply(0)", "inner", false),
+    ] {
+        let start = source.find(expression).unwrap() as u64;
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 5
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one source call at {expression}");
+        };
+        assert_eq!(
+            site.syntax_kind == "python.from_import_call.call",
+            is_import
+        );
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        assert!(document.entities.iter().any(|entity| {
+            Some(entity.id) == site.enclosing
+                && entity.kind == EntityKind::Function
+                && entity.canonical_name == owner
+        }));
+        assert!(!document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&site.source)
+        }));
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let effects: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|effect| effect.role == role && effect.source.span() == site.source.span())
+                .collect();
+            let [effect] = effects.as_slice() else {
+                panic!("one {role:?} at {expression}");
+            };
+            assert_eq!(effect.enclosing, site.enclosing);
+            assert_eq!(
+                effect.target == OccurrenceTarget::Resolved { symbol: local },
+                is_import
+            );
+        }
+    }
+}
+
+#[test]
 fn recursive_python_callable_read_preserves_its_normalized_relation_identity() {
     let source =
         "def step(value):\n    if value > 0:\n        return step(value - 1)\n    return value\n";

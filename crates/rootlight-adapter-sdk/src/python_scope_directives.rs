@@ -50,6 +50,9 @@ const DOCTEST_NESTED_REFERENCE: &str = "python.doctest_nested_reference.referenc
 const DOCTEST_NESTED_READ: &str = "python.doctest_nested_value_read.reference";
 const CLASS_METHOD_CALL: &str = "python.written_class_method.call";
 const CLASS_METHOD_TARGET: &str = "python.class_method_target.signature";
+const FROM_IMPORT_TARGET: &str = "python.from_import_target.signature";
+const FROM_IMPORT_READ: &str = "python.from_import_read.reference";
+const FROM_IMPORT_VALUE_READ: &str = "python.from_import_value_read.reference";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -163,10 +166,12 @@ pub fn python_receiver_field_role(label: &str) -> Option<OccurrenceRole> {
 
 fn module_context_binding_role(label: &str) -> Option<OccurrenceRole> {
     match label {
-        "python.module_context_read.reference" | "python.module_read.reference" => {
-            Some(OccurrenceRole::Reference)
+        "python.module_context_read.reference"
+        | "python.module_read.reference"
+        | FROM_IMPORT_READ => Some(OccurrenceRole::Reference),
+        "python.module_context_value_read.reference" | FROM_IMPORT_VALUE_READ => {
+            Some(OccurrenceRole::Read)
         }
-        "python.module_context_value_read.reference" => Some(OccurrenceRole::Read),
         "python.module_context_write.reference" => Some(OccurrenceRole::Write),
         _ => None,
     }
@@ -272,7 +277,9 @@ fn owner<'fact>(
 fn definition_span(marker: &SyntaxFact, use_span: SourceSpan) -> Option<SourceSpan> {
     let span = marker.span();
     let length = use_span.end_byte().checked_sub(use_span.start_byte())?;
-    if marker.syntax_kind().as_str() == BEFORE && span.end_byte() == use_span.end_byte() {
+    if matches!(marker.syntax_kind().as_str(), BEFORE | FROM_IMPORT_TARGET)
+        && span.end_byte() == use_span.end_byte()
+    {
         let end = span.start_byte().checked_add(length)?;
         return (end <= use_span.start_byte())
             .then(|| SourceSpan::new(span.file(), span.start_byte(), end).ok())
@@ -418,6 +425,7 @@ fn scope_targets<'src>(
     };
     let mut ids = HashMap::new();
     let mut markers = HashMap::<(FileId, u64, bool), Option<&SyntaxFact>>::new();
+    let mut import_markers = HashMap::<(FileId, u64), Option<&SyntaxFact>>::new();
     let mut definitions = HashMap::new();
     let mut class_bases = HashMap::new();
     let mut class_methods = HashMap::new();
@@ -438,6 +446,11 @@ fn scope_targets<'src>(
                 span.start_byte()
             };
             unique(&mut markers, (span.file(), endpoint, before), fact)?;
+        } else if has_module_bindings
+            && fact.kind() == SyntaxFactKind::Signature
+            && fact.syntax_kind().as_str() == FROM_IMPORT_TARGET
+        {
+            unique(&mut import_markers, (span.file(), span.end_byte()), fact)?;
         } else if fact.kind() == SyntaxFactKind::Occurrence
             && (fact.syntax_kind().as_str() == NAME
                 || (expression_bindings
@@ -582,6 +595,7 @@ fn scope_targets<'src>(
             continue;
         }
         let span = fact.span();
+        let from_import = matches!(label, FROM_IMPORT_READ | FROM_IMPORT_VALUE_READ);
         let binding = if label == RECEIVER_FIELD_INITIAL_WRITE
             || (doctest == Some(OccurrenceRole::Write) && label != DOCTEST_REPEATED_WRITE)
             || (label != REPEATED_UPDATE
@@ -589,6 +603,14 @@ fn scope_targets<'src>(
                     == Some(OccurrenceRole::Write))
         {
             span
+        } else if from_import {
+            let Some(Some(marker)) = import_markers.get(&(span.file(), span.end_byte())) else {
+                continue;
+            };
+            let Some(binding) = definition_span(marker, span) else {
+                continue;
+            };
+            binding
         } else {
             let before = markers.get(&(span.file(), span.end_byte(), true));
             let after = markers.get(&(span.file(), span.start_byte(), false));
@@ -833,6 +855,19 @@ fn scope_targets<'src>(
                 _ => false,
             };
             if exact_reader {
+                unique(
+                    &mut targets,
+                    (span, role),
+                    (declaration.local_id(), name.local_id()),
+                )?;
+            }
+            continue;
+        }
+        if from_import {
+            if expected_declaration == MODULE_CONTEXT_DECLARATION
+                && destination.kind() == SyntaxFactKind::Module
+                && current.is_some()
+            {
                 unique(
                     &mut targets,
                     (span, role),

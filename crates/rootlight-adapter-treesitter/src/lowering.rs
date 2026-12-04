@@ -18638,6 +18638,8 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
                 | "typescript.heritage_implemented_type.signature"
                 | "python.class_base.signature"
                 | "python.class_base_import_target.signature"
+                | "python.from_import_target.signature"
+                | "python.class_method_target.signature"
                 | "python.plain_class.signature"
                 | "python.class_with_keywords.signature"
         )

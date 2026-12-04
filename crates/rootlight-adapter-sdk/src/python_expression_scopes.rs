@@ -17,6 +17,8 @@ pub(crate) const DOCTEST_FUNCTION: &str = "python.doctest_function.declaration";
 const DOCTEST_FUNCTION_SCOPE_NAME: &str = "python.doctest_function_scope_name.definition";
 const WRITTEN_NAME_LOAD: &str = "python.written_name_load.reference";
 const IDENTIFIER_REFERENCE: &str = "python.identifier.reference";
+const FROM_IMPORT_READ: &str = "python.from_import_read.reference";
+const FROM_IMPORT_VALUE_READ: &str = "python.from_import_value_read.reference";
 
 /// The lexical container and source-order identity of an anonymous expression.
 pub struct PythonExpressionScope {
@@ -203,7 +205,10 @@ fn collect_scopes<'a>(
         by_id.insert(fact.local_id(), fact);
         has_written_names |= include_calls
             && fact.kind() == SyntaxFactKind::Occurrence
-            && fact.syntax_kind().as_str() == WRITTEN_NAME_LOAD;
+            && matches!(
+                fact.syntax_kind().as_str(),
+                WRITTEN_NAME_LOAD | FROM_IMPORT_VALUE_READ
+            );
         if fact.kind() == SyntaxFactKind::Declaration
             && is_python_anonymous_scope(fact.syntax_kind().as_str())
         {
@@ -227,6 +232,7 @@ fn collect_scopes<'a>(
                     | "python.written_class_method.call"
                     | "python.computed_callee.call"
                     | "python.module_call_unavailable.call"
+                    | "python.from_import_call.call"
             )
         {
             calls
@@ -362,7 +368,10 @@ fn collect_scopes<'a>(
         let mut witnessed_spans = BTreeMap::new();
         for read in by_id.values().filter(|fact| {
             fact.kind() == SyntaxFactKind::Occurrence
-                && fact.syntax_kind().as_str() == WRITTEN_NAME_LOAD
+                && matches!(
+                    fact.syntax_kind().as_str(),
+                    WRITTEN_NAME_LOAD | FROM_IMPORT_VALUE_READ
+                )
         }) {
             cancellation.check()?;
             let owner = lexical_parent(read, &by_id, &boundaries, cancellation)?;
@@ -376,7 +385,10 @@ fn collect_scopes<'a>(
         }
         for reference in by_id.values().filter(|fact| {
             fact.kind() == SyntaxFactKind::Occurrence
-                && fact.syntax_kind().as_str() == IDENTIFIER_REFERENCE
+                && matches!(
+                    fact.syntax_kind().as_str(),
+                    IDENTIFIER_REFERENCE | FROM_IMPORT_READ
+                )
         }) {
             cancellation.check()?;
             if let Some(owner) = witnessed_spans.get(&reference.span()).copied().flatten() {

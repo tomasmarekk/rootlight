@@ -1056,6 +1056,169 @@ fn deep_python_written_name_effects_use_their_evaluation_scope() {
 }
 
 #[test]
+fn deep_python_from_import_calls_select_only_the_written_provider() {
+    let fixture = TempDir::new().unwrap();
+    let source = concat!(
+        "from math import floor\n",
+        "from supplier import render as apply\n",
+        "def execute(value):\n",
+        "    return floor(value), apply(value)\n",
+        "def shadow(apply):\n",
+        "    return apply(0)\n",
+    );
+    write_language_fixture(
+        fixture.path(),
+        &[
+            ("consumer.py", source),
+            ("supplier.py", "def render(value):\n    return value * 7\n"),
+            (
+                "competing.py",
+                "def floor(value):\n    return value\ndef render(value):\n    return value\n",
+            ),
+        ],
+    );
+    let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {
+        calls: AtomicUsize::new(0),
+    });
+    let mut service =
+        FirstSliceService::new_with_storage(2, MAX_RETAINED_SOURCE_BYTES, None, Some(analyzer))
+            .unwrap();
+    let receipt = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert!(
+        receipt
+            .diagnostics
+            .iter()
+            .all(|item| !item.code.ends_with("-fallback"))
+    );
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let consumer = document
+        .files
+        .iter()
+        .find(|file| file.path == "consumer.py")
+        .unwrap()
+        .id;
+    let provider = document
+        .files
+        .iter()
+        .find(|file| file.path == "supplier.py")
+        .unwrap()
+        .id;
+    let written = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Function
+                && entity.canonical_name == "render"
+                && entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span().file() == provider)
+        })
+        .unwrap()
+        .id;
+    for (expression, owner, target, is_import) in [
+        ("floor(value)", "execute", None, true),
+        ("apply(value)", "execute", Some(written), true),
+        ("apply(0)", "shadow", None, false),
+    ] {
+        let (spelling, _) = expression.split_once('(').unwrap();
+        let start = source.find(expression).unwrap() as u64;
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.file == consumer
+                    && site.role == OccurrenceRole::CallSite
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + spelling.len() as u64
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one call at {expression}");
+        };
+        assert_eq!(
+            site.syntax_kind == "python.from_import_call.call",
+            is_import
+        );
+        assert!(
+            document
+                .entities
+                .iter()
+                .any(|entity| Some(entity.id) == site.enclosing
+                    && entity.kind == EntityKind::Function
+                    && entity.canonical_name == owner)
+        );
+        if let Some(target) = target {
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+        } else {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        }
+        let edges: Vec<_> = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                matches!(
+                    edge.predicate,
+                    RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                ) && edge.evidence.source.as_ref() == Some(&site.source)
+            })
+            .collect();
+        if let Some(target) = target {
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0].predicate, RelationPredicate::Calls);
+            assert_eq!(edges[0].object, RelationEndpoint::Entity(target));
+        } else {
+            assert!(edges.is_empty());
+        }
+        if is_import {
+            let statement = if spelling == "floor" {
+                "import floor"
+            } else {
+                "as apply"
+            };
+            let name_start =
+                (source.find(statement).unwrap() + statement.len() - spelling.len()) as u64;
+            let lexical: &[OccurrenceRole] = &[OccurrenceRole::Read, OccurrenceRole::Reference];
+            let declaration = document
+                .occurrences
+                .iter()
+                .find(|symbol| {
+                    symbol.file == consumer
+                        && symbol.role == OccurrenceRole::Definition
+                        && symbol.source.span().start_byte() == name_start
+                        && symbol.source.span().end_byte() == name_start + spelling.len() as u64
+                })
+                .expect("written alias declaration");
+            let OccurrenceTarget::Resolved { symbol: alias } = declaration.target else {
+                panic!("alias definition owns its written lexical name");
+            };
+            for role in lexical {
+                let effects: Vec<_> = document
+                    .occurrences
+                    .iter()
+                    .filter(|effect| {
+                        effect.file == consumer
+                            && effect.role == *role
+                            && effect.source.span() == site.source.span()
+                    })
+                    .collect();
+                let [effect] = effects.as_slice() else {
+                    panic!("one {role:?} at {expression}");
+                };
+                assert_eq!(effect.target, OccurrenceTarget::Resolved { symbol: alias });
+                assert_eq!(effect.enclosing, site.enclosing);
+            }
+        }
+    }
+}
+
+#[test]
 fn deep_python_qualified_calls_require_a_receiver_target() {
     let fixture = TempDir::new().unwrap();
     let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {
