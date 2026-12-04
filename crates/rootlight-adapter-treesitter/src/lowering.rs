@@ -6105,7 +6105,26 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 } else {
                     role
                 };
-                let text = self.text_for_span(fact.span())?;
+                // YAML block string evidence uses the authored extent. The native span still owns
+                // structural containment and parent selection.
+                let evidence_span = if fact.syntax_kind().as_str() == "yaml.string.string"
+                    && self.request.language().as_str() == "yaml"
+                    && self.request.included_ranges().is_empty()
+                    && self.full_source.span().start_byte() == 0
+                    && u64::try_from(self.request.source().bytes().len()).ok()
+                        == Some(self.full_source.span().end_byte())
+                {
+                    yaml::names::block_string_source(
+                        fact,
+                        &facts_by_id,
+                        self.source_text,
+                        self.request.limits().ir().max_string_bytes,
+                    )
+                    .unwrap_or_else(|| fact.span())
+                } else {
+                    fact.span()
+                };
+                let text = self.text_for_span(evidence_span)?;
                 let terminal_call_name = terminal_call_names
                     .get(&fact.local_id())
                     .and_then(|local_id| facts_by_id.get(local_id))
@@ -6312,7 +6331,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     enclosing,
                     provenance_id,
                     syntax_confidence,
-                    source.clone(),
+                    if evidence_span == fact.span() {
+                        source.clone()
+                    } else {
+                        self.source_for_span(evidence_span)?
+                    },
                     if self.language_for_fact(fact) == "rust"
                         || html_closing_tags::required(fact)
                         || xml_closing_tags::required(fact)

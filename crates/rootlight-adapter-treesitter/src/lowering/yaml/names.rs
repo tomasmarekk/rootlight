@@ -304,6 +304,41 @@ fn node_scalar(
     }
 }
 
+pub(in super::super) fn block_string_source(
+    fact: &SyntaxFact,
+    facts_by_id: &HashMap<u64, &SyntaxFact>,
+    source: &str,
+    maximum: usize,
+) -> Option<SourceSpan> {
+    let span = fact.span();
+    if !text(source, span).ok()?.starts_with(['|', '>']) {
+        return None;
+    }
+    let parent = |fact: &SyntaxFact| facts_by_id.get(&fact.parent()?).copied();
+    let collection = std::iter::successors(parent(fact), |ancestor| parent(ancestor))
+        .take(fact.depth())
+        .take_while(|ancestor| ancestor.syntax_kind().as_str() != "yaml.document.scope")
+        .find(|ancestor| {
+            matches!(
+                ancestor.syntax_kind().as_str(),
+                "yaml.mapping.scope" | "yaml.sequence.scope"
+            )
+        });
+    let indentation = match collection {
+        Some(collection) => Some(column(source, collection.span().start_byte())?),
+        None => None,
+    };
+    let capture =
+        usize::try_from(span.start_byte()).ok()?..usize::try_from(span.end_byte()).ok()?;
+    let block = YamlBlockScalar::parse(source, capture, indentation, maximum)?;
+    SourceSpan::new(
+        span.file(),
+        span.start_byte(),
+        u64::try_from(block.lexical_range().end).ok()?,
+    )
+    .ok()
+}
+
 fn column(source: &str, position: u64) -> Option<usize> {
     let end = usize::try_from(position).ok()?;
     let prefix = source.get(..end)?;

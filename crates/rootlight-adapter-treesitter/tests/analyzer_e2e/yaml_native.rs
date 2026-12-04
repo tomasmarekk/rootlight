@@ -506,6 +506,58 @@ fn yaml_native_scalar_keys_use_document_tags_and_complete_block_values() {
 }
 
 #[test]
+fn yaml_native_block_string_evidence_includes_authored_line_breaks() {
+    let written = concat!(
+        "steps:\n",
+        "  - run: |+\n",
+        "      echo alpha\n\n",
+        "    name: shell\n",
+        "meta:\n",
+        "  label: >-\n",
+        "    first\n",
+        "    second\n\n",
+        "  next: \"quoted\"\n",
+    );
+    for ending in ["\n", "\r\n"] {
+        let source = written.replace('\n', ending);
+        let result = output(&source);
+        let document = result.document();
+        let strings = document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::StringEvidence)
+            .collect::<Vec<_>>();
+        assert_eq!(strings.len(), 3);
+        for (key, lexical) in [
+            ("run", "|+\n      echo alpha\n\n"),
+            ("label", ">-\n    first\n    second\n\n"),
+            ("next", "\"quoted\""),
+        ] {
+            let lexical = lexical.replace('\n', ending);
+            let start = source.find(&lexical).unwrap();
+            let end = start + lexical.len();
+            let sites = strings
+                .iter()
+                .filter(|site| {
+                    site.source.span().start_byte() == start as u64
+                        && site.source.span().end_byte() == end as u64
+                })
+                .collect::<Vec<_>>();
+            let [site] = sites.as_slice() else {
+                panic!("one exact {key} value at {start}..{end}");
+            };
+            let owner = document
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == site.enclosing)
+                .unwrap();
+            assert_eq!(owner.kind, EntityKind::Property);
+            assert_eq!(owner.canonical_name, format!("str:\"{key}\""));
+        }
+    }
+}
+
+#[test]
 fn yaml_native_anchor_keys_and_cycles_keep_separate_definition_owners() {
     let source = "&root {&key name: *root, copy: *key}";
     let result = output(source);
