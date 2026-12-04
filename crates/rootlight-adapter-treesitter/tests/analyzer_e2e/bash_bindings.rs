@@ -435,7 +435,7 @@ fn read_pipeline_locals_use_one_earlier_direct_assignment() {
     let source = concat!(
         "printf '%s\\n' data | while read -r entry; do\n",
         "  copied=$(printf '%s' \"$entry\")\n",
-        "  if [[ -n \"${copied}\" ]]; then echo \"$copied\"; fi\n",
+        "  if [[ -n \"${copied}\" ]]; then echo \"Item #$entry $copied\"; fi\n",
         "done\n",
         "echo \"$copied\"\n",
     );
@@ -460,7 +460,7 @@ fn read_pipeline_locals_use_one_earlier_direct_assignment() {
     let expected = OccurrenceTarget::Resolved {
         symbol: variable.id,
     };
-    for (written, prefix) in [("${copied}", 2), ("\"$copied\"; fi", 2)] {
+    for (written, prefix) in [("${copied}", 2), ("$copied\"; fi", 1)] {
         let start = (source.find(written).unwrap() + prefix) as u64;
         let facts: Vec<_> = document
             .occurrences
@@ -521,6 +521,95 @@ fn read_pipeline_locals_use_one_earlier_direct_assignment() {
                 .iter()
                 .all(|site| matches!(site.target, OccurrenceTarget::Unresolved { .. }))
         );
+    }
+}
+
+#[test]
+fn bash_module_bindings_cross_written_subprocess_boundaries() {
+    let source = concat!(
+        "original=seed\n",
+        "captured=$(printf '%s' \"$original\")\n",
+        "echo \"$captured\" | while read -r entry; do\n",
+        "  printf '%s' \"$entry\"\n",
+        "done\n",
+    );
+    let result = run(source);
+    let document = result.document();
+    let module = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module)
+        .unwrap();
+    let variable = |name| {
+        document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Variable
+                    && entity.canonical_name == name
+                    && entity.container == Some(rootlight_ir::ContainerRef::Entity(module.id))
+            })
+            .unwrap()
+    };
+    let original = variable("original");
+    let captured = variable("captured");
+    for (name, variable, role, owner) in [
+        ("original", original, OccurrenceRole::Read, captured.id),
+        ("original", original, OccurrenceRole::Reference, module.id),
+        ("captured", captured, OccurrenceRole::Read, module.id),
+        ("captured", captured, OccurrenceRole::Reference, module.id),
+    ] {
+        let start = (source.find(&format!("${name}")).unwrap() + 1) as u64;
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == role
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + name.len() as u64
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one {role:?} of {name}");
+        };
+        assert_eq!(
+            site.target,
+            OccurrenceTarget::Resolved {
+                symbol: variable.id
+            }
+        );
+        assert_eq!(site.enclosing, Some(owner));
+        if role == OccurrenceRole::Reference || name == "captured" {
+            let (subject, predicate) = if role == OccurrenceRole::Read {
+                (RelationEndpoint::Entity(owner), RelationPredicate::Reads)
+            } else {
+                (
+                    RelationEndpoint::Occurrence(site.id),
+                    RelationPredicate::RefersTo,
+                )
+            };
+            assert!(
+                document
+                    .relations
+                    .iter()
+                    .any(|edge| edge.predicate == predicate
+                        && edge.subject == subject
+                        && edge.object == RelationEndpoint::Entity(variable.id)
+                        && edge.evidence.source.as_ref() == Some(&site.source))
+            );
+        }
+    }
+
+    for changed in [
+        source.replace("echo \"$captured\"", "eval ':'\necho \"$captured\""),
+        source.replace("echo \"$captured\"", "echo prefix | echo \"$captured\""),
+    ] {
+        let output = run(&changed);
+        let start = changed.find("$captured").unwrap() as u64 + 1;
+        assert!(output.document().occurrences.iter().all(|site| {
+            site.source.span().start_byte() != start
+                || !matches!(site.target, OccurrenceTarget::Resolved { .. })
+        }));
     }
 }
 

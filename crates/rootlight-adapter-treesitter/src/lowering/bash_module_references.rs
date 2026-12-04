@@ -17,10 +17,14 @@ use crate::bash_module_references::{self as native, Work};
 
 pub(super) const PROVEN: &str = "bash.module_reference.reference";
 pub(super) const UNPROVEN: &str = "bash.unproven_module_reference.reference";
+pub(super) const PIPELINE_READ: &str = "bash.pipeline_module_read.reference";
 
 pub(super) fn required(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Occurrence
-        && matches!(fact.syntax_kind().as_str(), PROVEN | UNPROVEN)
+        && matches!(
+            fact.syntax_kind().as_str(),
+            PROVEN | UNPROVEN | PIPELINE_READ
+        )
 }
 
 fn limit() -> AdapterError {
@@ -110,8 +114,8 @@ impl<'a> Targets<'a> {
         let mut positive = false;
         for fact in facts {
             step(&mut work, cancel)?;
-            positive |=
-                fact.kind() == SyntaxFactKind::Occurrence && fact.syntax_kind().as_str() == PROVEN;
+            positive |= fact.kind() == SyntaxFactKind::Occurrence
+                && matches!(fact.syntax_kind().as_str(), PROVEN | PIPELINE_READ);
         }
         if !positive {
             return Ok(None);
@@ -172,12 +176,15 @@ impl<'a> Targets<'a> {
         site: &OccurrenceRecord,
         mut physical: impl FnMut(SourceSpan) -> Result<SourceSpan, AdapterError>,
         cancel: &Cancellation,
-    ) -> Result<Option<SymbolId>, AdapterError> {
+    ) -> Result<Option<(SymbolId, SymbolId)>, AdapterError> {
         step(&mut self.work, cancel)?;
+        let label = fact.syntax_kind().as_str();
         if fact.kind() != SyntaxFactKind::Occurrence
-            || fact.syntax_kind().as_str() != PROVEN
-            || site.role != OccurrenceRole::Reference
-            || site.syntax_kind != PROVEN
+            || !matches!(
+                (label, site.role),
+                (PROVEN, OccurrenceRole::Reference) | (PIPELINE_READ, OccurrenceRole::Read)
+            )
+            || site.syntax_kind != label
             || site.repository != self.full_source.repository()
             || site.generation != self.full_source.generation()
             || site.file != self.full_source.span().file()
@@ -190,7 +197,7 @@ impl<'a> Targets<'a> {
         // when both copies independently describe the same clean native leaf.
         let Some(certificate) = unique(self.facts, &mut self.work, cancel, |candidate| {
             candidate.kind() == SyntaxFactKind::Occurrence
-                && candidate.syntax_kind().as_str() == PROVEN
+                && candidate.syntax_kind().as_str() == label
                 && candidate.span() == fact.span()
         })?
         else {
@@ -216,6 +223,9 @@ impl<'a> Targets<'a> {
         let Some(proven) = proven else {
             return Ok(None);
         };
+        if label == PIPELINE_READ && proven.context != native::ReadContext::PipelineProducer {
+            return Ok(None);
+        }
         let Some(name) = self
             .source
             .get(start..end)
@@ -260,9 +270,6 @@ impl<'a> Targets<'a> {
         else {
             return Ok(None);
         };
-        if fact.parent() != Some(scope.local_id()) || fact.depth() != 3 {
-            return Ok(None);
-        }
         let Some(declaration) = unique(all, work, cancel, |candidate| {
             candidate.kind() == SyntaxFactKind::Declaration
                 && candidate.syntax_kind().as_str() == "bash.variable.declaration"
@@ -288,6 +295,46 @@ impl<'a> Targets<'a> {
         let Some(module_entity) = self.entities.get(&module.local_id()) else {
             return Ok(None);
         };
+        let site_owner = match proven.context {
+            native::ReadContext::AssignmentInitializer(assignment) => {
+                let Some(initializer) = unique(all, work, cancel, |candidate| {
+                    candidate.kind() == SyntaxFactKind::Declaration
+                        && candidate.syntax_kind().as_str() == "bash.variable.declaration"
+                        && candidate.span().file() == site.file
+                        && range(candidate.span()) == Some(assignment)
+                        && candidate.parent() == Some(scope.local_id())
+                        && candidate.depth() == 3
+                })?
+                else {
+                    return Ok(None);
+                };
+                let Some(owner) = self.entities.get(&initializer.local_id()).filter(|owner| {
+                    owner.record.kind == EntityKind::Variable
+                        && owner.record.language == "bash"
+                        && owner.direct_parent == ContainerRef::Entity(module_entity.record.id)
+                        && owner.record.provenance == site.provenance
+                }) else {
+                    return Ok(None);
+                };
+                if fact.parent() != Some(initializer.local_id())
+                    || fact.depth() != 4
+                    || owner.record.evidence.source.as_ref()
+                        != Some(&source_for_span(
+                            self.full_source,
+                            physical(initializer.span())?,
+                        ))
+                {
+                    return Ok(None);
+                }
+                owner.record.id
+            }
+            native::ReadContext::Module | native::ReadContext::PipelineProducer => {
+                if fact.parent() != Some(scope.local_id()) || fact.depth() != 3 {
+                    return Ok(None);
+                }
+                module_entity.record.id
+            }
+        };
         let Some(target) = self.entities.get(&declaration.local_id()) else {
             return Ok(None);
         };
@@ -308,7 +355,7 @@ impl<'a> Targets<'a> {
             || target.record.generation != self.full_source.generation()
             || target.record.provenance != module_entity.record.provenance
             || target.record.provenance != site.provenance
-            || site.enclosing != Some(module_entity.record.id)
+            || site.enclosing != Some(site_owner)
             || target.record.evidence.source.as_ref()
                 != Some(&source_for_span(
                     self.full_source,
@@ -332,7 +379,8 @@ impl<'a> Targets<'a> {
             target_ids += usize::from(entity.record.id == target.record.id);
             module_ids += usize::from(entity.record.id == module_entity.record.id);
         }
-        Ok((names == 1 && target_ids == 1 && module_ids == 1).then_some(target.record.id))
+        Ok((names == 1 && target_ids == 1 && module_ids == 1)
+            .then_some((target.record.id, module_entity.record.id)))
     }
 }
 

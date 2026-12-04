@@ -10,6 +10,14 @@ use tree_sitter::{Node, TreeCursor};
 pub(crate) struct Binding {
     pub(crate) assignment: (usize, usize),
     pub(crate) definition: (usize, usize),
+    pub(crate) context: ReadContext,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReadContext {
+    Module,
+    PipelineProducer,
+    AssignmentInitializer((usize, usize)),
 }
 
 /// One decreasing budget covers every walk and context lookup of its owner.
@@ -73,7 +81,21 @@ pub(crate) fn simple(node: Node<'_>, source: &[u8]) -> bool {
         return false;
     };
     match parent.kind() {
-        "simple_expansion" => value.len() == node.byte_range().len() + 1 && value.starts_with(b"$"),
+        "simple_expansion" => {
+            let first = value
+                .iter()
+                .position(|byte| !matches!(byte, b' ' | b'\t'))
+                .unwrap_or(value.len());
+            // Adjacent quoted expansions can include preceding horizontal
+            // trivia in the expansion node. The name still has an exact leaf.
+            (first == 0
+                || parent
+                    .parent()
+                    .is_some_and(|owner| owner.kind() == "string"))
+                && value[first..]
+                    .strip_prefix(b"$")
+                    .is_some_and(|spelling| raw(node, source) == Some(spelling))
+        }
         "expansion" => {
             value.len() == node.byte_range().len() + 3
                 && value.starts_with(b"${")
@@ -434,27 +456,82 @@ fn numeric_redirect(
     Ok(count > 0)
 }
 
-fn context(
+fn first_pipeline_command(pipeline: Node<'_>, command: Node<'_>, root: Node<'_>) -> bool {
+    pipeline.kind() == "pipeline"
+        && pipeline.parent() == Some(root)
+        && root.kind() == "program"
+        && pipeline
+            .next_sibling()
+            .is_none_or(|next| next.kind() != "&")
+        && pipeline.named_child_count() >= 2
+        && pipeline.named_child(0) == Some(command)
+        && command.kind() == "command"
+}
+
+fn direct_substitution<'tree>(
+    node: Node<'tree>,
+    root: Node<'tree>,
+    source: &[u8],
+) -> Option<Node<'tree>> {
+    if node.kind() != "command_substitution"
+        || !raw(node, source).is_some_and(|bytes| bytes.starts_with(b"$(") && bytes.ends_with(b")"))
+        || node.named_child_count() != 1
+        || !node
+            .named_child(0)
+            .is_some_and(|command| command.kind() == "command")
+    {
+        return None;
+    }
+    node.parent().filter(|owner| {
+        owner.kind() == "variable_assignment"
+            && owner.parent() == Some(root)
+            && root.kind() == "program"
+            && owner.child_by_field_name("value") == Some(node)
+            && owner.next_sibling().is_none_or(|next| next.kind() != "&")
+    })
+}
+
+pub(crate) fn context(
     mut node: Node<'_>,
     root: Node<'_>,
     source: &[u8],
     work: &mut Work,
     cancel: &Cancellation,
-) -> Result<bool, AdapterError> {
+) -> Result<Option<ReadContext>, AdapterError> {
+    let mut use_context = ReadContext::Module;
     while let Some(parent) = node.parent() {
         if !work.step(cancel)? {
-            return Ok(false);
+            return Ok(None);
         }
         match parent.kind() {
-            "program" => return Ok(parent == root),
+            "program" => return Ok((parent == root).then_some(use_context)),
             "simple_expansion" | "expansion" | "string" | "concatenation" => {}
             "command" if field(parent, node, "argument", work, cancel)? => {}
+            "pipeline" if first_pipeline_command(parent, node, root) => {
+                use_context = ReadContext::PipelineProducer;
+            }
+            "command_substitution" if parent.named_child(0) == Some(node) => {
+                let Some(assignment) = direct_substitution(parent, root, source) else {
+                    return Ok(None);
+                };
+                use_context = ReadContext::AssignmentInitializer((
+                    assignment.start_byte(),
+                    assignment.end_byte(),
+                ));
+            }
+            "variable_assignment"
+                if use_context
+                    == ReadContext::AssignmentInitializer((
+                        parent.start_byte(),
+                        parent.end_byte(),
+                    ))
+                    && parent.child_by_field_name("value") == Some(node) => {}
             "binary_expression" | "unary_expression" => {
                 let Some(test) = test_ancestor(parent, work, cancel)? else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 if !readonly_test(test, source, work, cancel)? {
-                    return Ok(false);
+                    return Ok(None);
                 }
             }
             "test_command" if readonly_test(parent, source, work, cancel)? => {}
@@ -464,11 +541,11 @@ fn context(
                     && numeric_redirect(parent, source, work, cancel)? => {}
             "if_statement" | "elif_clause" | "else_clause"
                 if conditional_edge(parent, node, source, work, cancel)? => {}
-            _ => return Ok(false),
+            _ => return Ok(None),
         }
         node = parent;
     }
-    Ok(false)
+    Ok(None)
 }
 
 // printf can assign with both -v and %n. Admit only a bounded literal format
@@ -591,7 +668,7 @@ pub(crate) fn eligible(
     if !complete_input || !simple(node, source) {
         return Ok(false);
     }
-    context(node, root, source, work, cancel)
+    Ok(context(node, root, source, work, cancel)?.is_some())
 }
 
 /// Prove one ordinary expansion from the complete current source without buffers.
@@ -611,10 +688,12 @@ pub(crate) fn prove(
         || root.has_error()
         || root.end_byte() != source.len()
         || !matches!(source.get(..root.start_byte()), Some(b"" | b"\xef\xbb\xbf"))
-        || !context(node, root, source, work, cancel)?
     {
         return Ok(None);
     }
+    let Some(use_context) = context(node, root, source, work, cancel)? else {
+        return Ok(None);
+    };
     let Some(name) = raw(node, source) else {
         return Ok(None);
     };
@@ -671,6 +750,7 @@ pub(crate) fn prove(
                         .replace(Binding {
                             assignment: (current.start_byte(), current.end_byte()),
                             definition: (written_name.start_byte(), written_name.end_byte()),
+                            context: use_context,
                         })
                         .is_some();
                 } else if current.start_byte() <= node.start_byte() {
@@ -682,7 +762,15 @@ pub(crate) fn prove(
                 blocked = true
             }
         }
+        let isolated_substitution = direct_substitution(current, root, source).is_some();
+        let enclosing_pipeline = use_context == ReadContext::PipelineProducer
+            && current.kind() == "pipeline"
+            && current.parent() == Some(root)
+            && current.start_byte() <= node.start_byte()
+            && node.end_byte() <= current.end_byte();
         if current.start_byte() <= node.start_byte()
+            && !isolated_substitution
+            && !enclosing_pipeline
             && matches!(
                 current.kind(),
                 "declaration_command"
@@ -809,7 +897,16 @@ pub(crate) fn prove(
         if blocked {
             return Ok(None);
         }
-        if !next(&mut cursor, !function, work, cancel)? {
+        // A completed literal command substitution has a separate shell environment.
+        // Its effects cannot rebind the enclosing program's ordinary variables.
+        let completed_substitution =
+            isolated_substitution && current.end_byte() <= node.start_byte();
+        if !next(
+            &mut cursor,
+            !function && !completed_substitution,
+            work,
+            cancel,
+        )? {
             break;
         }
     }

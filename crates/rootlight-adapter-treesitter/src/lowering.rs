@@ -8476,17 +8476,25 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 }
                 if bash_module_references::required(fact)
                     && let Some(targets) = &mut bash_module_references
-                    && let Some(symbol) = targets.resolve(
+                    && let Some((symbol, module)) = targets.resolve(
                         fact,
                         &occurrence,
                         |span| self.coordinates.physical(span),
                         cancellation,
                     )?
                 {
+                    occurrence.enclosing = Some(module);
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("bash-reference-occurrence-identity"))?;
-                    let relation = lexical_reference_relation(&occurrence, symbol)?;
+                    let mut relation = lexical_reference_relation(&occurrence, symbol)?;
+                    if occurrence.role == OccurrenceRole::Read {
+                        relation.subject = RelationEndpoint::Entity(module);
+                        relation.predicate = RelationPredicate::Reads;
+                        relation.id = derive_relation_record_id(&relation).map_err(|_| {
+                            provider_failure("bash-read-pipeline-module-relation-identity")
+                        })?;
+                    }
                     relations.insert(relation.id, relation);
                 }
                 if fact.syntax_kind().as_str() == "bash.module_read.reference"
@@ -20535,6 +20543,7 @@ fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
                 | "bash.default_parameter_read.reference"
                 | "bash.pipeline_input_read.reference"
                 | "bash.pipeline_assignment_read.reference"
+                | bash_module_references::PIPELINE_READ
         )
     {
         return Some(OccurrenceRole::Read);

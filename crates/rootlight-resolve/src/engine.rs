@@ -2448,6 +2448,7 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
                 | "bash.default_parameter_read.reference"
                 | "bash.embedded_call.call"
                 | "bash.unproven_read.reference"
+                | "bash.pipeline_module_read.reference"
                 | "bash.pipeline_input_write.reference"
                 | "bash.pipeline_input_read.reference"
                 | "bash.pipeline_input_reference.reference"

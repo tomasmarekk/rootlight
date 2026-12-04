@@ -1273,6 +1273,7 @@ impl QueryPack {
                             candidate.syntax,
                             "bash.module_reference"
                                 | "bash.unproven_module_reference"
+                                | "bash.pipeline_module_read"
                                 | "bash.assignment_write"
                                 | "bash.default_parameter_read"
                                 | "bash.pipeline_input_write"
@@ -5352,13 +5353,20 @@ impl QueryPack {
                     {
                         candidate.syntax = binding.read();
                         candidate.required = true;
+                    } else if bash_module_references.pipeline_producer_read(
+                        input.tree.root_node(),
+                        capture.node,
+                        input.cancellation,
+                    )? {
+                        candidate.syntax = "bash.pipeline_module_read";
+                        candidate.required = true;
                     } else if let Some(syntax) =
                         bash_reads.syntax(capture.node, input.cancellation)?
                     {
                         candidate.syntax = syntax;
                         candidate.required |= syntax == "bash.default_parameter_read";
                     }
-                    if bash_reads.exhausted() {
+                    if bash_reads.exhausted() || bash_module_references.exhausted() {
                         refusal = Some(IdentityRefusal::helper(RefusalOrigin::BashReads));
                         limit = Some(QueryLimit::Capture);
                         break 'query;

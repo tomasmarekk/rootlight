@@ -27,6 +27,22 @@ impl<'source> CaptureCache<'source> {
         self.work.exhausted()
     }
 
+    pub(super) fn pipeline_producer_read(
+        &mut self,
+        root: Node<'_>,
+        node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        if !self.complete_input
+            || !native::simple(node, self.source)
+            || native::context(node, root, self.source, &mut self.work, cancel)?
+                != Some(native::ReadContext::PipelineProducer)
+        {
+            return Ok(false);
+        }
+        Ok(native::prove(root, node, self.source, true, &mut self.work, cancel)?.is_some())
+    }
+
     pub(super) fn syntax(
         &mut self,
         root: Node<'_>,

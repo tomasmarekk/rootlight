@@ -298,7 +298,7 @@ fn documentary_complex_and_unproved_owner_paths_do_not_create_companions() {
         "printf '%s' ${OWNED:-fallback}",
         "f(){ printf '%s' \"$OWNED\"; }",
         "(printf '%s' \"$OWNED\")",
-        "printf '%s' \"$OWNED\" | cat",
+        "printf x | printf '%s' \"$OWNED\" | cat",
         "cat <(printf '%s' \"$OWNED\")",
         "printf x >&\"$OWNED\"",
     ] {
