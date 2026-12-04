@@ -1237,8 +1237,39 @@ fn deep_python_from_import_calls_select_only_the_written_provider() {
         (source.find("operation = floor").unwrap() + "operation = ".len()) as u64,
         OccurrenceRole::Reference,
     );
+    let read = occurrence_at(operand.source.span().start_byte(), OccurrenceRole::Read);
     assert!(matches!(alias.target, OccurrenceTarget::Resolved { .. }));
     assert_eq!(operand.target, alias.target);
+    assert_eq!(read.target, alias.target);
+    assert_eq!(read.enclosing, operand.enclosing);
+    let OccurrenceTarget::Resolved { symbol } = alias.target else {
+        unreachable!("the imported name binds its module slot");
+    };
+    for (role, predicate, expected_subject) in [
+        (
+            operand,
+            RelationPredicate::RefersTo,
+            RelationEndpoint::Occurrence(operand.id),
+        ),
+        (
+            read,
+            RelationPredicate::Reads,
+            RelationEndpoint::Entity(read.enclosing.unwrap()),
+        ),
+    ] {
+        let edges: Vec<_> = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == predicate && edge.evidence.source.as_ref() == Some(&role.source)
+            })
+            .collect();
+        let [edge] = edges.as_slice() else {
+            panic!("one {predicate:?} at the value load")
+        };
+        assert_eq!(edge.subject, expected_subject);
+        assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+    }
     for (expression, owner, kind, target, is_import) in [
         ("floor(value)", "execute", EntityKind::Function, None, true),
         (

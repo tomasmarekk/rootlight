@@ -2592,7 +2592,7 @@ impl<'source> CaptureCache<'source> {
         Ok(Some(true))
     }
 
-    fn refine_from_import_call(
+    fn refine_from_import_binding(
         &mut self,
         root: Node<'_>,
         node: Node<'_>,
@@ -2606,9 +2606,15 @@ impl<'source> CaptureCache<'source> {
                 StructuralRole::Call | StructuralRole::Scope | StructuralRole::Reference
             )
             || node.kind() != "identifier"
-            || !node.parent().is_some_and(|call| {
-                call.kind() == "call" && call.child_by_field_name("function") == Some(node)
-            })
+        {
+            return Ok(false);
+        }
+        let callee = node.parent().is_some_and(|call| {
+            call.kind() == "call" && call.child_by_field_name("function") == Some(node)
+        });
+        if !callee
+            && (role == StructuralRole::Call
+                || !super::python_written_effects::written_identifier_load(node, cancel)?)
         {
             return Ok(false);
         }
@@ -2618,11 +2624,11 @@ impl<'source> CaptureCache<'source> {
         let Some(scope) = self.conditional_scope.take() else {
             return Ok(false);
         };
-        let binding = scope.visible_from_import(self, root, node, cancel);
+        let binding = scope.visible_from_import(self, root, node, callee, cancel);
         self.conditional_scope = Some(scope);
         let start = match binding? {
-            Some(module_scope::ImportCallSlot::Import(start)) => start,
-            Some(module_scope::ImportCallSlot::TypeParameter) if role == StructuralRole::Call => {
+            Some(module_scope::ImportSlot::Import(start)) => start,
+            Some(module_scope::ImportSlot::TypeParameter) if role == StructuralRole::Call => {
                 candidate.syntax = "python.module_call_unavailable";
                 candidate.required = true;
                 return Ok(true);
@@ -2698,7 +2704,7 @@ impl<'source> CaptureCache<'source> {
             )?;
         }
         if decision.is_none()
-            && self.refine_from_import_call(
+            && self.refine_from_import_binding(
                 root,
                 node,
                 StructuralRole::Reference,
@@ -3053,7 +3059,7 @@ impl<'source> CaptureCache<'source> {
         if let Some(keep) = self.refine_module_callable(root, node, role, candidate, cancel)? {
             return Ok(keep);
         }
-        if self.refine_from_import_call(root, node, role, candidate, cancel)? {
+        if self.refine_from_import_binding(root, node, role, candidate, cancel)? {
             return Ok(true);
         }
         if role == StructuralRole::Signature && node.kind() == "module" {

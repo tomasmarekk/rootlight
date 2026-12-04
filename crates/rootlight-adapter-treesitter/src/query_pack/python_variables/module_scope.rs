@@ -81,7 +81,7 @@ struct WrittenImport {
     from_module: bool,
 }
 
-pub(super) enum ImportCallSlot {
+pub(super) enum ImportSlot {
     Import(usize),
     TypeParameter,
 }
@@ -171,8 +171,9 @@ impl ModuleBindings {
         cache: &mut CaptureCache<'_>,
         root: Node<'_>,
         site: Node<'_>,
+        allow_class_header: bool,
         cancel: &Cancellation,
-    ) -> Result<Option<ImportCallSlot>, AdapterError> {
+    ) -> Result<Option<ImportSlot>, AdapterError> {
         let Some(key) = cache.key(site, cancel)? else {
             return Ok(None);
         };
@@ -191,9 +192,11 @@ impl ModuleBindings {
                 return Ok(None);
             }
             if scope.kind() == "class_definition"
-                && cache.source.get(site.byte_range()).is_some_and(|spelling| {
-                    spelling.starts_with(b"__") && !spelling.ends_with(b"__")
-                })
+                && ((!allow_class_header
+                    && scope.child_by_field_name("superclasses") == Some(current))
+                    || cache.source.get(site.byte_range()).is_some_and(|spelling| {
+                        spelling.starts_with(b"__") && !spelling.ends_with(b"__")
+                    }))
             {
                 return Ok(None);
             }
@@ -215,13 +218,13 @@ impl ModuleBindings {
                         return Ok(None);
                     };
                     if binder_key == key {
-                        return Ok(Some(ImportCallSlot::TypeParameter));
+                        return Ok(Some(ImportSlot::TypeParameter));
                     }
                 }
             }
             let body = scope.child_by_field_name("body") == Some(current);
             match scope.kind() {
-                "module" => return Ok(Some(ImportCallSlot::Import(binding.name_start))),
+                "module" => return Ok(Some(ImportSlot::Import(binding.name_start))),
                 "function_definition" if body => {
                     cache.cache_locals(root, scope, cancel)?;
                     if !cache

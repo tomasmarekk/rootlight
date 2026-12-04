@@ -107,6 +107,86 @@ fn python_direct_lambda_calls_keep_the_evaluation_owner_and_target() {
 }
 
 #[test]
+fn python_from_import_value_loads_retain_their_lexical_slot() {
+    let source = concat!(
+        "from supplier import render as apply\n",
+        "saved = (apply, holder.apply)\n",
+        "class Job:\n",
+        "    initial = apply\n",
+        "    def perform(self):\n",
+        "        return accept(apply)\n",
+        "    def shadowed(self, apply):\n",
+        "        return refuse(apply)\n",
+        "values = [apply for item in values]\n",
+        "other = [apply for apply in callbacks]\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let start = (source.find("as apply").unwrap() + 3) as u64;
+    let definition = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span().start_byte() == start
+                && site.source.span().end_byte() == start + 5
+        })
+        .unwrap();
+    let OccurrenceTarget::Resolved { symbol: alias } = definition.target else {
+        panic!("one written module import slot");
+    };
+    for (fragment, prefix, owner, is_import) in [
+        ("saved = (apply", "saved = (", EntityKind::Module, true),
+        ("initial = apply", "initial = ", EntityKind::Class, true),
+        ("accept(apply)", "accept(", EntityKind::Method, true),
+        ("refuse(apply)", "refuse(", EntityKind::Method, false),
+        ("values = [apply", "values = [", EntityKind::Closure, true),
+        ("other = [apply", "other = [", EntityKind::Closure, false),
+    ] {
+        let start = (source.find(fragment).unwrap() + prefix.len()) as u64;
+        let effects: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 5
+            })
+            .collect();
+        for (role, predicate) in [
+            (OccurrenceRole::Read, RelationPredicate::Reads),
+            (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+        ] {
+            let site = effects.iter().find(|site| site.role == role).unwrap();
+            assert!(
+                document
+                    .entities
+                    .iter()
+                    .any(|entity| { site.enclosing == Some(entity.id) && entity.kind == owner })
+            );
+            assert_eq!(
+                site.target == OccurrenceTarget::Resolved { symbol: alias },
+                is_import
+            );
+            assert_eq!(
+                document
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == predicate
+                            && edge.object == RelationEndpoint::Entity(alias)
+                            && edge.evidence.source.as_ref() == Some(&site.source)
+                    })
+                    .count(),
+                usize::from(is_import)
+            );
+        }
+        assert!(effects.iter().all(|site| {
+            !matches!(site.role, OccurrenceRole::CallSite | OccurrenceRole::Write)
+        }));
+    }
+}
+
+#[test]
 fn python_from_import_call_witnesses_respect_written_shadowing() {
     let source = concat!(
         "from supplier import render as apply\n",
