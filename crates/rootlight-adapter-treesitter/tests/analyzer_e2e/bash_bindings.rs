@@ -174,6 +174,7 @@ fn final_read_pipelines_write_within_their_own_source_namespaces() {
     let source = concat!(
         "printf '%s\\n' sample | while read -r entry; do\n",
         "  copied=\"$entry\"\n",
+        "  if [[ -n \"$entry\" ]]; then printf '%s' \"$copied\"; fi\n",
         "  temporary=one printf '%s' \"$copied\"\n",
         "done\n",
         "printf '%s\\n' other | while read -r item; do\n",

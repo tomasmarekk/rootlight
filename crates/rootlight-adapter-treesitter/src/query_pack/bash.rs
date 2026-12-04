@@ -294,7 +294,6 @@ impl<'source> CaptureCache<'source> {
                     | "unset_command"
                     | "arithmetic_expansion"
                     | "postfix_expression"
-                    | "unary_expression"
             ) || (current.kind() == "expansion"
                 && current
                     .child_by_field_name("operator")
@@ -302,6 +301,17 @@ impl<'source> CaptureCache<'source> {
                     .is_some_and(|operator| matches!(operator, "=" | ":=")))
             {
                 self.block(current.start_byte());
+            } else if current.kind() == "unary_expression" {
+                let operator = current
+                    .child_by_field_name("operator")
+                    .and_then(|node| self.text(node));
+                if matches!(operator, Some("-n" | "-z")) {
+                    // String emptiness tests read their value. Child expansions
+                    // can carry additional effects.
+                    self.block_value(current.start_byte());
+                } else {
+                    self.block(current.start_byte());
+                }
             } else if current.kind() == "command" {
                 let name = current
                     .child_by_field_name("name")
