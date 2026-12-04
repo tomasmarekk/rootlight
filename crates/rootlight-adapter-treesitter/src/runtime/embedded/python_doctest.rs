@@ -669,16 +669,37 @@ fn record_example(
                 } else {
                     "python.doctest_callee"
                 };
-                rows.try_reserve(1)
-                    .map_err(|_| SinkError::AllocationFailed)?;
-                rows.push(QueryCandidate {
+                let mut candidate = QueryCandidate {
                     start: origin.start,
                     end: origin.end,
                     role: StructuralRole::Call,
                     syntax,
                     required: false,
                     native_depth: owner_depth.saturating_add(cursor.depth() as usize),
-                });
+                };
+                if !skipped
+                    && let Some(receiver) = crate::query_pack::python_generic_receiver(expression)
+                    && in_transcript_scope(current, false, cancellation)?
+                    && let Some(written) = source.origin(receiver.byte_range())
+                    && let Some(spelling) = source.code.get(receiver.byte_range())
+                    && bindings.bytes.get(written.start..written.end) == Some(spelling)
+                    && let Some(marker) = bindings.namespace.generic_origin(
+                        bindings.changed,
+                        spelling,
+                        candidate,
+                        cancellation,
+                    )?
+                {
+                    candidate.syntax = "python.doctest_generic_origin";
+                    candidate.required = true;
+                    rows.try_reserve(2)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    rows.push(marker);
+                } else {
+                    rows.try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                }
+                rows.push(candidate);
             }
         }
         if cursor.goto_first_child() {

@@ -237,6 +237,7 @@ fn collect_scopes<'a>(
                 "python.call.call"
                     | "python.qualified_call.call"
                     | "python.written_class_method.call"
+                    | crate::python_scope_directives::GENERIC_ORIGIN_CALL
                     | COMPUTED_CALLEE
                     | "python.module_call_unavailable.call"
                     | "python.from_import_call.call"

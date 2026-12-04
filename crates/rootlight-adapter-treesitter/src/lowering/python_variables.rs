@@ -60,13 +60,19 @@ pub(super) fn admits_scope_target(
     text: &str,
 ) -> bool {
     let class_method = reference.syntax_kind == "python.written_class_method.call";
+    let generic_origin =
+        rootlight_adapter_sdk::python_is_generic_origin_call(&reference.syntax_kind);
     let target_name = if class_method {
         text.split_once('.').map(|(_, member)| member.trim_start())
+    } else if generic_origin {
+        rootlight_adapter_sdk::python_generic_origin_receiver(text)
     } else {
         Some(text)
     };
     let target_kind_matches = if class_method {
         target.record.kind == EntityKind::Method
+    } else if generic_origin {
+        target.record.kind == EntityKind::Class
     } else if rootlight_adapter_sdk::python_type_parameter_use_role(&reference.syntax_kind)
         .is_some()
     {

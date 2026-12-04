@@ -56,6 +56,10 @@ const FROM_IMPORT_VALUE_READ: &str = "python.from_import_value_read.reference";
 const LOCAL_CALLABLE_READ: &str = "python.local_callable_read.reference";
 const LOCAL_CALLABLE_VALUE_READ: &str = "python.local_callable_value_read.reference";
 const LOCAL_CALLABLE_CALL: &str = "python.declared_local_callable.call";
+pub(crate) const GENERIC_ORIGIN_CALL: &str = "python.generic_origin.call";
+pub(crate) const DOCTEST_GENERIC_ORIGIN_CALL: &str = "python.doctest_generic_origin.call";
+const GENERIC_ORIGIN_BEFORE: &str = "python.generic_origin_before.signature";
+const GENERIC_ORIGIN_AFTER: &str = "python.generic_origin_after.signature";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -124,7 +128,7 @@ pub fn python_module_callable_role(label: &str) -> Option<OccurrenceRole> {
 
 /// Identify source roles that require a native Python scope witness.
 pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
-    if label == CLASS_METHOD_CALL {
+    if label == CLASS_METHOD_CALL || python_is_generic_origin_call(label) {
         return Some(OccurrenceRole::CallSite);
     }
     python_scope_directive_role(label)
@@ -136,6 +140,25 @@ pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
         .or_else(|| module_context_binding_role(label))
         .or_else(|| python_receiver_field_role(label))
         .or_else(|| python_doctest_binding_role(label))
+}
+
+/// Identify calls whose written subscription preserves a plain generic class origin.
+pub fn python_is_generic_origin_call(label: &str) -> bool {
+    matches!(label, GENERIC_ORIGIN_CALL | DOCTEST_GENERIC_ORIGIN_CALL)
+}
+
+/// Read the bare receiver spelling from a certified generic subscription.
+pub fn python_generic_origin_receiver(text: &str) -> Option<&str> {
+    let (first, rest) = text.as_bytes().split_first()?;
+    if !first.is_ascii_alphabetic() && *first != b'_' {
+        return None;
+    }
+    let name_bytes = 1 + rest
+        .iter()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+        .count();
+    let (name, arguments) = text.split_at(name_bytes);
+    (arguments.trim_start().starts_with('[') && arguments.trim_end().ends_with(']')).then_some(name)
 }
 
 /// Identify effects with an exact definition in the same authored doctest namespace.
@@ -233,7 +256,10 @@ pub fn is_python_scope_directive(label: &str) -> bool {
 /// Retain the witness without exposing it as a product signature.
 pub fn is_python_scope_target_marker(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Signature
-        && matches!(fact.syntax_kind().as_str(), BEFORE | AFTER)
+        && matches!(
+            fact.syntax_kind().as_str(),
+            BEFORE | AFTER | GENERIC_ORIGIN_BEFORE | GENERIC_ORIGIN_AFTER
+        )
 }
 
 fn unique<K, V>(map: &mut HashMap<K, Option<V>>, key: K, value: V) -> Result<(), SinkError>
@@ -390,6 +416,10 @@ fn scope_targets<'src>(
         && facts
             .iter()
             .any(|fact| python_module_callable_role(fact.syntax_kind().as_str()).is_some());
+    let has_generic_origins = expression_bindings
+        && facts
+            .iter()
+            .any(|fact| python_is_generic_origin_call(fact.syntax_kind().as_str()));
     let has_expression_bindings = has_function_bindings
         || (expression_bindings
             && facts
@@ -422,6 +452,7 @@ fn scope_targets<'src>(
         && !has_module_bindings
         && !has_receiver_fields
         && !has_doctest_bindings
+        && !has_generic_origins
         && !facts.iter().any(is_python_scope_target_marker)
     {
         return Ok(HashMap::new());
@@ -437,6 +468,7 @@ fn scope_targets<'src>(
     let mut definitions = HashMap::new();
     let mut class_bases = HashMap::new();
     let mut class_methods = HashMap::new();
+    let mut generic_origins = HashMap::new();
     let mut evaluation_boundaries = Vec::new();
     ids.try_reserve(facts.len())
         .map_err(|_| SinkError::AllocationFailed)?;
@@ -446,7 +478,9 @@ fn scope_targets<'src>(
             return Ok(HashMap::new());
         }
         let span = fact.span();
-        if is_python_scope_target_marker(fact) {
+        if fact.kind() == SyntaxFactKind::Signature
+            && matches!(fact.syntax_kind().as_str(), BEFORE | AFTER)
+        {
             let before = fact.syntax_kind().as_str() == BEFORE;
             let endpoint = if before {
                 span.end_byte()
@@ -482,6 +516,20 @@ fn scope_targets<'src>(
             && fact.syntax_kind().as_str() == CLASS_METHOD_TARGET
         {
             unique(&mut class_methods, (span.file(), span.end_byte()), fact)?;
+        } else if has_generic_origins
+            && fact.kind() == SyntaxFactKind::Signature
+            && matches!(
+                fact.syntax_kind().as_str(),
+                GENERIC_ORIGIN_BEFORE | GENERIC_ORIGIN_AFTER
+            )
+        {
+            let before = fact.syntax_kind().as_str() == GENERIC_ORIGIN_BEFORE;
+            let endpoint = if before {
+                span.end_byte()
+            } else {
+                span.start_byte()
+            };
+            unique(&mut generic_origins, (span.file(), endpoint, before), fact)?;
         } else if has_module_callables
             && fact.kind() == SyntaxFactKind::Signature
             && fact.syntax_kind().as_str() == "python.class_base.signature"
@@ -512,7 +560,7 @@ fn scope_targets<'src>(
         }
     }
     let mut named_bindings = HashMap::new();
-    if has_captured_bindings || has_module_callables {
+    if has_captured_bindings || has_module_callables || has_generic_origins {
         for fact in facts {
             cancel.check()?;
             if fact.kind() == SyntaxFactKind::Occurrence
@@ -1014,6 +1062,65 @@ fn scope_targets<'src>(
                 (span, role),
                 (declaration.local_id(), name.local_id()),
             )?;
+        }
+    }
+    if !generic_origins.is_empty() {
+        for call in facts.iter().filter(|fact| {
+            fact.kind() == SyntaxFactKind::Occurrence
+                && python_is_generic_origin_call(fact.syntax_kind().as_str())
+        }) {
+            cancel.check()?;
+            let span = call.span();
+            let Some(receiver) = python_generic_origin_receiver(text(span)?) else {
+                continue;
+            };
+            let width = u64::try_from(receiver.len()).map_err(|_| SinkError::AllocationFailed)?;
+            let before = generic_origins.get(&(span.file(), span.end_byte(), true));
+            let after = generic_origins.get(&(span.file(), span.start_byte(), false));
+            let original = match (before, after) {
+                (Some(Some(marker)), None) => {
+                    let start = marker.span().start_byte();
+                    start
+                        .checked_add(width)
+                        .filter(|end| *end <= span.start_byte())
+                        .map(|end| (start, end))
+                }
+                (None, Some(Some(marker)))
+                    if call.syntax_kind().as_str() == DOCTEST_GENERIC_ORIGIN_CALL =>
+                {
+                    let end = marker.span().end_byte();
+                    end.checked_sub(width)
+                        .filter(|start| *start >= span.end_byte())
+                        .map(|start| (start, end))
+                }
+                _ => None,
+            };
+            let Some(binding) =
+                original.and_then(|(start, end)| SourceSpan::new(span.file(), start, end).ok())
+            else {
+                continue;
+            };
+            if text(binding)? != receiver {
+                continue;
+            }
+            let Some(Some(name)) = named_bindings.get(&binding) else {
+                continue;
+            };
+            let Some(class) = name.parent().and_then(|id| ids.get(&id)).filter(|class| {
+                class.kind() == SyntaxFactKind::Declaration
+                    && class.syntax_kind().as_str() == "python.class.declaration"
+            }) else {
+                continue;
+            };
+            if owner(&ids, class, false, cancel)?
+                .is_some_and(|module| module.kind() == SyntaxFactKind::Module)
+            {
+                unique(
+                    &mut targets,
+                    (span, OccurrenceRole::CallSite),
+                    (class.local_id(), name.local_id()),
+                )?;
+            }
         }
     }
     if !class_methods.is_empty() {

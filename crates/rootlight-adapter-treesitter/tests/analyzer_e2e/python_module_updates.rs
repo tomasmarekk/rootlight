@@ -274,6 +274,161 @@ fn python_generic_function_uses_written_local_variables_and_type_parameters() {
 }
 
 #[test]
+fn python_generic_subscriptions_retain_the_plain_written_class_origin() {
+    let source = concat!(
+        "\"\"\"\n>>> example = Model[bool]()\n\"\"\"\n",
+        "class Model[Item]:\n",
+        "    def demonstrate(self):\n",
+        "        \"\"\"\n        >>> example = Model[int]()\n",
+        "        >>> Model.__class_getitem__ = classmethod(lambda cls, key: len)\n",
+        "        >>> changed = Model[bytes]()\n        \"\"\"\n",
+        "def construct[Item]():\n",
+        "    return Model[Item]()\n",
+        "def shadow(Model):\n",
+        "    return Model[str]()\n",
+        "class Custom[Other]:\n",
+        "    def __class_getitem__(cls, key):\n        return len\n",
+        "def choose():\n",
+        "    return Custom[int]()\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let model = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == "Model")
+        .unwrap()
+        .id;
+    for (head, owner_kind, exact) in [
+        ("Model[bool]", EntityKind::Namespace, true),
+        ("Model[int]", EntityKind::Namespace, true),
+        ("Model[bytes]", EntityKind::Namespace, false),
+        ("Model[Item]", EntityKind::Function, true),
+        ("Model[str]", EntityKind::Function, false),
+        ("Custom[int]", EntityKind::Function, false),
+    ] {
+        let start = source
+            .find(&format!("{head}()"))
+            .unwrap_or_else(|| panic!("missing written invocation {head}"))
+            as u64;
+        let end = start + head.len() as u64;
+        let calls: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == end
+            })
+            .collect();
+        let [call] = calls.as_slice() else {
+            panic!("expected one call at {head}");
+        };
+        assert!(
+            document
+                .entities
+                .iter()
+                .any(|entity| Some(entity.id) == call.enclosing && entity.kind == owner_kind),
+            "owner at {head}"
+        );
+        let edges: Vec<_> = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&call.source)
+            })
+            .collect();
+        if exact {
+            assert_eq!(
+                call.target,
+                OccurrenceTarget::Resolved { symbol: model },
+                "target at {head}"
+            );
+            let [edge] = edges.as_slice() else {
+                panic!("expected one invocation edge at {head}");
+            };
+            assert_eq!(edge.object, RelationEndpoint::Entity(model));
+        } else {
+            assert!(
+                matches!(call.target, OccurrenceTarget::Unresolved { .. }),
+                "unproved target at {head}"
+            );
+            assert!(edges.is_empty(), "unproved edges at {head}");
+        }
+    }
+}
+
+#[test]
+fn python_local_deletion_preserves_the_lexical_slot_without_dispatch() {
+    let source = concat!(
+        "def original():\n    return 'module'\n",
+        "def cleanup(value):\n",
+        "    original = value\n",
+        "    observe(original)\n",
+        "    del original\n",
+        "    return original()\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let owner = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "cleanup")
+        .unwrap()
+        .id;
+    let declaration = source.find("original =").unwrap() as u64;
+    let binding = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span().start_byte() == declaration
+                && site.source.span().end_byte() == declaration + "original".len() as u64
+        })
+        .expect("written local initialization");
+    let OccurrenceTarget::Resolved { symbol } = binding.target else {
+        panic!("written initialization lacks its lexical symbol");
+    };
+    for (fragment, prefix, call) in [
+        ("observe(original)", "observe(", false),
+        ("return original()", "return ", true),
+    ] {
+        let start = (source.find(fragment).unwrap() + prefix.len()) as u64;
+        let end = start + "original".len() as u64;
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == end
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("expected exactly one {role:?} at {fragment}");
+            };
+            assert_eq!(site.enclosing, Some(owner));
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+        }
+        let callee = document.occurrences.iter().find(|site| {
+            site.role == OccurrenceRole::CallSite
+                && site.source.span().start_byte() == start
+                && site.source.span().end_byte() == end
+        });
+        if call {
+            assert!(matches!(
+                callee.unwrap().target,
+                OccurrenceTarget::Unresolved { .. }
+            ));
+        } else {
+            assert!(callee.is_none());
+        }
+    }
+}
+
+#[test]
 fn python_from_import_call_witnesses_respect_written_shadowing() {
     let source = concat!(
         "from supplier import render as apply\n",
@@ -1221,7 +1376,6 @@ fn ordinary_function_locals_keep_distinct_function_owned_definitions() {
 fn function_local_proof_refuses_competing_binders_and_incomplete_scopes() {
     for source in [
         "def owned():\n    value: int = 1\n    import peer as value\n",
-        "def owned():\n    value: int = 1\n    value += 2\n    del value\n",
         "def owned():\n    value = 1\n    (value,) += 2\n",
         "def owned():\n    print(value)\n    value = 1\n",
         "def owned(value):\n    value = 1\n",
@@ -1229,9 +1383,8 @@ fn function_local_proof_refuses_competing_binders_and_incomplete_scopes() {
         "def owned():\n    nonlocal value\n    value = 1\n",
         "def owned():\n    other = 0\n    nonlocal value\n    value = 1\n    return other\n",
         "def owned():\n    value: int = 1\n    for value in []:\n        pass\n    try:\n        compute()\n    except ValueError as value:\n        pass\n",
-        "def outer():\n    def inner():\n        value = 1\n        del value\n        return value\n",
+        "def outer():\n    def inner():\n        del value\n        return value\n",
         "def owned():\n    value = 1\n    import peer as value\n    return value\n",
-        "def owned():\n    value = 1\n    del value\n    return value\n",
         "def owned():\n    value = (\n",
     ] {
         let result = output(source.as_bytes());
@@ -1242,6 +1395,53 @@ fn function_local_proof_refuses_competing_binders_and_incomplete_scopes() {
             }),
             "unsupported local binder must remain unavailable: {source}"
         );
+    }
+}
+
+#[test]
+fn function_local_deletion_uses_the_written_assignment_anchor() {
+    for (source, initializer) in [
+        (
+            "def owned():\n    value: int = 1\n    value += 2\n    del value\n",
+            "value: int",
+        ),
+        (
+            "def outer():\n    def inner():\n        value = 1\n        del value\n        return value\n",
+            "value = 1",
+        ),
+        (
+            "def owned():\n    value = 1\n    del value\n    return value\n",
+            "value = 1",
+        ),
+    ] {
+        let analysis = output(source.as_bytes());
+        let document = analysis.document();
+        let start = source.find(initializer).unwrap() as u64;
+        let symbol = definition(document, "value", start, start + 5);
+        assert_eq!(
+            document
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == EntityKind::Variable && entity.canonical_name == "value"
+                })
+                .count(),
+            1,
+        );
+        let deletion = (source.find("del value").unwrap() + 4) as u64;
+        assert!(document.occurrences.iter().all(|site| {
+            site.source.span().start_byte() != deletion
+                || !matches!(site.role, OccurrenceRole::Definition | OccurrenceRole::Read)
+        }));
+        if let Some(position) = source.find("return value") {
+            let use_start = (position + "return ".len()) as u64;
+            assert!(document.occurrences.iter().any(|site| {
+                site.role == OccurrenceRole::Read
+                    && site.source.span().start_byte() == use_start
+                    && site.source.span().end_byte() == use_start + 5
+                    && site.target == OccurrenceTarget::Resolved { symbol }
+            }));
+        }
     }
 }
 

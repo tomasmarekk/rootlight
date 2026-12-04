@@ -8,6 +8,39 @@ use super::{CaptureCache, module_scope};
 use crate::query_pack::{QueryCandidate, StructuralRole};
 
 impl CaptureCache<'_> {
+    pub(in crate::query_pack) fn written_generic_call(
+        &mut self,
+        root: Node<'_>,
+        head: Node<'_>,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<QueryCandidate>, AdapterError> {
+        if !self.complete
+            || (candidate.start, candidate.end) != (head.start_byte(), head.end_byte())
+        {
+            return Ok(None);
+        }
+        let Some(receiver) = generic_receiver(head) else {
+            return Ok(None);
+        };
+        if self.conditional_scope.is_none() {
+            self.conditional_scope = Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+        }
+        let Some(scope) = self.conditional_scope.take() else {
+            return Ok(None);
+        };
+        let target = scope.visible_generic_origin(self, root, receiver, cancel);
+        self.conditional_scope = Some(scope);
+        let marker = target?.and_then(|start| {
+            generic_origin_marker(*candidate, start, receiver.byte_range().len())
+        });
+        if marker.is_some() {
+            candidate.syntax = "python.generic_origin";
+            candidate.required = true;
+        }
+        Ok(marker)
+    }
+
     pub(in crate::query_pack) fn written_class_call(
         &mut self,
         root: Node<'_>,
@@ -172,6 +205,34 @@ impl CaptureCache<'_> {
             }
         }
     }
+}
+
+pub(crate) fn generic_receiver(head: Node<'_>) -> Option<Node<'_>> {
+    if head.kind() != "subscript" || head.has_error() {
+        return None;
+    }
+    head.child_by_field_name("value")
+        .filter(|receiver| receiver.kind() == "identifier")
+}
+
+pub(in crate::query_pack) fn generic_origin_marker(
+    mut candidate: QueryCandidate,
+    target: usize,
+    name_bytes: usize,
+) -> Option<QueryCandidate> {
+    candidate.role = StructuralRole::Signature;
+    candidate.required = true;
+    let target_end = target.checked_add(name_bytes)?;
+    if target_end <= candidate.start {
+        candidate.syntax = "python.generic_origin_before";
+        candidate.start = target;
+    } else if target >= candidate.end {
+        candidate.syntax = "python.generic_origin_after";
+        candidate.end = target_end;
+    } else {
+        return None;
+    }
+    Some(candidate)
 }
 
 fn class_docstring(statement: Node<'_>) -> bool {

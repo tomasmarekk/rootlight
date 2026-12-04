@@ -81,35 +81,42 @@ fn python_written_locals_preserve_owners_without_cross_scope_name_fallback() {
 }
 
 #[test]
-fn refused_python_local_reads_do_not_adopt_same_named_imports() {
-    for (header, body) in [
+fn python_local_reads_do_not_adopt_same_named_imports() {
+    for (header, body, written_declaration) in [
         (
             "owned()",
             "    value = 1\n    value = 2\n    del value\n    return value\n",
+            Some("value = 1"),
         ),
         (
             "owned()",
             "    value: int = 1\n    value += 2\n    del value\n    return value\n",
+            Some("value: int"),
         ),
         (
             "owned()",
             "    consume(value)\n    value = 1\n    return value\n",
+            None,
         ),
         (
             "owned()",
             "    global value\n    value = 1\n    return value\n",
+            None,
         ),
         (
             "owned()",
             "    nonlocal value\n    value = 1\n    return value\n",
+            None,
         ),
         (
             "owned()",
             "    value, peer = [1, 2]\n    value: int = 3\n    import peer as value\n    return value\n",
+            None,
         ),
         (
             "owned()",
             "    if True:\n        value: int = 1\n    else:\n        for value in []:\n            pass\n    try:\n        compute()\n    except ValueError as value:\n        pass\n    return value\n",
+            None,
         ),
     ] {
         let text = format!("from peer import value\n\ndef {header}:\n{body}");
@@ -140,14 +147,43 @@ fn refused_python_local_reads_do_not_adopt_same_named_imports() {
                     && site.source.span().start_byte() == start
             })
             .unwrap();
-        assert!(
-            matches!(site.target, OccurrenceTarget::Unresolved { .. }),
-            "refused local cannot inherit its import: {text}"
-        );
-        assert!(!document.relations.iter().any(|edge| {
+        let references = document.relations.iter().filter(|edge| {
             edge.predicate == RelationPredicate::RefersTo
                 && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(site.id)
-        }));
+        });
+        if let Some(written) = written_declaration {
+            let definition_start = text.find(written).unwrap() as u64;
+            let definition = document
+                .occurrences
+                .iter()
+                .find(|occurrence| {
+                    occurrence.role == OccurrenceRole::Definition
+                        && occurrence.file == site.file
+                        && occurrence.source.span().start_byte() == definition_start
+                        && occurrence.source.span().end_byte() == definition_start + 5
+                })
+                .expect("written local declaration");
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("the written local must have its own identity: {text}");
+            };
+            assert_eq!(site.target, definition.target, "{text}");
+            assert_eq!(
+                references.map(|edge| edge.object).collect::<Vec<_>>(),
+                vec![rootlight_ir::RelationEndpoint::Entity(symbol)]
+            );
+            assert!(document.occurrences.iter().any(|read| {
+                read.role == OccurrenceRole::Read
+                    && read.source == site.source
+                    && read.enclosing == site.enclosing
+                    && read.target == definition.target
+            }));
+        } else {
+            assert!(
+                matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                "refused local cannot inherit its import: {text}"
+            );
+            assert_eq!(references.count(), 0, "{text}");
+        }
     }
 }
 

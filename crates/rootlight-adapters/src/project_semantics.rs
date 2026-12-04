@@ -5101,7 +5101,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 fact.syntax_kind().as_str(),
                                 "rust.generic_call.call"
                                     | "python.computed_callee.call"
+                                    | "python.generic_origin.call"
                                     | "python.doctest_callee.call"
+                                    | "python.doctest_generic_origin.call"
                                     | "python.doctest_module_callee.call"
                             ) {
                             // Keep the entire expression as source evidence for this site.
@@ -5301,6 +5303,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 || matches!(
                                     label,
                                     "python.doctest_callee.call"
+                                        | "python.doctest_generic_origin.call"
                                         | "python.doctest_module_callee.call"
                                 );
                         let doctest_owner = if doctest_site && !nested_doctest_site {
@@ -6562,13 +6565,17 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 "python.parameter_callee.call" => {
                     Some("python-parameter-call-dispatch-unavailable")
                 }
-                "python.computed_callee.call" if candidates.is_empty() => {
+                "python.computed_callee.call" | "python.generic_origin.call"
+                    if candidates.is_empty() =>
+                {
                     Some("python-computed-call-target-unavailable")
                 }
                 "python.qualified_call.call" if candidates.is_empty() => {
                     Some("python-qualified-call-target-unavailable")
                 }
-                "python.doctest_callee.call" | "python.doctest_module_callee.call"
+                "python.doctest_callee.call"
+                | "python.doctest_module_callee.call"
+                | "python.doctest_generic_origin.call"
                     if candidates.is_empty() =>
                 {
                     Some("python-doctest-namespace-binding-unavailable")

@@ -13,6 +13,7 @@ pub(super) struct ModuleBindings {
     complete: bool,
     unknown: bool,
     generic_headers: bool,
+    generic_subscription_unknown: bool,
     copied_namespace: bool,
     bindings: HashMap<NameKey, u8>,
     context_targets: HashMap<NameKey, ModuleContextTarget>,
@@ -40,6 +41,7 @@ struct LocalScopeBindings {
     iterations: HashMap<NameKey, usize>,
     callables: HashMap<NameKey, WrittenLocalCallable>,
     written: HashSet<NameKey>,
+    deleted: HashSet<NameKey>,
 }
 
 #[derive(Clone, Copy)]
@@ -108,6 +110,7 @@ struct WrittenCallable {
     declaration_end: usize,
     generic: bool,
     decorated_class: bool,
+    plain_generic_class: bool,
 }
 
 struct WrittenImport {
@@ -145,6 +148,7 @@ enum Target {
     AnnotationOnly,
     Import(usize),
     AugmentedAssignment,
+    Deletion,
     ContextAssignment(usize),
     Iteration,
     Walrus(usize),
@@ -219,6 +223,26 @@ impl ModuleBindings {
         }) else {
             return Ok(None);
         };
+        Self::visible_module_binding(
+            cache,
+            root,
+            site,
+            key,
+            binding.name_start,
+            direct_callee,
+            cancel,
+        )
+    }
+
+    fn visible_module_binding(
+        cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
+        site: Node<'_>,
+        key: NameKey,
+        binding_start: usize,
+        direct_callee: bool,
+        cancel: &Cancellation,
+    ) -> Result<Option<ImportSlot>, AdapterError> {
         let mut current = site;
         let mut skips_class_namespace = false;
         let mut in_for_iterable = false;
@@ -258,7 +282,7 @@ impl ModuleBindings {
             }
             let body = scope.child_by_field_name("body") == Some(current);
             match scope.kind() {
-                "module" => return Ok(Some(ImportSlot::Import(binding.name_start))),
+                "module" => return Ok(Some(ImportSlot::Import(binding_start))),
                 "function_definition" if body => {
                     cache.cache_locals(root, scope, cancel)?;
                     if !cache
@@ -334,6 +358,40 @@ impl ModuleBindings {
             }
         }
         Ok(false)
+    }
+
+    pub(super) fn generic_origin(&self, key: NameKey) -> Option<usize> {
+        (!self.generic_subscription_unknown && self.unique_written_name(key)).then_some(())?;
+        self.callables
+            .get(&key)
+            .filter(|item| item.plain_generic_class)
+            .map(|item| item.name_start)
+    }
+
+    pub(super) fn visible_generic_origin(
+        &self,
+        cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
+        receiver: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<usize>, AdapterError> {
+        let Some(key) = cache.key(receiver, cancel)? else {
+            return Ok(None);
+        };
+        let Some(start) = self
+            .generic_origin(key)
+            .filter(|start| *start < receiver.start_byte())
+        else {
+            return Ok(None);
+        };
+        if self.callables[&key].declaration_end > receiver.start_byte()
+            && cache.local_owner(receiver, cancel)?.is_none()
+        {
+            return Ok(None);
+        }
+        let visible =
+            Self::visible_module_binding(cache, root, receiver, key, start, true, cancel)?;
+        Ok(matches!(visible, Some(ImportSlot::Import(_))).then_some(start))
     }
 
     /// Certify the module binding visible to one bare callee, without claiming dispatch.
@@ -481,13 +539,10 @@ impl ModuleBindings {
         if !self.complete || self.unknown {
             return None;
         }
-        let binding = self
-            .local
-            .as_ref()?
-            .repeated_assignments
-            .get(&key)?
-            .as_ref()?;
-        binding.needs_explicit_declaration.then_some(binding.first)
+        let local = self.local.as_ref()?;
+        let binding = local.repeated_assignments.get(&key)?.as_ref()?;
+        (binding.needs_explicit_declaration || local.deleted.contains(&key))
+            .then_some(binding.first)
     }
 
     fn record_local_read(
@@ -519,14 +574,17 @@ impl ModuleBindings {
 
     pub(super) fn knows_callable(&self, key: NameKey) -> bool {
         self.is_unique(key)
-            && self
-                .callables
-                .get(&key)
-                .is_some_and(|callable| !callable.decorated_class)
+            && self.callables.get(&key).is_some_and(|callable| {
+                !callable.decorated_class && (!self.copied_namespace || !callable.generic)
+            })
     }
 
     pub(super) fn can_read_original_binding(&self, key: NameKey) -> bool {
         self.complete && !self.unknown && !self.bindings.contains_key(&key)
+    }
+
+    pub(super) fn keeps_generic_origin(&self, key: NameKey) -> bool {
+        !self.generic_subscription_unknown && self.can_read_original_binding(key)
     }
 
     pub(super) fn written_formal(&self, key: NameKey) -> Option<usize> {
@@ -550,6 +608,7 @@ impl ModuleBindings {
     ) -> Result<(), AdapterError> {
         self.complete &= incoming.complete;
         self.unknown |= incoming.unknown;
+        self.generic_subscription_unknown |= incoming.generic_subscription_unknown;
         for (key, count) in incoming.bindings {
             cancel.check()?;
             self.record_binding_count(key, count)?;
@@ -1005,14 +1064,22 @@ impl ModuleBindings {
                                     || matches!(target, Target::PatternCapture),
                                 exception_alias,
                             }));
+                    } else if matches!(target, Target::Deletion) {
+                        // Deletion keeps the lexical slot and provides no initializer.
+                        local
+                            .deleted
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        local.deleted.insert(key);
                     } else {
-                        // A parameter, import, directive, deletion or a different
-                        // writing form requires its own binding proof.
+                        // A parameter, import, directive or another writing form
+                        // requires its own binding proof.
                         local.repeated_assignments.insert(key, None);
                     }
                     if matches!(
                         target,
                         Target::Assignment
+                            | Target::Deletion
                             | Target::InitializedAssignment(_)
                             | Target::PlainAssignment(_)
                             | Target::Import(_)
@@ -1173,13 +1240,25 @@ impl ModuleBindings {
             && parent
                 .parent()
                 .is_some_and(|scope| scope.kind() == "module");
-        if (parent.kind() != "module" && !decorated)
-            || (self.copied_namespace
-                && declaration.child_by_field_name("type_parameters").is_some())
-        {
+        if parent.kind() != "module" && !decorated {
             return Ok(());
         }
-        let decorated_class = decorated && declaration.kind() == "class_definition";
+        let class = declaration.kind() == "class_definition";
+        let decorated_class = decorated && class;
+        let generic = declaration.child_by_field_name("type_parameters").is_some();
+        let plain_generic_class = if class
+            && !decorated
+            && generic
+            && declaration.child_by_field_name("superclasses").is_none()
+        {
+            // A custom subscription hook changes the result of the indexed class.
+            match super::spelling_key(b"__class_getitem__", || cache.step(cancel))? {
+                Some(hook) => cache.scope_leaves_name_unbound(declaration, hook, cancel)?,
+                None => false,
+            }
+        } else {
+            false
+        };
         if (!decorated || decorated_class)
             && let Some(key) = cache.key(name, cancel)?
         {
@@ -1191,8 +1270,9 @@ impl ModuleBindings {
                 WrittenCallable {
                     name_start: name.start_byte(),
                     declaration_end: declaration.end_byte(),
-                    generic: declaration.child_by_field_name("type_parameters").is_some(),
+                    generic,
                     decorated_class,
+                    plain_generic_class,
                 },
             );
         }
@@ -1736,7 +1816,7 @@ impl ModuleBindings {
             "delete_statement" => {
                 let mut children = node.walk();
                 for target in node.named_children(&mut children) {
-                    self.target(cache, target, Target::Assignment, cancel)?;
+                    self.target(cache, target, Target::Deletion, cancel)?;
                 }
             }
             "case_clause" => {
@@ -1839,6 +1919,22 @@ impl ModuleBindings {
                     _ => {}
                 },
                 Pass::Bindings | Pass::ScopeBindings => {
+                    if matches!(pass, Pass::Bindings)
+                        && !self.generic_subscription_unknown
+                        && node.kind() == "identifier"
+                        && match cache.source.get(node.byte_range()) {
+                            Some(b"__class_getitem__") => node.parent().is_some_and(|parent| {
+                                parent.kind() == "attribute"
+                                    && parent.child_by_field_name("attribute") == Some(node)
+                            }),
+                            Some(
+                                b"__bases__" | b"__dict__" | b"setattr" | b"delattr" | b"getattr",
+                            ) => true,
+                            _ => false,
+                        }
+                    {
+                        self.generic_subscription_unknown = true;
+                    }
                     self.record_local_read(cache, node, cancel)?;
                     self.bindings(cache, node, function_scope, cancel)?;
                 }

@@ -15,6 +15,8 @@ mod class_calls;
 mod module_scope;
 mod receiver_fields;
 
+pub(crate) use class_calls::generic_receiver;
+
 type NameKey = [u8; 32];
 type ComprehensionBindings = HashMap<NameKey, Option<usize>>;
 
@@ -124,6 +126,25 @@ impl PythonDoctestNamespace {
         Ok(key.is_some_and(|key| {
             self.0.knows_callable(key) && changed.0.can_read_original_binding(key)
         }))
+    }
+
+    pub(crate) fn generic_origin(
+        &self,
+        changed: &Self,
+        spelling: &[u8],
+        site: QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<QueryCandidate>, AdapterError> {
+        let Some(key) = Self::binding_key(spelling, cancel)? else {
+            return Ok(None);
+        };
+        if !changed.0.keeps_generic_origin(key) {
+            return Ok(None);
+        }
+        Ok(self
+            .0
+            .generic_origin(key)
+            .and_then(|start| class_calls::generic_origin_marker(site, start, spelling.len())))
     }
 }
 

@@ -128,7 +128,9 @@ mod pug;
 mod python_parameters;
 pub(crate) use python_parameters::doctest_formals;
 mod python_variables;
-pub(crate) use python_variables::PythonDoctestNamespace;
+pub(crate) use python_variables::{
+    PythonDoctestNamespace, generic_receiver as python_generic_receiver,
+};
 mod python_written_effects;
 pub(crate) use python_written_effects::{
     first_comprehension_clause as python_first_comprehension_clause,
@@ -5130,13 +5132,27 @@ impl QueryPack {
                         retain(candidate)?;
                         continue;
                     }
-                    if role == StructuralRole::Call && candidate.syntax == "python.qualified_call" {
-                        let method = python_variables.written_class_call(
-                            input.tree.root_node(),
-                            capture.node,
-                            &mut candidate,
-                            input.cancellation,
-                        )?;
+                    if role == StructuralRole::Call
+                        && matches!(
+                            candidate.syntax,
+                            "python.qualified_call" | "python.computed_callee"
+                        )
+                    {
+                        let method = if candidate.syntax == "python.qualified_call" {
+                            python_variables.written_class_call(
+                                input.tree.root_node(),
+                                capture.node,
+                                &mut candidate,
+                                input.cancellation,
+                            )?
+                        } else {
+                            python_variables.written_generic_call(
+                                input.tree.root_node(),
+                                capture.node,
+                                &mut candidate,
+                                input.cancellation,
+                            )?
+                        };
                         if python_variables.exhausted() {
                             refusal = Some(IdentityRefusal::helper(
                                 RefusalOrigin::PythonModuleVariables,
