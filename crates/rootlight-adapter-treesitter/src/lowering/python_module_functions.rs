@@ -25,7 +25,8 @@ pub(super) fn doctest_call(fact: &SyntaxFact) -> bool {
 }
 
 pub(super) struct DoctestTargets<'a> {
-    names: HashMap<&'a str, Option<&'a MaterializedEntity>>,
+    names: HashMap<(Option<SymbolId>, &'a str), Option<&'a MaterializedEntity>>,
+    embedded_owners: HashMap<SymbolId, SymbolId>,
     source: &'a SourceRef,
 }
 
@@ -37,8 +38,13 @@ impl<'a> DoctestTargets<'a> {
         cancel: &Cancellation,
     ) -> Result<Self, AdapterError> {
         let mut names = HashMap::new();
+        let embedded_owners = HashMap::new();
         if !facts.iter().any(doctest_call) {
-            return Ok(Self { names, source });
+            return Ok(Self {
+                names,
+                embedded_owners,
+                source,
+            });
         }
         let module = raw_one(
             facts,
@@ -75,13 +81,95 @@ impl<'a> DoctestTargets<'a> {
                         .try_reserve(1)
                         .map_err(|_| SinkError::AllocationFailed)?;
                     names
-                        .entry(item.record.canonical_name.as_str())
+                        .entry((None, item.record.canonical_name.as_str()))
                         .and_modify(|previous| *previous = None)
                         .or_insert(Some(item));
                 }
             }
         }
-        Ok(Self { names, source })
+        Ok(Self {
+            names,
+            embedded_owners,
+            source,
+        })
+    }
+
+    pub(super) fn new_embedded(
+        facts: &[SyntaxFact],
+        entities: &'a HashMap<u64, MaterializedEntity>,
+        source: &'a SourceRef,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        let mut names = HashMap::new();
+        let mut embedded_owners = HashMap::new();
+        if !facts.iter().any(doctest_call) {
+            return Ok(Self {
+                names,
+                embedded_owners,
+                source,
+            });
+        }
+        let mut current = HashMap::new();
+        current
+            .try_reserve(entities.len())
+            .map_err(|_| SinkError::AllocationFailed)?;
+        for item in entities.values() {
+            cancel.check()?;
+            if item.record.language == "python"
+                && item
+                    .record
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|at| same_source(at, source))
+            {
+                current.insert(item.record.id, item);
+            }
+        }
+        for item in current.values().copied() {
+            cancel.check()?;
+            if item.record.kind == EntityKind::Namespace
+                && item.record.canonical_name == "<doctest>"
+            {
+                let mut ancestor = item.direct_parent;
+                while let ContainerRef::Entity(id) = ancestor {
+                    cancel.check()?;
+                    let Some(&next) = current.get(&id) else { break };
+                    if next.record.kind == EntityKind::Module {
+                        if next.record.canonical_name != "<doctest>" {
+                            embedded_owners
+                                .try_reserve(1)
+                                .map_err(|_| SinkError::AllocationFailed)?;
+                            embedded_owners.insert(item.record.id, id);
+                        }
+                        break;
+                    }
+                    ancestor = next.direct_parent;
+                }
+                continue;
+            }
+            if matches!(item.record.kind, EntityKind::Function | EntityKind::Class)
+                && item.definition_local_id.is_some()
+                && let ContainerRef::Entity(id) = item.direct_parent
+                && current.get(&id).is_some_and(|owner| {
+                    owner.record.kind == EntityKind::Module
+                        && owner.record.canonical_name != "<doctest>"
+                })
+            {
+                names
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                names
+                    .entry((Some(id), item.record.canonical_name.as_str()))
+                    .and_modify(|previous| *previous = None)
+                    .or_insert(Some(item));
+            }
+        }
+        Ok(Self {
+            names,
+            embedded_owners,
+            source,
+        })
     }
 
     pub(super) fn resolve(&self, occurrence: &OccurrenceRecord, name: &str) -> Option<SymbolId> {
@@ -96,7 +184,11 @@ impl<'a> DoctestTargets<'a> {
         {
             return None;
         }
-        let target = self.names.get(name).copied().flatten()?;
+        let module = occurrence
+            .enclosing
+            .and_then(|owner| self.embedded_owners.get(&owner))
+            .copied();
+        let target = self.names.get(&(module, name)).copied().flatten()?;
         (target.record.provenance == occurrence.provenance).then_some(target.record.id)
     }
 }

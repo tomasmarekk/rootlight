@@ -90,6 +90,7 @@ impl TreeSitterProvider {
                 limited.context = true;
                 continue;
             };
+            let mut python_console = false;
             if family == GrammarFamily::Python
                 && ranges.len() == 1
                 && source
@@ -108,7 +109,10 @@ impl TreeSitterProvider {
                     cancellation,
                 )? {
                     PythonConsoleRanges::OrdinaryCode => {}
-                    PythonConsoleRanges::Prompts(prompts) => ranges = prompts,
+                    PythonConsoleRanges::Prompts(prompts) => {
+                        ranges = prompts;
+                        python_console = true;
+                    }
                     PythonConsoleRanges::Limit => {
                         candidates[index].syntax = "markdown.code_limit";
                         limited.context = true;
@@ -347,6 +351,35 @@ impl TreeSitterProvider {
                 )
             };
             let previous_method_owners = object_method_owners.len();
+            let complete_python = clean && complete && family == GrammarFamily::Python;
+            if complete_python
+                && !captures.iter().any(|capture| {
+                    capture.role == StructuralRole::Declaration
+                        && matches!(
+                            capture.syntax,
+                            "python.module_variable"
+                                | "python.conditional_module_variable"
+                                | "python.module_context_variable"
+                        )
+                })
+            {
+                super::python_fence_bindings::refine(
+                    &child_tree,
+                    query_source,
+                    &mut captures,
+                    cancellation,
+                )?;
+            }
+            let ordinary_python = complete_python && !python_console;
+            if ordinary_python {
+                limited.context |= !crate::query_pack::certify_markdown_python_formals(
+                    &child_tree,
+                    query_source,
+                    &mut captures,
+                    remaining_nodes,
+                    cancellation,
+                )?;
+            }
             if clean && complete && child_request.language().as_str() == "javascript" {
                 // The guest tree only sees admitted ranges, including fences
                 // whose Markdown continuation bytes were excluded.
@@ -390,6 +423,34 @@ impl TreeSitterProvider {
                     Some(&mut *context),
                     cancellation,
                 )?);
+            }
+            if ordinary_python {
+                limited.merge(super::super::embedded::python_doctest::extract(
+                    &child_tree,
+                    request,
+                    child_source,
+                    traversal,
+                    &mut captures,
+                    Some(body_range.clone()),
+                    cancellation,
+                )?);
+            }
+            if complete_python {
+                let root = child_tree.root_node();
+                try_reserve_cancellable(
+                    &mut captures,
+                    1,
+                    cancellation,
+                    "markdown-python-fence-scope",
+                )?;
+                captures.push(QueryCandidate {
+                    start: root.start_byte(),
+                    end: root.end_byte(),
+                    role: StructuralRole::Signature,
+                    syntax: "python.markdown_fence_scope",
+                    required: true,
+                    native_depth: 0,
+                });
             }
             if policy != source.line_ending_policy() {
                 for capture in captures.iter_mut().chain(method_owners.iter_mut()) {

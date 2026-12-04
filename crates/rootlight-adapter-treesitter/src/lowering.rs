@@ -4060,12 +4060,22 @@ impl<'context, 'source> Lowering<'context, 'source> {
         } else {
             None
         };
-        let python_scope_targets = if self.request.language().as_str() == "python"
-            && self.request.included_ranges().is_empty()
+        let embedded_python =
+            self.request.language().as_str() == "markdown"
+                && self.request.included_ranges().is_empty()
+                && self.full_source.span().start_byte() == 0
+                && u64::try_from(self.request.source().bytes().len()).ok()
+                    == Some(self.full_source.span().end_byte())
+                && self.coordinates.facts().iter().any(|fact| {
+                    fact.syntax_kind().as_str() == "python.markdown_fence_scope.signature"
+                });
+        let complete_python = self.request.language().as_str() == "python"
             && matches!(
                 self.parse_output.report().coverage().status(),
                 CoverageStatus::Complete | CoverageStatus::Bounded
-            )
+            );
+        let python_scope_targets = if (complete_python || embedded_python)
+            && self.request.included_ranges().is_empty()
             && self.full_source.span().start_byte() == 0
             && u64::try_from(self.request.source().bytes().len()).ok()
                 == Some(self.full_source.span().end_byte())
@@ -4078,10 +4088,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
         } else {
             HashMap::new()
         };
-        let python_parameters = if python_parameters::available(
-            self.request,
-            self.parse_output.report().coverage().status(),
-        ) {
+        let python_parameters = if embedded_python
+            || python_parameters::available(
+                self.request,
+                self.parse_output.report().coverage().status(),
+            ) {
             Some(python_parameters::ParameterTargets::new(
                 &materialized,
                 self.full_source,
@@ -4090,7 +4101,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
         } else {
             None
         };
-        let python_doctest_calls = if self.request.language().as_str() == "python"
+        let python_doctest_calls = if embedded_python {
+            Some(python_module_functions::DoctestTargets::new_embedded(
+                self.coordinates.facts(),
+                &materialized,
+                self.full_source,
+                cancellation,
+            )?)
+        } else if self.request.language().as_str() == "python"
             && self.request.included_ranges().is_empty()
             && matches!(
                 self.parse_output.report().coverage().status(),

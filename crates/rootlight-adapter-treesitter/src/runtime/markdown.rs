@@ -5,6 +5,7 @@
 use super::*;
 
 mod code;
+mod python_fence_bindings;
 
 impl TreeSitterProvider {
     #[allow(clippy::too_many_arguments)]

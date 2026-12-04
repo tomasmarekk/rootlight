@@ -5494,6 +5494,243 @@ fn markdown_python_transcript_projects_prompt_code_and_excludes_output() {
 }
 
 #[test]
+fn markdown_python_fenced_formals_and_doctests_keep_each_written_owner() {
+    let first = "def sample(value):\n    \"\"\"First example.\n\n    >>> sample(2)\n    3\n    \"\"\"\n    return value + 1\n";
+    let second = "def sample(value):\n    \"\"\"Second example.\n\n    >>> sample(3)\n    6\n    \"\"\"\n    return value * 2\n";
+    let source = format!("# Examples\n\n~~~python\n{first}~~~\n\n~~~python\n{second}~~~\n");
+    let result = output(&source);
+    let doc = result.document();
+    let mut resolved = Vec::new();
+    for (body, expression) in [(first, "sample(2)"), (second, "sample(3)")] {
+        let frame = source.find(body).unwrap();
+        let at = |offset: usize, len: usize, role| {
+            let sites = doc
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    let span = site.source.span();
+                    site.role == role
+                        && span.start_byte() == (frame + offset) as u64
+                        && span.end_byte() == (frame + offset + len) as u64
+                })
+                .collect::<Vec<_>>();
+            let [exact] = sites.as_slice() else {
+                panic!("expected one {role:?} at {offset}")
+            };
+            *exact
+        };
+        let definition = at("def ".len(), "sample".len(), OccurrenceRole::Definition);
+        let parameter = at(
+            "def sample(".len(),
+            "value".len(),
+            OccurrenceRole::Definition,
+        );
+        let OccurrenceTarget::Resolved { symbol: function } = definition.target else {
+            panic!("expected a written sample function")
+        };
+        let OccurrenceTarget::Resolved { symbol: formal } = parameter.target else {
+            panic!("expected a written formal parameter")
+        };
+        resolved.push((function, formal));
+        for (role, predicate, target, offset, length) in [
+            (
+                OccurrenceRole::Read,
+                RelationPredicate::Reads,
+                formal,
+                body.find("return value").unwrap() + "return ".len(),
+                "value".len(),
+            ),
+            (
+                OccurrenceRole::Reference,
+                RelationPredicate::RefersTo,
+                formal,
+                body.find("return value").unwrap() + "return ".len(),
+                "value".len(),
+            ),
+            (
+                OccurrenceRole::CallSite,
+                RelationPredicate::Calls,
+                function,
+                body.find(expression).unwrap(),
+                "sample".len(),
+            ),
+        ] {
+            let site = at(offset, length, role);
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: target },
+                "{role:?} at {offset} with native label {} and owner {:?}",
+                site.syntax_kind,
+                site.enclosing,
+            );
+            if role == OccurrenceRole::CallSite {
+                let namespace = doc
+                    .entities
+                    .iter()
+                    .find(|entity| Some(entity.id) == site.enclosing)
+                    .unwrap();
+                assert_eq!(namespace.canonical_name, "<doctest>");
+                assert_eq!(namespace.kind, EntityKind::Namespace);
+                assert_eq!(
+                    namespace.container,
+                    Some(rootlight_ir::ContainerRef::Entity(function))
+                );
+            } else {
+                assert_eq!(site.enclosing, Some(function));
+            }
+            assert_eq!(
+                doc.relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == predicate
+                            && edge.object == rootlight_ir::RelationEndpoint::Entity(target)
+                            && edge.evidence.source.as_ref() == Some(&site.source)
+                    })
+                    .count(),
+                1
+            );
+        }
+    }
+    assert_ne!(resolved[0].0, resolved[1].0);
+    assert_ne!(resolved[0].1, resolved[1].1);
+}
+
+#[test]
+fn markdown_python_transcript_bindings_stay_inside_the_written_fence() {
+    let lf = "# Console\n\n~~~python\n>>> import example as connector\n>>> left, right = connector.pair()\n>>> show(left, right)\nprinted_only = left\n~~~\n\n~~~python\n>>> show(left)\n>>> left = 5\n>>> show(left, printed_only)\n~~~\n";
+    for source in [lf.to_owned(), lf.replace('\n', "\r\n")] {
+        let result = output(&source);
+        let document = result.document();
+        let at = |needle: &str, name: &str, role| {
+            let start = (source.find(needle).unwrap() + needle.find(name).unwrap()) as u64;
+            let found = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    let span = site.source.span();
+                    site.role == role
+                        && span.start_byte() == start
+                        && span.end_byte() == start + name.len() as u64
+                })
+                .collect::<Vec<_>>();
+            let [site] = found.as_slice() else {
+                panic!("expected one {role:?} for {name} in {needle}")
+            };
+            *site
+        };
+        let mut witnessed = Vec::new();
+        for (binding, usage, name, writes) in [
+            ("as connector", "connector.pair", "connector", false),
+            ("left, right =", "show(left, right)", "left", true),
+            ("left, right =", "show(left, right)", "right", true),
+            ("left = 5", "show(left, printed_only)", "left", true),
+        ] {
+            let declared = at(binding, name, OccurrenceRole::Definition);
+            let OccurrenceTarget::Resolved { symbol } = declared.target else {
+                panic!("expected a transcript definition for {name}")
+            };
+            let entity = document
+                .entities
+                .iter()
+                .find(|entity| entity.id == symbol)
+                .unwrap();
+            assert_eq!(entity.kind, EntityKind::Variable);
+            let owner = document
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == declared.enclosing)
+                .unwrap();
+            assert_eq!(owner.kind, EntityKind::Module);
+            witnessed.push((symbol, owner.id));
+            for (where_written, role, predicate) in [
+                (usage, OccurrenceRole::Read, RelationPredicate::Reads),
+                (
+                    usage,
+                    OccurrenceRole::Reference,
+                    RelationPredicate::RefersTo,
+                ),
+                (binding, OccurrenceRole::Write, RelationPredicate::Writes),
+            ] {
+                if !writes && role == OccurrenceRole::Write {
+                    continue;
+                }
+                let site = at(where_written, name, role);
+                assert_eq!(site.enclosing, Some(owner.id));
+                assert_eq!(site.target, declared.target);
+                assert_eq!(
+                    document
+                        .relations
+                        .iter()
+                        .filter(|edge| {
+                            edge.predicate == predicate
+                                && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                                && edge.evidence.source.as_ref() == Some(&site.source)
+                        })
+                        .count(),
+                    1
+                );
+            }
+        }
+        assert_ne!(witnessed[1].0, witnessed[3].0);
+        assert_ne!(witnessed[1].1, witnessed[3].1);
+        for (usage, name) in [
+            ("show(left)", "left"),
+            ("show(left, printed_only)", "printed_only"),
+        ] {
+            for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+                assert!(matches!(
+                    at(usage, name, role).target,
+                    OccurrenceTarget::Unresolved { .. }
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn markdown_python_plain_fence_binds_assignments_after_the_initializer() {
+    let source = "# Example\n\n~~~python\n  amount = amount + 1\n  display(amount)\n~~~\n";
+    let result = output(source);
+    let document = result.document();
+    let positions = source
+        .match_indices("amount")
+        .map(|(start, _)| start as u64)
+        .collect::<Vec<_>>();
+    let at = |index: usize, role| {
+        let low = positions[index];
+        let matches = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                let span = site.source.span();
+                site.role == role
+                    && span.start_byte() == low
+                    && span.end_byte() == low + "amount".len() as u64
+            })
+            .collect::<Vec<_>>();
+        let [site] = matches.as_slice() else {
+            panic!("expected one {role:?} at {low}")
+        };
+        *site
+    };
+    let declaration = at(0, OccurrenceRole::Definition);
+    let OccurrenceTarget::Resolved { symbol } = declaration.target else {
+        panic!("expected a lexical declaration for the written assignment")
+    };
+    let write = at(0, OccurrenceRole::Write);
+    assert_eq!(write.target, declaration.target);
+    assert!(matches!(
+        at(1, OccurrenceRole::Read).target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+        let site = at(2, role);
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+        assert_eq!(site.enclosing, write.enclosing);
+    }
+}
+
+#[test]
 fn markdown_fenced_examples_keep_distinct_owners_and_original_coordinates() {
     let source = "# Examples\r\n\r\n> ~~~rust\r\n> fn greet() {}\r\n> ~~~\r\n\r\n~~~rust\r\nfn greet() {}\r\n~~~\r\n";
     let result = output(source);

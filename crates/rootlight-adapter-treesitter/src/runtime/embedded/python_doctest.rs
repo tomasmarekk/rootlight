@@ -372,17 +372,24 @@ fn each_example(
     Ok(true)
 }
 
-pub(super) fn extract(
+pub(in crate::runtime) fn extract(
     tree: &Tree,
     request: &ParseRequest<'_>,
     source: &NativeSourceView<'_>,
     traversal: &mut TraversalReport,
     candidates: &mut Vec<QueryCandidate>,
+    fence: Option<std::ops::Range<usize>>,
     cancellation: &Cancellation,
 ) -> Result<EmbeddedExtractionLimits, AdapterError> {
     let bytes = source.as_bytes();
     let mut limits = EmbeddedExtractionLimits::default();
-    if !bytes.windows(3).any(|window| window == b">>>") && !bytes.contains(&b'\\') {
+    let written_frame = match &fence {
+        Some(range) => bytes
+            .get(range.clone())
+            .ok_or_else(|| provider_failure("python-doctest-fence-span"))?,
+        None => bytes,
+    };
+    if !written_frame.windows(3).any(|window| window == b">>>") && !written_frame.contains(&b'\\') {
         return Ok(limits);
     }
     let memory = request
@@ -435,13 +442,27 @@ pub(super) fn extract(
                                     bytes,
                                     namespace: match &mut namespace {
                                         Some(existing) => existing,
-                                        slot @ None => slot.insert(PythonDoctestNamespace::scan(
-                                            tree.root_node(),
-                                            bytes,
-                                            request.limits().max_syntax_nodes(),
-                                            request.included_ranges().is_empty(),
-                                            cancellation,
-                                        )?),
+                                        slot @ None => {
+                                            let root = tree.root_node();
+                                            let maximum = request.limits().max_syntax_nodes();
+                                            slot.insert(if let Some(range) = &fence {
+                                                PythonDoctestNamespace::scan_in_markdown_fence(
+                                                    root,
+                                                    bytes,
+                                                    range.clone(),
+                                                    maximum,
+                                                    cancellation,
+                                                )?
+                                            } else {
+                                                PythonDoctestNamespace::scan(
+                                                    root,
+                                                    bytes,
+                                                    maximum,
+                                                    true,
+                                                    cancellation,
+                                                )?
+                                            })
+                                        }
                                     },
                                     changed: &mut changed,
                                     locals: &mut locals,

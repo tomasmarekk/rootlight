@@ -565,7 +565,7 @@ impl ModuleBindings {
         root: Node<'_>,
         cancel: &Cancellation,
     ) -> Result<Self, AdapterError> {
-        Self::scan(cache, root, false, cancel)
+        Self::scan(cache, root, false, None, cancel)
     }
 
     pub(super) fn copied_namespace(
@@ -573,7 +573,16 @@ impl ModuleBindings {
         root: Node<'_>,
         cancel: &Cancellation,
     ) -> Result<Self, AdapterError> {
-        Self::scan(cache, root, true, cancel)
+        Self::scan(cache, root, true, None, cancel)
+    }
+
+    pub(super) fn copied_fence_namespace(
+        cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
+        fence: Range<usize>,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        Self::scan(cache, root, true, Some(fence), cancel)
     }
 
     pub(super) fn copied_scope(
@@ -755,6 +764,7 @@ impl ModuleBindings {
         cache: &mut CaptureCache<'_>,
         root: Node<'_>,
         copied_namespace: bool,
+        fence: Option<Range<usize>>,
         cancel: &Cancellation,
     ) -> Result<Self, AdapterError> {
         cancel.check()?;
@@ -762,12 +772,19 @@ impl ModuleBindings {
             copied_namespace,
             ..Self::default()
         };
+        let owns_source = if let Some(fence) = fence {
+            fence.start <= root.start_byte()
+                && root.end_byte() <= fence.end
+                && fence.end <= cache.source.len()
+        } else {
+            (root.start_byte() == 0
+                || root.start_byte() == 3 && cache.source.starts_with(b"\xef\xbb\xbf"))
+                && root.end_byte() == cache.source.len()
+        };
         if !cache.complete
+            || !owns_source
             || root.kind() != "module"
             || root.parent().is_some()
-            || (root.start_byte() != 0
-                && !(root.start_byte() == 3 && cache.source.starts_with(b"\xef\xbb\xbf")))
-            || root.end_byte() != cache.source.len()
             || root.has_error()
             || root.is_error()
             || root.is_missing()

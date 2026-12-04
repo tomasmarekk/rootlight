@@ -3,7 +3,10 @@
 //! Function-local identity and lexical reads do not certify values or execution.
 //! Conditional module identities have no definite-assignment or read authority.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use rootlight_adapter_sdk::{AdapterError, SinkError};
 use rootlight_cancel::Cancellation;
@@ -90,6 +93,19 @@ impl PythonDoctestNamespace {
         let mut cache = CaptureCache::new(source, maximum, complete);
         Ok(Self(module_scope::ModuleBindings::copied_namespace(
             &mut cache, root, cancel,
+        )?))
+    }
+
+    pub(crate) fn scan_in_markdown_fence(
+        root: Node<'_>,
+        source: &[u8],
+        fence: Range<usize>,
+        maximum: usize,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        let mut cache = CaptureCache::new(source, maximum, true);
+        Ok(Self(module_scope::ModuleBindings::copied_fence_namespace(
+            &mut cache, root, fence, cancel,
         )?))
     }
 

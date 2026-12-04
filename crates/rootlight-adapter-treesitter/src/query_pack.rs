@@ -127,6 +127,60 @@ mod protobuf;
 mod pug;
 mod python_parameters;
 pub(crate) use python_parameters::doctest_formals;
+
+pub(crate) fn certify_markdown_python_formals(
+    tree: &tree_sitter::Tree,
+    source: &[u8],
+    captures: &mut Vec<QueryCandidate>,
+    maximum: usize,
+    cancel: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let mut formal_reads = python_parameters::CaptureCache::new(source, maximum, true);
+    let mut certified = Vec::new();
+    let mut spans = std::collections::HashSet::new();
+    for read in captures
+        .iter()
+        .filter(|capture| capture.syntax == "python.written_name_load")
+    {
+        cancel.check()?;
+        let Some(node) = tree
+            .root_node()
+            .named_descendant_for_byte_range(read.start, read.end)
+            .filter(|node| node.start_byte() == read.start && node.end_byte() == read.end)
+        else {
+            continue;
+        };
+        let mut reference = *read;
+        formal_reads.refine(node, StructuralRole::Reference, &mut reference, cancel)?;
+        if formal_reads.exhausted() {
+            return Ok(false);
+        }
+        if reference.syntax == "python.parameter_body" {
+            spans
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            if spans.insert((read.start, read.end)) {
+                certified
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                reference.required = true;
+                certified.push(reference);
+            }
+        }
+    }
+    captures.retain(|candidate| {
+        !matches!(
+            candidate.syntax,
+            "python.identifier" | "python.parameter_body"
+        ) || candidate.role != StructuralRole::Reference
+            || !spans.contains(&(candidate.start, candidate.end))
+    });
+    captures
+        .try_reserve(certified.len())
+        .map_err(|_| SinkError::AllocationFailed)?;
+    captures.extend(certified);
+    Ok(true)
+}
 mod python_variables;
 pub(crate) use python_variables::{
     PythonDoctestNamespace, factory_receiver as python_factory_receiver,

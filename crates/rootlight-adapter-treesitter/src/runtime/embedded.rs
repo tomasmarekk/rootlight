@@ -6,7 +6,7 @@ use rootlight_adapter_sdk::AnalysisLimits;
 
 use super::*;
 
-mod python_doctest;
+pub(in crate::runtime) mod python_doctest;
 mod shell;
 mod workflow_shell;
 
@@ -163,6 +163,7 @@ impl TreeSitterProvider {
                 source,
                 traversal,
                 candidates,
+                None,
                 cancellation,
             );
         }
