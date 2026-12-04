@@ -649,6 +649,10 @@ fn deep_python_calls_keep_module_class_and_body_owners() {
         "class Letter:\n",
         "    def handle(self, value=bool(1)):\n",
         "        return int(value)\n",
+        "if __name__ == \"__main__\":\n",
+        "    selected = helper\n",
+        "    selected(3)\n",
+        "    result = {\"known\": helper}[key](4)\n",
     );
     write_language_fixture(fixture.path(), &[("scope.py", source)]);
     let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {
@@ -683,6 +687,13 @@ fn deep_python_calls_keep_module_class_and_body_owners() {
         ("abs", "abs(value)", EntityKind::Function, Some("helper")),
         ("bool", "bool(1)", EntityKind::Class, Some("Letter")),
         ("int", "int(value)", EntityKind::Method, Some("handle")),
+        ("selected", "selected(3)", EntityKind::Module, None),
+        (
+            "{\"known\": helper}[key]",
+            "{\"known\": helper}[key](4)",
+            EntityKind::Module,
+            None,
+        ),
     ] {
         let start = source.find(expression).unwrap() as u64;
         let sites: Vec<_> = document
@@ -886,6 +897,91 @@ fn deep_python_doctest_formals_stay_with_the_documented_function() {
             );
         }
     }
+}
+
+#[test]
+fn deep_python_written_class_calls_target_their_unchanged_member() {
+    let fixture = TempDir::new().unwrap();
+    let source = concat!(
+        "class Unrelated:\n",
+        "    def transform(value):\n",
+        "        return value\n",
+        "class Pipeline:\n",
+        "    def transform(item):\n",
+        "        return item + 1\n",
+        "converted = Pipeline.transform(4)\n",
+    );
+    write_language_fixture(fixture.path(), &[("class_calls.py", source)]);
+    let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {
+        calls: AtomicUsize::new(0),
+    });
+    let mut service = FirstSliceService::new_with_storage(
+        2,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(analyzer.clone()),
+    )
+    .unwrap();
+    let receipt = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert_eq!(analyzer.calls.load(Ordering::Relaxed), 1);
+    assert!(
+        receipt
+            .diagnostics
+            .iter()
+            .all(|item| !item.code.ends_with("-fallback"))
+    );
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let class = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == "Pipeline")
+        .unwrap();
+    let method = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Method
+                && entity.canonical_name == "transform"
+                && entity.container == Some(ContainerRef::Entity(class.id))
+        })
+        .unwrap();
+    let start = source.find("Pipeline.transform").unwrap() as u64;
+    let calls: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::CallSite
+                && site.source.span().start_byte() == start
+                && site.source.span().end_byte() == start + "Pipeline.transform".len() as u64
+        })
+        .collect();
+    let [call] = calls.as_slice() else {
+        panic!("one written class-method call");
+    };
+    assert_eq!(
+        call.target,
+        OccurrenceTarget::Resolved { symbol: method.id }
+    );
+    assert!(
+        document
+            .entities
+            .iter()
+            .any(|entity| Some(entity.id) == call.enclosing && entity.kind == EntityKind::Module)
+    );
+    assert!(
+        document
+            .relations
+            .iter()
+            .any(|edge| edge.predicate == RelationPredicate::Calls
+                && edge.subject == RelationEndpoint::Occurrence(call.id)
+                && edge.object == RelationEndpoint::Entity(method.id)
+                && edge.evidence.source.as_ref() == Some(&call.source))
+    );
 }
 
 #[test]

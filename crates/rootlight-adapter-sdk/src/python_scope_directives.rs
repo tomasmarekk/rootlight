@@ -48,6 +48,8 @@ const DOCTEST_PARAMETER_NAME: &str = "python.doctest_parameter_name.definition";
 const DOCTEST_REPEATED_WRITE: &str = "python.doctest_repeated_write.reference";
 const DOCTEST_NESTED_REFERENCE: &str = "python.doctest_nested_reference.reference";
 const DOCTEST_NESTED_READ: &str = "python.doctest_nested_value_read.reference";
+const CLASS_METHOD_CALL: &str = "python.written_class_method.call";
+const CLASS_METHOD_TARGET: &str = "python.class_method_target.signature";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -111,6 +113,9 @@ pub fn python_module_callable_role(label: &str) -> Option<OccurrenceRole> {
 
 /// Identify source roles that require a native Python scope witness.
 pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
+    if label == CLASS_METHOD_CALL {
+        return Some(OccurrenceRole::CallSite);
+    }
     python_scope_directive_role(label)
         .or_else(|| python_type_parameter_use_role(label))
         .or_else(|| python_captured_binding_role(label))
@@ -415,6 +420,7 @@ fn scope_targets<'src>(
     let mut markers = HashMap::<(FileId, u64, bool), Option<&SyntaxFact>>::new();
     let mut definitions = HashMap::new();
     let mut class_bases = HashMap::new();
+    let mut class_methods = HashMap::new();
     let mut evaluation_boundaries = Vec::new();
     ids.try_reserve(facts.len())
         .map_err(|_| SinkError::AllocationFailed)?;
@@ -450,6 +456,11 @@ fn scope_targets<'src>(
                     )))
         {
             unique(&mut definitions, span, fact)?;
+        } else if has_module_callables
+            && fact.kind() == SyntaxFactKind::Signature
+            && fact.syntax_kind().as_str() == CLASS_METHOD_TARGET
+        {
+            unique(&mut class_methods, (span.file(), span.end_byte()), fact)?;
         } else if has_module_callables
             && fact.kind() == SyntaxFactKind::Signature
             && fact.syntax_kind().as_str() == "python.class_base.signature"
@@ -941,6 +952,90 @@ fn scope_targets<'src>(
                 &mut targets,
                 (span, role),
                 (declaration.local_id(), name.local_id()),
+            )?;
+        }
+    }
+    if !class_methods.is_empty() {
+        for call in facts.iter().filter(|fact| {
+            fact.kind() == SyntaxFactKind::Occurrence
+                && fact.syntax_kind().as_str() == CLASS_METHOD_CALL
+        }) {
+            cancel.check()?;
+            let call_span = call.span();
+            let file = call_span.file();
+            let Some(Some(marker)) = class_methods.get(&(file, call_span.end_byte())) else {
+                continue;
+            };
+            let Some((receiver_text, method_text)) = text(call_span)?.split_once('.') else {
+                continue;
+            };
+            let receiver = receiver_text.trim_end();
+            let member = method_text.trim_start();
+            if ![receiver, member].into_iter().all(|spelling| {
+                spelling
+                    .as_bytes()
+                    .split_first()
+                    .is_some_and(|(first, rest)| {
+                        (first.is_ascii_alphabetic() || *first == b'_')
+                            && rest
+                                .iter()
+                                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                    })
+            }) {
+                continue;
+            }
+            let Some(receiver_end) = u64::try_from(receiver.len())
+                .ok()
+                .and_then(|width| call_span.start_byte().checked_add(width))
+            else {
+                continue;
+            };
+            let Some(method_end) = u64::try_from(member.len())
+                .ok()
+                .and_then(|width| marker.span().start_byte().checked_add(width))
+            else {
+                continue;
+            };
+            let (Ok(receiver_span), Ok(method_name_span)) = (
+                SourceSpan::new(file, call_span.start_byte(), receiver_end),
+                SourceSpan::new(file, marker.span().start_byte(), method_end),
+            ) else {
+                continue;
+            };
+            let Some(Some((class_id, _))) = targets.get(&(receiver_span, OccurrenceRole::Read))
+            else {
+                continue;
+            };
+            let Some(class) = ids.get(class_id).filter(|class| {
+                class.syntax_kind().as_str() == "python.class.declaration"
+                    && class.span().end_byte() <= call_span.start_byte()
+            }) else {
+                continue;
+            };
+            let Some(Some(method_name)) = named_bindings.get(&method_name_span) else {
+                continue;
+            };
+            let Some(method) = method_name
+                .parent()
+                .and_then(|id| ids.get(&id))
+                .filter(|method| {
+                    method.syntax_kind().as_str() == "python.function.declaration"
+                        && method.span().start_byte() < method_name_span.start_byte()
+                        && method.span().end_byte() <= class.span().end_byte()
+                })
+            else {
+                continue;
+            };
+            if text(method_name_span)? != member
+                || !owner(&ids, method, false, cancel)?
+                    .is_some_and(|parent| parent.local_id() == class.local_id())
+            {
+                continue;
+            }
+            unique(
+                &mut targets,
+                (call_span, OccurrenceRole::CallSite),
+                (method.local_id(), method_name.local_id()),
             )?;
         }
     }

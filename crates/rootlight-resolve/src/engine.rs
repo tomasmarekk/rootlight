@@ -2565,6 +2565,7 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.parameter_callee.call"
             | "python.computed_callee.call"
             | "python.qualified_call.call"
+            | "python.written_class_method.call"
             | "python.doctest_callee.call"
             | "python.doctest_module_callee.call"
             | "python.doctest_local_callee.call"

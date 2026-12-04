@@ -11,6 +11,7 @@ use tree_sitter::Node;
 
 use super::{HARD_MAX_QUERY_CAPTURES, QueryCandidate, StructuralRole};
 
+mod class_calls;
 mod module_scope;
 mod receiver_fields;
 
@@ -151,6 +152,7 @@ pub(super) struct CaptureCache<'source> {
     reads: HashMap<usize, Option<(usize, usize)>>,
     local_functions: HashMap<usize, Option<FunctionLocals>>,
     receiver_classes: HashMap<usize, Option<receiver_fields::ClassFields>>,
+    plain_class_call_stability: HashMap<usize, bool>,
     comprehensions: HashMap<usize, Option<ComprehensionBindings>>,
     type_scope_changes: HashMap<usize, module_scope::ModuleBindings>,
     has_type_parameters: Option<bool>,
@@ -182,6 +184,7 @@ impl<'source> CaptureCache<'source> {
             reads: HashMap::new(),
             local_functions: HashMap::new(),
             receiver_classes: HashMap::new(),
+            plain_class_call_stability: HashMap::new(),
             comprehensions: HashMap::new(),
             type_scope_changes: HashMap::new(),
             has_type_parameters: None,

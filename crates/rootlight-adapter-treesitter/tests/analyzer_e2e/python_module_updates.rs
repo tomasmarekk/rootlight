@@ -2910,6 +2910,79 @@ fn python_doctest_formal_reads_choose_the_function_slot() {
 }
 
 #[test]
+fn python_written_class_calls_target_only_their_unchanged_member() {
+    let source = concat!(
+        "class Unrelated:\n",
+        "    def transform(value):\n",
+        "        return value\n",
+        "class Pipeline:\n",
+        "    \"\"\"Owned conversion.\"\"\"\n",
+        "    def transform(item):\n",
+        "        return item + 1\n",
+        "converted = Pipeline.transform(4)\n",
+    );
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let start = source.find("transform(item)").unwrap() as u64;
+    let method = definition_of_kind(document, "transform", start, start + 9, EntityKind::Method);
+    let start = source.find("Pipeline.transform").unwrap() as u64;
+    let end = start + "Pipeline.transform".len() as u64;
+    let calls: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::CallSite
+                && site.source.span().start_byte() == start
+                && site.source.span().end_byte() == end
+        })
+        .collect();
+    let [call] = calls.as_slice() else {
+        panic!("one written class-method call");
+    };
+    assert_eq!(call.target, OccurrenceTarget::Resolved { symbol: method });
+    assert!(
+        document
+            .entities
+            .iter()
+            .any(|entity| Some(entity.id) == call.enclosing && entity.kind == EntityKind::Module)
+    );
+    assert!(
+        document
+            .relations
+            .iter()
+            .any(|edge| edge.predicate == RelationPredicate::Calls
+                && edge.subject == RelationEndpoint::Occurrence(call.id)
+                && edge.object == RelationEndpoint::Entity(method)
+                && edge.evidence.source.as_ref() == Some(&call.source))
+    );
+
+    for changed in [
+        source.replace("converted = ", "alias = Pipeline\nconverted = "),
+        source.replace("converted = ", "Pipeline.transform = int\nconverted = "),
+        source.replace(
+            "    def transform(item):",
+            "    @staticmethod\n    def transform(item):",
+        ),
+        source.replace("class Pipeline:", "class Pipeline(Unrelated):"),
+    ] {
+        let result = output(changed.as_bytes());
+        let start = changed.rfind("Pipeline.transform").unwrap() as u64;
+        let sites: Vec<_> = result
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite && site.source.span().start_byte() == start
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one written call under changed source");
+        };
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    }
+}
+
+#[test]
 fn python_written_name_effects_use_their_evaluation_scope() {
     let text = concat!(
         "default_factory = bool\n",

@@ -222,7 +222,11 @@ fn collect_scopes<'a>(
             && fact.kind() == SyntaxFactKind::Occurrence
             && matches!(
                 fact.syntax_kind().as_str(),
-                "python.call.call" | "python.qualified_call.call"
+                "python.call.call"
+                    | "python.qualified_call.call"
+                    | "python.written_class_method.call"
+                    | "python.computed_callee.call"
+                    | "python.module_call_unavailable.call"
             )
         {
             calls

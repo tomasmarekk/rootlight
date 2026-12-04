@@ -109,64 +109,80 @@ const CASES: [LanguageCase; 14] = [
 fn audited_crlf_unicode_fixtures_match_structural_goldens() {
     let provider = provider();
     let limits = limits(4096, 128);
+    for case in &CASES {
+        assert_audited_crlf_unicode_fixture(case, &provider, &limits);
+    }
+}
 
-    for case in CASES {
-        let bytes = crlf_bytes(case.source);
-        let fixture = Fixture::new(case.name, &bytes);
-        let request = request(
-            &fixture.snapshot,
-            &fixture.source,
-            &limits,
-            case.language,
-            Vec::new(),
-        );
-        let output = execute_parse(
-            &provider,
-            &request,
-            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
-            &deadline(),
-        )
-        .expect("reviewed structural fixture parses");
+#[test]
+fn python_crlf_unicode_fixture_matches_structural_golden() {
+    let case = CASES
+        .iter()
+        .find(|case| case.language == "python")
+        .expect("Python has an audited structural fixture");
+    assert_audited_crlf_unicode_fixture(case, &provider(), &limits(4096, 128));
+}
 
+fn assert_audited_crlf_unicode_fixture(
+    case: &LanguageCase,
+    provider: &TreeSitterProvider,
+    limits: &AnalysisLimits,
+) {
+    let bytes = crlf_bytes(case.source);
+    let fixture = Fixture::new(case.name, &bytes);
+    let request = request(
+        &fixture.snapshot,
+        &fixture.source,
+        limits,
+        case.language,
+        Vec::new(),
+    );
+    let output = execute_parse(
+        provider,
+        &request,
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .expect("reviewed structural fixture parses");
+
+    assert_eq!(
+        output.report().coverage().status(),
+        CoverageStatus::Complete
+    );
+    assert!(output.diagnostics().is_empty());
+    assert_eq!(label_counts(&output), golden_label_counts(case.language));
+    assert_required_roles(&output, case.language);
+    assert_parent_contract(output.facts());
+    assert_role_precedence(output.facts());
+    assert!(bytes.windows(2).any(|window| window == b"\r\n"));
+    assert!(bytes.iter().any(|byte| !byte.is_ascii()));
+
+    if case.language == "python" {
+        assert_python_non_doc_string(&output, &bytes);
+        assert_python_parameter_bindings(&output, &bytes);
+    }
+    if case.language == "java" {
+        assert_java_annotation_element(&output, &bytes);
+        assert_java_parameter_bindings(&output, &bytes);
+    }
+    if case.language == "lua" {
+        let mut references = output
+            .facts()
+            .iter()
+            .filter(|fact| fact.syntax_kind().as_str() == "lua.identifier.reference")
+            .map(|fact| {
+                let start = usize::try_from(fact.span().start_byte())
+                    .expect("fixture span start fits the platform");
+                let end = usize::try_from(fact.span().end_byte())
+                    .expect("fixture span end fits the platform");
+                &bytes[start..end]
+            })
+            .collect::<Vec<_>>();
+        references.sort_unstable();
         assert_eq!(
-            output.report().coverage().status(),
-            CoverageStatus::Complete
+            references,
+            [b"M".as_slice(), b"M", b"dependency", b"require", b"value"]
         );
-        assert!(output.diagnostics().is_empty());
-        assert_eq!(label_counts(&output), golden_label_counts(case.language));
-        assert_required_roles(&output, case.language);
-        assert_parent_contract(output.facts());
-        assert_role_precedence(output.facts());
-        assert!(bytes.windows(2).any(|window| window == b"\r\n"));
-        assert!(bytes.iter().any(|byte| !byte.is_ascii()));
-
-        if case.language == "python" {
-            assert_python_non_doc_string(&output, &bytes);
-            assert_python_parameter_bindings(&output, &bytes);
-        }
-        if case.language == "java" {
-            assert_java_annotation_element(&output, &bytes);
-            assert_java_parameter_bindings(&output, &bytes);
-        }
-        if case.language == "lua" {
-            let mut references = output
-                .facts()
-                .iter()
-                .filter(|fact| fact.syntax_kind().as_str() == "lua.identifier.reference")
-                .map(|fact| {
-                    let start = usize::try_from(fact.span().start_byte())
-                        .expect("fixture span start fits the platform");
-                    let end = usize::try_from(fact.span().end_byte())
-                        .expect("fixture span end fits the platform");
-                    &bytes[start..end]
-                })
-                .collect::<Vec<_>>();
-            references.sort_unstable();
-            assert_eq!(
-                references,
-                [b"M".as_slice(), b"M", b"dependency", b"require", b"value"]
-            );
-        }
     }
 }
 
@@ -1170,23 +1186,33 @@ fn golden_label_counts(language: &str) -> BTreeMap<String, usize> {
             ("rust.value.reference", 3),
         ],
         "python" => &[
-            ("python.assignment_binding_unavailable.signature", 1),
             ("python.block.scope", 2),
             ("python.call.call", 1),
             ("python.class.declaration", 1),
+            ("python.class_body.scope_type", 1),
             ("python.file.module", 1),
             ("python.function.declaration", 1),
+            ("python.function_body.scope_type", 1),
             ("python.identifier.definition", 4),
-            ("python.identifier.reference", 4),
+            ("python.identifier.reference", 1),
             ("python.import.import", 1),
+            ("python.import_binding.reference", 1),
+            ("python.local_assignment_context.signature", 1),
+            ("python.local_read.reference", 1),
+            ("python.local_value_read.reference", 1),
+            ("python.local_variable.declaration", 1),
+            ("python.local_variable_name.definition", 1),
             ("python.module.root", 1),
             ("python.module_binding_context.signature", 1),
             ("python.parameter.declaration", 2),
             ("python.parameter_binding_context.signature", 1),
             ("python.parameter_body.reference", 1),
             ("python.parameters.signature", 1),
+            ("python.plain_class.signature", 1),
             ("python.string.documentation", 3),
             ("python.string.string", 5),
+            ("python.written_name_load.reference", 2),
+            ("python.written_store.reference", 1),
         ],
         "javascript" => &[
             ("javascript.block.scope", 1),
@@ -1594,6 +1620,20 @@ fn assert_parent_contract(facts: &[SyntaxFact]) {
                 assert_eq!(parent.syntax_kind().as_str(), "python.block.scope");
                 continue;
             }
+            let python_body_owner = match fact.syntax_kind().as_str() {
+                "python.class_body.scope_type" => Some("python.class.declaration"),
+                "python.function_body.scope_type" => Some("python.function.declaration"),
+                _ => None,
+            };
+            if let Some(owner_label) = python_body_owner {
+                assert_eq!(parent.kind(), SyntaxFactKind::Scope);
+                assert_eq!(parent.syntax_kind().as_str(), "python.block.scope");
+                assert_eq!(parent.span(), fact.span());
+                let owner = by_id[&parent.parent().expect("Python block has a declaration")];
+                assert_eq!(owner.kind(), SyntaxFactKind::Declaration);
+                assert_eq!(owner.syntax_kind().as_str(), owner_label);
+                continue;
+            }
             if matches!(
                 fact.syntax_kind().as_str(),
                 "groovy.value_read.expression" | "groovy.value_write.expression"
@@ -1658,7 +1698,14 @@ fn assert_parent_contract(facts: &[SyntaxFact]) {
                     assert_eq!(parent.span(), fact.span());
                 }
             } else {
-                assert_eq!(parent.kind(), SyntaxFactKind::Declaration);
+                assert_eq!(
+                    parent.kind(),
+                    SyntaxFactKind::Declaration,
+                    "{} at {:?} has parent {}",
+                    fact.syntax_kind().as_str(),
+                    fact.span(),
+                    parent.syntax_kind().as_str()
+                );
             }
         } else {
             assert!(matches!(
@@ -1674,10 +1721,27 @@ fn assert_role_precedence(facts: &[SyntaxFact]) {
         .iter()
         .filter(|fact| fact.syntax_kind().as_str().ends_with(".definition"))
     {
-        assert!(!facts.iter().any(|candidate| {
+        for candidate in facts.iter().filter(|candidate| {
             candidate.span() == definition.span()
                 && candidate.syntax_kind().as_str().ends_with(".reference")
-        }));
+        }) {
+            assert!(
+                matches!(
+                    (
+                        definition.syntax_kind().as_str(),
+                        candidate.syntax_kind().as_str()
+                    ),
+                    (
+                        "python.local_variable_name.definition",
+                        "python.written_store.reference"
+                    )
+                ),
+                "{} and {} overlap at {:?}",
+                definition.syntax_kind().as_str(),
+                candidate.syntax_kind().as_str(),
+                definition.span()
+            );
+        }
     }
     for documentation in facts
         .iter()
@@ -1735,14 +1799,21 @@ fn assert_python_parameter_bindings(output: &ParseOutput, source: &[u8]) {
     );
     let body_references = spans("python.parameter_body.reference");
     assert_eq!(body_references, [(211, 215, "name")]);
-    let mut references = spans("python.identifier.reference");
-    references.extend(body_references);
-    let mut written = references
-        .iter()
-        .map(|reference| reference.2)
-        .collect::<Vec<_>>();
-    written.sort_unstable();
-    assert_eq!(written, ["name", "os", "print", "text", "text"]);
+    assert_eq!(spans("python.import_binding.reference"), [(45, 47, "os")]);
+    assert_eq!(spans("python.identifier.reference"), [(205, 210, "print")]);
+    assert_eq!(
+        spans("python.local_variable_name.definition"),
+        [(176, 180, "text")]
+    );
+    assert_eq!(
+        spans("python.written_store.reference"),
+        [(176, 180, "text")]
+    );
+    assert_eq!(spans("python.local_read.reference"), [(285, 289, "text")]);
+    assert_eq!(
+        spans("python.local_value_read.reference"),
+        [(285, 289, "text")]
+    );
 }
 
 fn assert_java_parameter_bindings(output: &ParseOutput, source: &[u8]) {

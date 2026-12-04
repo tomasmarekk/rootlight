@@ -59,10 +59,16 @@ pub(super) fn admits_scope_target(
     reference: &OccurrenceRecord,
     text: &str,
 ) -> bool {
-    let target_kind_matches = if rootlight_adapter_sdk::python_type_parameter_use_role(
-        &reference.syntax_kind,
-    )
-    .is_some()
+    let class_method = reference.syntax_kind == "python.written_class_method.call";
+    let target_name = if class_method {
+        text.split_once('.').map(|(_, member)| member.trim_start())
+    } else {
+        Some(text)
+    };
+    let target_kind_matches = if class_method {
+        target.record.kind == EntityKind::Method
+    } else if rootlight_adapter_sdk::python_type_parameter_use_role(&reference.syntax_kind)
+        .is_some()
     {
         target.record.kind == EntityKind::TypeParameter
     } else if rootlight_adapter_sdk::python_captured_formal_role(&reference.syntax_kind)
@@ -94,7 +100,7 @@ pub(super) fn admits_scope_target(
         && target.record.generation == reference.generation
         && target.record.provenance == reference.provenance
         && target.definition_local_id == Some(definition)
-        && target.record.canonical_name == text
+        && target_name == Some(target.record.canonical_name.as_str())
         && target
             .record
             .evidence

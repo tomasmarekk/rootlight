@@ -1547,6 +1547,7 @@ fn is_identity_capture_fact(fact: &SyntaxFact) -> bool {
             | PARAMETER_PROPERTY_SIGNATURE
             | STATIC_CLASS_FIELD_SIGNATURE
             | PYTHON_FORMAL_WRITE
+            | "python.class_method_target.signature"
     ) || rootlight_adapter_sdk::is_python_scope_target_marker(fact)
         || rootlight_adapter_sdk::python_scope_binding_role(fact.syntax_kind().as_str()).is_some()
 }

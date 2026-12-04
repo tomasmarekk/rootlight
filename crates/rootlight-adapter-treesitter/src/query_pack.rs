@@ -1383,7 +1383,9 @@ impl QueryPack {
                         && candidate.role == StructuralRole::Call
                         && matches!(
                             candidate.syntax,
-                            "python.call" | "python.local_call_unavailable"
+                            "python.call"
+                                | "python.local_call_unavailable"
+                                | "python.written_class_method"
                         ))
                     || (family == GrammarFamily::Glsl
                         && candidate.required
@@ -5124,6 +5126,26 @@ impl QueryPack {
                     if comprehension.is_some() {
                         retain(candidate)?;
                         continue;
+                    }
+                    if role == StructuralRole::Call && candidate.syntax == "python.qualified_call" {
+                        let method = python_variables.written_class_call(
+                            input.tree.root_node(),
+                            capture.node,
+                            &mut candidate,
+                            input.cancellation,
+                        )?;
+                        if python_variables.exhausted() {
+                            refusal = Some(IdentityRefusal::helper(
+                                RefusalOrigin::PythonModuleVariables,
+                            ));
+                            limit = Some(QueryLimit::Capture);
+                            break 'query;
+                        }
+                        if let Some(method) = method {
+                            retain(method)?;
+                            retain(candidate)?;
+                            continue;
+                        }
                     }
                     if role == StructuralRole::Reference
                         && let Some(syntax) =
