@@ -2621,6 +2621,81 @@ fn python_doctest_written_bindings_remain_inside_their_transcript() {
     }
 }
 
+#[test]
+fn python_doctest_artifact_preserves_written_bindings_at_the_required_floor() {
+    let text = concat!(
+        "def demonstrate():\n",
+        "    \"\"\"\n",
+        "    >>> value = 7\n",
+        "    >>> value\n",
+        "    7\n",
+        "    \"\"\"\n",
+    );
+    let provider = Arc::new(provider());
+    let case = case();
+    let frontend = analyzer(&provider, case);
+    let fixture = Fixture::new(case, text.as_bytes());
+    let budget = limits();
+    let initial = request(&fixture.snapshot, &fixture.source, case, &budget);
+    let required = provider
+        .required_syntax_fact_count(&initial.to_parse_request(), &deadline())
+        .unwrap();
+    let exact_budget = limits_with_syntax_records(required);
+    let exact = request(&fixture.snapshot, &fixture.source, case, &exact_budget);
+    let (observed, artifact) = frontend
+        .analyze_and_capture(
+            &exact,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .expect("the measured syntax floor admits the authored doctest bindings");
+    assert_eq!(
+        artifact.required_syntax_fact_count(&deadline()).unwrap(),
+        required
+    );
+    let document = observed.document();
+    let scope = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Namespace)
+        .expect("the written docstring namespace is mandatory");
+    let start = (text.find(">>> value =").unwrap() + ">>> ".len()) as u64;
+    let variable = definition(document, "value", start, start + 5);
+    let read = (text.find(">>> value\n").unwrap() + ">>> ".len()) as u64;
+    for (start, role) in [
+        (start, OccurrenceRole::Write),
+        (read, OccurrenceRole::Read),
+        (read, OccurrenceRole::Reference),
+    ] {
+        assert_eq!(
+            document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + 5
+                        && site.enclosing == Some(scope.id)
+                        && site.target == (OccurrenceTarget::Resolved { symbol: variable })
+                })
+                .count(),
+            1,
+            "one written {role:?} at {start}"
+        );
+    }
+    let replay = frontend
+        .analyze_from_artifact(
+            &exact,
+            &artifact,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(replay.document(), document);
+}
+
 fn definition(
     document: &rootlight_ir::NormalizedIrDocument,
     name: &str,

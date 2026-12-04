@@ -116,10 +116,8 @@ impl TreeSitterProvider {
                 cancellation,
             );
         }
-        if request.language().as_str() == "python"
-            && max_facts.is_some()
-            && request.included_ranges().is_empty()
-        {
+        if request.language().as_str() == "python" && request.included_ranges().is_empty() {
+            // The required syntax floor includes doctest namespaces and local bindings.
             return python_doctest::extract(
                 tree,
                 request,

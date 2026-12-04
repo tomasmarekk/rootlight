@@ -89,6 +89,8 @@ const INPUT_CHUNK_BYTES: usize = 64 * 1024;
 const IR_BATCH_RECORDS: usize = 256;
 const MAX_CANDIDATES_PER_SITE: usize = 256;
 const MAX_DIAGNOSTICS: usize = 4_096;
+// Match the structural path so both passes can retain the same doctest declarations.
+const MAX_PYTHON_DOCTEST_RANGES_PER_INPUT: usize = 32;
 
 /// Computes the exact executable identity used by protocol advertisement and IR provenance.
 ///
@@ -481,7 +483,7 @@ fn analyze_project_request(
     )
     .map_err(|_| AdapterHostError::ProjectAnalysis)?;
 
-    let analysis_limits = analysis_limits(&request, &decoded_inputs, limits)?;
+    let analysis_limits = analysis_limits(&request, &decoded_inputs, language, limits)?;
     let source_refs = decoded_inputs
         .iter()
         .map(|input| {
@@ -710,6 +712,7 @@ fn decode_origin(
 fn analysis_limits(
     request: &ProjectAnalysisRequest,
     inputs: &[DecodedProjectInput],
+    language: SemanticProjectLanguage,
     session: ProjectSessionLimits,
 ) -> Result<AnalysisLimits, AdapterHostError> {
     let max_source_bytes = inputs
@@ -723,6 +726,11 @@ fn analysis_limits(
     let max_syntax_depth = max_source_bytes
         .saturating_add(1)
         .clamp(1, MAX_SYNTAX_DEPTH);
+    let max_embedded_ranges = if language == SemanticProjectLanguage::Python {
+        MAX_PYTHON_DOCTEST_RANGES_PER_INPUT
+    } else {
+        0
+    };
     let max_records = session.output_bytes.max(1);
     let max_diagnostics = max_records.clamp(1, MAX_DIAGNOSTICS);
     let batch_records = max_records.clamp(1, IR_BATCH_RECORDS);
@@ -790,7 +798,7 @@ fn analysis_limits(
         max_source_bytes,
         max_syntax_nodes,
         max_syntax_depth,
-        0,
+        max_embedded_ranges,
         session.memory_bytes,
         stream.clone(),
         stream,

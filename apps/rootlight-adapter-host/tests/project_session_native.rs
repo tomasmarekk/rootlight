@@ -22,10 +22,11 @@ use rootlight_ids::{
     FileIdentity, GenerationId, RepositoryId, content_hash, derive_file, derive_repository,
 };
 use rootlight_ir::{
-    AnalysisTier, CoverageScope, CoverageStatus, EntityKind, ExtensionSupport, FactDomain,
-    NormalizedIrDocument, NormalizedIrVersion, OccurrenceRecord, OccurrenceRole, OccurrenceTarget,
-    RUST_DIRECT_CALL_NAMESPACE, RelationPredicate, SYMBOL_IDENTITY_CLAIM_NAMESPACE,
-    SYMBOL_IDENTITY_CLAIM_VERSION, SourceSpan, decode_rust_direct_call_envelope,
+    AnalysisTier, ContainerRef, CoverageScope, CoverageStatus, EntityKind, ExtensionSupport,
+    FactDomain, NormalizedIrDocument, NormalizedIrVersion, OccurrenceRecord, OccurrenceRole,
+    OccurrenceTarget, RUST_DIRECT_CALL_NAMESPACE, RelationEndpoint, RelationPredicate,
+    SYMBOL_IDENTITY_CLAIM_NAMESPACE, SYMBOL_IDENTITY_CLAIM_VERSION, SourceSpan,
+    decode_rust_direct_call_envelope,
 };
 use rootlight_protocol::{
     adapter_contract::{ADAPTER_NONCE_BYTES, NegotiatedSession},
@@ -658,6 +659,189 @@ fn actual_isolated_binary_bounds_invalid_utf8_without_abandoning_the_project() {
             .iter()
             .any(|file| file.path == "src/encoded.py" && region.source.span().file() == file.id)
     }));
+}
+
+#[test]
+fn actual_isolated_python_preserves_doctest_scope_and_written_targets() {
+    let executable = adapter_executable();
+    let session = negotiated_session(&executable, resource_limits(8 * 1024 * 1024));
+    let source = concat!(
+        "from support import helper\n\n",
+        "def demonstrate():\n",
+        "    \"\"\"\n",
+        "    >>> def example():\n",
+        "    ...     return 7\n",
+        "    >>> result = example()\n",
+        "    >>> result\n",
+        "    7\n",
+        "    \"\"\"\n",
+        "    return helper()\n",
+    );
+    let request = project_request(
+        &session,
+        "python",
+        &[
+            ("main.py", source.as_bytes(), false, Vec::new()),
+            (
+                "support.py",
+                b"def helper():\n    return 3\n",
+                false,
+                Vec::new(),
+            ),
+        ],
+    );
+    let output = execute_isolated_project_adapter(
+        &executable,
+        &session,
+        &request,
+        &ExtensionSupport::default(),
+        &deadline(),
+    )
+    .expect("the isolated project retains doctests and ordinary imports");
+    let document = output.document();
+    let file = document
+        .files
+        .iter()
+        .find(|file| file.path == "main.py")
+        .unwrap();
+    let named = |kind, name| {
+        document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == kind && entity.canonical_name == name)
+    };
+    let host = named(EntityKind::Function, "demonstrate").unwrap();
+    let scope = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Namespace
+                && entity.container == Some(ContainerRef::Entity(host.id))
+        })
+        .expect("the written docstring has a scope under the host function");
+    let span = scope.evidence.source.as_ref().unwrap().span();
+    assert_eq!(span.file(), file.id);
+    assert_eq!(span.start_byte(), source.find("\"\"\"").unwrap() as u64);
+    assert_eq!(
+        span.end_byte(),
+        (source.rfind("\"\"\"").unwrap() + 3) as u64
+    );
+    let local = named(EntityKind::Function, "example").unwrap();
+    let variable = named(EntityKind::Variable, "result").unwrap();
+    for entity in [local, variable] {
+        assert_eq!(entity.container, Some(ContainerRef::Entity(scope.id)));
+    }
+    let helper = named(EntityKind::Function, "helper").unwrap();
+    assert_eq!(
+        helper.evidence.source.as_ref().unwrap().span().file(),
+        document
+            .files
+            .iter()
+            .find(|file| file.path == "support.py")
+            .unwrap()
+            .id
+    );
+    let declaration = source.find(">>> result =").unwrap() + ">>> ".len();
+    let read = source.find(">>> result\n").unwrap() + ">>> ".len();
+    let call = source.find("result = example").unwrap() + "result = ".len();
+    for (start, width, role, target, owner, predicate) in [
+        (
+            source.find("def example").unwrap() + "def ".len(),
+            "example".len(),
+            OccurrenceRole::Definition,
+            local.id,
+            scope.id,
+            None,
+        ),
+        (
+            declaration,
+            "result".len(),
+            OccurrenceRole::Definition,
+            variable.id,
+            scope.id,
+            None,
+        ),
+        (
+            declaration,
+            "result".len(),
+            OccurrenceRole::Write,
+            variable.id,
+            scope.id,
+            Some(RelationPredicate::Writes),
+        ),
+        (
+            read,
+            "result".len(),
+            OccurrenceRole::Read,
+            variable.id,
+            scope.id,
+            Some(RelationPredicate::Reads),
+        ),
+        (
+            read,
+            "result".len(),
+            OccurrenceRole::Reference,
+            variable.id,
+            scope.id,
+            Some(RelationPredicate::RefersTo),
+        ),
+        (
+            call,
+            "example".len(),
+            OccurrenceRole::CallSite,
+            local.id,
+            scope.id,
+            Some(RelationPredicate::Calls),
+        ),
+        (
+            source.find("return helper").unwrap() + "return ".len(),
+            "helper".len(),
+            OccurrenceRole::CallSite,
+            helper.id,
+            host.id,
+            Some(RelationPredicate::Calls),
+        ),
+    ] {
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span().file() == file.id
+                    && site.role == role
+                    && site.source.span().start_byte() == start as u64
+                    && site.source.span().end_byte() == (start + width) as u64
+            })
+            .collect::<Vec<_>>();
+        let [site] = sites.as_slice() else {
+            panic!("one written {role:?} at {start}");
+        };
+        assert_eq!(
+            site.target,
+            OccurrenceTarget::Resolved { symbol: target },
+            "written {role:?} target at {start}"
+        );
+        if let Some(predicate) = predicate {
+            assert_eq!(
+                site.enclosing,
+                Some(owner),
+                "written {role:?} owner at {start}"
+            );
+            let subject = if role == OccurrenceRole::Read {
+                RelationEndpoint::Entity(owner)
+            } else {
+                RelationEndpoint::Occurrence(site.id)
+            };
+            assert!(
+                document.relations.iter().any(|relation| {
+                    relation.predicate == predicate
+                        && relation.subject == subject
+                        && relation.object == RelationEndpoint::Entity(target)
+                        && relation.evidence.source.as_ref() == Some(&site.source)
+                }),
+                "missing {predicate:?} at {start}"
+            );
+        }
+    }
 }
 
 #[test]
