@@ -738,7 +738,7 @@ impl ModuleBindings {
         cancel: &Cancellation,
     ) -> Result<(), AdapterError> {
         if self.copied_namespace {
-            if self.local.is_some()
+            if (self.local.is_some() || matches!(target, Target::Iteration))
                 && matches!(
                     Self::owner(cache, node, target, cancel)?,
                     Some(Owner::Comprehension)
@@ -1455,7 +1455,7 @@ impl ModuleBindings {
                         && node.child_by_field_name("right").is_none()
                         && node.child_by_field_name("type").is_some();
                     let target = match node.kind() {
-                        "for_statement" => Target::Iteration,
+                        "for_statement" | "for_in_clause" => Target::Iteration,
                         "augmented_assignment"
                             if cache.augmented_assignment_name(node, cancel)?.is_some() =>
                         {

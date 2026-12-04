@@ -2647,6 +2647,78 @@ fn python_doctest_written_bindings_remain_inside_their_transcript() {
 }
 
 #[test]
+fn python_doctest_reads_outer_bindings_from_comprehension_evaluation_scopes() {
+    let direct = "[factor * item for item in (1, 2)]";
+    let nested = "[[item for item in range(factor)] for row in (1, 2)]";
+    let shadowed = "[factor for factor in (1, 2)]";
+    let text = format!(
+        "def demonstrate():\n    \"\"\"\n    >>> factor = 2\n    >>> {direct}\n    >>> {nested}\n    >>> {shadowed}\n    \"\"\"\n"
+    );
+    let analysis = output(text.as_bytes());
+    let document = analysis.document();
+    let width = "factor".len() as u64;
+    let declaration = (text.find(">>> factor =").unwrap() + ">>> ".len()) as u64;
+    let binding = definition(document, "factor", declaration, declaration + width);
+    for expression in [direct, nested] {
+        let start = text.find(expression).unwrap() as u64;
+        let until = start + expression.len() as u64;
+        let position = start + expression.find("factor").unwrap() as u64;
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Closure
+                    && entity.evidence.source.as_ref().is_some_and(|source| {
+                        source.span().start_byte() == start && source.span().end_byte() == until
+                    })
+            })
+            .expect("the expression's own evaluation scope is indexed");
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == position
+                        && site.source.span().end_byte() == position + width
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("one {role:?} at {position}")
+            };
+            assert_eq!(site.enclosing, Some(owner.id));
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: binding });
+            let (subject, predicate) = if role == OccurrenceRole::Read {
+                (RelationEndpoint::Entity(owner.id), RelationPredicate::Reads)
+            } else {
+                (
+                    RelationEndpoint::Occurrence(site.id),
+                    RelationPredicate::RefersTo,
+                )
+            };
+            assert_eq!(
+                document
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.subject == subject
+                            && edge.predicate == predicate
+                            && edge.object == RelationEndpoint::Entity(binding)
+                            && edge.evidence.source.as_ref() == Some(&site.source)
+                    })
+                    .count(),
+                1
+            );
+        }
+    }
+    let negative = (text.find(shadowed).unwrap() + "[".len()) as u64;
+    assert!(document.occurrences.iter().all(|site| {
+        site.source.span().start_byte() != negative
+            || site.target != (OccurrenceTarget::Resolved { symbol: binding })
+    }));
+}
+
+#[test]
 fn python_doctest_artifact_preserves_written_bindings_at_the_required_floor() {
     let text = concat!(
         "def demonstrate():\n",
@@ -2654,6 +2726,7 @@ fn python_doctest_artifact_preserves_written_bindings_at_the_required_floor() {
         "    >>> value = 7\n",
         "    >>> value\n",
         "    7\n",
+        "    >>> [value for unused in (0,)]\n",
         "    \"\"\"\n",
     );
     let provider = Arc::new(provider());
@@ -2707,6 +2780,28 @@ fn python_doctest_artifact_preserves_written_bindings_at_the_required_floor() {
                 .count(),
             1,
             "one written {role:?} at {start}"
+        );
+    }
+    let nested = (text.find("[value").unwrap() + 1) as u64;
+    let closure = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Closure)
+        .unwrap();
+    for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+        assert_eq!(
+            document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == nested
+                        && site.source.span().end_byte() == nested + 5
+                        && site.enclosing == Some(closure.id)
+                        && site.target == (OccurrenceTarget::Resolved { symbol: variable })
+                })
+                .count(),
+            1
         );
     }
     let replay = frontend

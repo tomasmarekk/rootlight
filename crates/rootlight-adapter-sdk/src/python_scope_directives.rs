@@ -43,6 +43,8 @@ const DOCTEST_NAME: &str = "python.doctest_binding_name.definition";
 const DOCTEST_FUNCTION: &str = "python.doctest_function.declaration";
 const DOCTEST_VARIABLE: &str = "python.doctest_variable.declaration";
 const DOCTEST_REPEATED_WRITE: &str = "python.doctest_repeated_write.reference";
+const DOCTEST_NESTED_REFERENCE: &str = "python.doctest_nested_reference.reference";
+const DOCTEST_NESTED_READ: &str = "python.doctest_nested_value_read.reference";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -120,8 +122,10 @@ pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
 /// Identify effects with an exact definition in the same authored doctest namespace.
 pub fn python_doctest_binding_role(label: &str) -> Option<OccurrenceRole> {
     match label {
-        "python.doctest_reference.reference" => Some(OccurrenceRole::Reference),
-        "python.doctest_value_read.reference" => Some(OccurrenceRole::Read),
+        "python.doctest_reference.reference" | DOCTEST_NESTED_REFERENCE => {
+            Some(OccurrenceRole::Reference)
+        }
+        "python.doctest_value_read.reference" | DOCTEST_NESTED_READ => Some(OccurrenceRole::Read),
         "python.doctest_write.reference" | DOCTEST_REPEATED_WRITE => Some(OccurrenceRole::Write),
         "python.doctest_local_callee.call" => Some(OccurrenceRole::CallSite),
         _ => None,
@@ -370,6 +374,13 @@ fn scope_targets<'src>(
         && facts
             .iter()
             .any(|fact| python_doctest_binding_role(fact.syntax_kind().as_str()).is_some());
+    let has_nested_doctest = has_doctest_bindings
+        && facts.iter().any(|fact| {
+            matches!(
+                fact.syntax_kind().as_str(),
+                DOCTEST_NESTED_REFERENCE | DOCTEST_NESTED_READ
+            )
+        });
     if !has_expression_bindings
         && !has_module_bindings
         && !has_receiver_fields
@@ -378,7 +389,7 @@ fn scope_targets<'src>(
     {
         return Ok(HashMap::new());
     }
-    let scopes = if has_expression_bindings {
+    let scopes = if has_expression_bindings || has_nested_doctest {
         Some(crate::python_expression_scopes(facts, cancel)?)
     } else {
         None
@@ -679,9 +690,26 @@ fn scope_targets<'src>(
         };
         let mut current = owner(&ids, fact, anonymous, cancel)?;
         if doctest.is_some() {
-            if destination.syntax_kind().as_str() == DOCTEST_NAMESPACE
-                && current.is_some_and(|reader| reader.local_id() == destination.local_id())
-            {
+            if destination.syntax_kind().as_str() != DOCTEST_NAMESPACE {
+                continue;
+            }
+            let valid = if matches!(label, DOCTEST_NESTED_REFERENCE | DOCTEST_NESTED_READ) {
+                let evaluated = scopes.as_ref().and_then(|scopes| {
+                    scopes.evaluation_owner(current.map(SyntaxFact::local_id), span)
+                });
+                let mut enclosing = evaluated
+                    .and_then(|id| ids.get(&id).copied())
+                    .filter(|reader| is_python_comprehension(reader.syntax_kind().as_str()));
+                while let Some(scope) =
+                    enclosing.filter(|scope| is_python_comprehension(scope.syntax_kind().as_str()))
+                {
+                    enclosing = owner(&ids, scope, true, cancel)?;
+                }
+                enclosing.is_some_and(|scope| scope.local_id() == destination.local_id())
+            } else {
+                current.is_some_and(|reader| reader.local_id() == destination.local_id())
+            };
+            if valid {
                 unique(
                     &mut targets,
                     (span, role),

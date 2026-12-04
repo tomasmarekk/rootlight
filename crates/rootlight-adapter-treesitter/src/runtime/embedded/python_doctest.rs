@@ -7,6 +7,7 @@ use crate::query_pack::{PythonDoctestNamespace, python_first_comprehension_claus
 use super::*;
 
 mod locals;
+mod scopes;
 
 #[derive(Clone, Copy)]
 struct Origin {
@@ -622,18 +623,17 @@ fn record_example(
     let mut rows = Vec::new();
     let mut nodes = 0usize;
     let mut depth = 0usize;
+    let work_limit = request
+        .limits()
+        .max_syntax_nodes()
+        .saturating_sub(traversal.processed_nodes);
+    let mut scope_work = work_limit;
     let mut cursor = tree.walk();
     loop {
         cancellation.check()?;
         nodes += 1;
         depth = depth.max(owner_depth.saturating_add(cursor.depth() as usize));
-        if request
-            .limits()
-            .max_syntax_nodes()
-            .saturating_sub(traversal.processed_nodes)
-            < nodes
-            || request.limits().max_syntax_depth() < depth
-        {
+        if scope_work < nodes || request.limits().max_syntax_depth() < depth {
             return Ok(false);
         }
         let current = cursor.node();
@@ -643,8 +643,12 @@ fn record_example(
                 source,
                 bindings.bytes,
                 owner_depth.saturating_add(cursor.depth() as usize),
+                &mut scope_work,
                 cancellation,
             )?;
+            if scope_work < nodes {
+                return Ok(false);
+            }
         }
         if current.kind() == "call"
             && let Some(callee) = current.child_by_field_name("function")
@@ -697,7 +701,7 @@ fn record_example(
                         cancellation,
                     )?;
                 }
-                traversal.processed_nodes += nodes;
+                traversal.processed_nodes += nodes + (work_limit - scope_work);
                 traversal.max_depth = traversal.max_depth.max(depth);
                 try_reserve_cancellable(
                     candidates,

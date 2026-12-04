@@ -6827,6 +6827,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         &occurrence.syntax_kind,
                     )
                     .is_some()
+                        && !occurrence.syntax_kind.starts_with("python.doctest_nested_")
                         || rootlight_adapter_sdk::python_import_annotation_role(
                             &occurrence.syntax_kind,
                         )

@@ -6,7 +6,7 @@ use crate::query_pack::python_written_identifier_load;
 
 use super::{
     AdapterError, Cancellation, Node, Origin, Projection, PythonDoctestNamespace, QueryCandidate,
-    SinkError, StructuralRole, in_transcript_scope, try_reserve_cancellable,
+    SinkError, StructuralRole, in_transcript_scope, scopes, try_reserve_cancellable,
 };
 
 type NameKey = [u8; 32];
@@ -25,12 +25,17 @@ struct Use {
     depth: usize,
 }
 
+struct Load {
+    written: Use,
+    scopes: Vec<scopes::Scope>,
+}
+
 #[derive(Default)]
 pub(super) struct Locals {
     first_example: Option<usize>,
     bindings: HashMap<NameKey, Binding>,
     updates: Vec<Use>,
-    uses: Vec<Use>,
+    uses: Vec<Load>,
 }
 
 impl Locals {
@@ -44,6 +49,7 @@ impl Locals {
         source: &Projection,
         bytes: &[u8],
         depth: usize,
+        scope_work: &mut usize,
         cancellation: &Cancellation,
     ) -> Result<(), AdapterError> {
         if self.bindings.is_empty() || node.kind() != "identifier" {
@@ -52,15 +58,26 @@ impl Locals {
         let Some((key, site)) = exact_name(node, source, bytes, cancellation)? else {
             return Ok(());
         };
-        if self.bindings.contains_key(&key)
-            && in_transcript_scope(node, true, cancellation)?
-            && python_written_identifier_load(node, cancellation)?
+        if !self.bindings.contains_key(&key) || !python_written_identifier_load(node, cancellation)?
         {
-            self.uses
-                .try_reserve(1)
-                .map_err(|_| SinkError::AllocationFailed)?;
-            self.uses.push(Use { key, site, depth });
+            return Ok(());
         }
+        let scopes = if in_transcript_scope(node, true, cancellation)? {
+            Vec::new()
+        } else {
+            let scopes = scopes::comprehensions(node, source, depth, scope_work, cancellation)?;
+            if scopes.is_empty() {
+                return Ok(());
+            }
+            scopes
+        };
+        self.uses
+            .try_reserve(1)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        self.uses.push(Load {
+            written: Use { key, site, depth },
+            scopes,
+        });
         Ok(())
     }
 
@@ -166,6 +183,9 @@ impl Locals {
             .uses
             .len()
             .saturating_mul(3)
+            .saturating_add(self.uses.iter().fold(0usize, |total, load| {
+                total.saturating_add(load.scopes.len().saturating_mul(3))
+            }))
             .saturating_add(bindings.len().saturating_mul(3))
             .saturating_add(self.updates.len().saturating_mul(2))
             .saturating_add(2);
@@ -251,7 +271,11 @@ impl Locals {
                 ),
             ]);
         }
-        for usage in self.uses {
+        for Load {
+            written: usage,
+            scopes,
+        } in self.uses
+        {
             cancellation.check()?;
             let Some(binding) = bindings
                 .get(&usage.key)
@@ -263,19 +287,22 @@ impl Locals {
                 start: binding.name.start,
                 end: usage.site.end,
             };
+            let nested = !scopes.is_empty();
+            let labels = if nested {
+                (
+                    "python.doctest_nested_reference",
+                    "python.doctest_nested_value_read",
+                )
+            } else {
+                ("python.doctest_reference", "python.doctest_value_read")
+            };
+            for scope in scopes {
+                cancellation.check()?;
+                candidates.extend(scope.candidates());
+            }
             candidates.extend([
-                candidate(
-                    usage.site,
-                    usage.depth,
-                    StructuralRole::Reference,
-                    "python.doctest_reference",
-                ),
-                candidate(
-                    usage.site,
-                    usage.depth,
-                    StructuralRole::Reference,
-                    "python.doctest_value_read",
-                ),
+                candidate(usage.site, usage.depth, StructuralRole::Reference, labels.0),
+                candidate(usage.site, usage.depth, StructuralRole::Reference, labels.1),
                 candidate(
                     proof,
                     usage.depth,
@@ -283,7 +310,7 @@ impl Locals {
                     "python.scope_target_before",
                 ),
             ]);
-            if binding.callable {
+            if binding.callable && !nested {
                 written_calls.insert((usage.site.start, usage.site.end));
             }
         }
@@ -315,7 +342,7 @@ fn exact_name(
     Ok(PythonDoctestNamespace::binding_key(written, cancellation)?.map(|key| (key, origin)))
 }
 
-fn candidate(
+pub(super) fn candidate(
     origin: Origin,
     depth: usize,
     role: StructuralRole,
