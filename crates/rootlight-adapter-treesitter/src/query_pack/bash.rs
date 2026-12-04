@@ -69,13 +69,48 @@ impl<'source> CaptureCache<'source> {
         name.kind() == "variable_name"
             && self.name(name).is_some()
             && name.parent().is_some_and(|expansion| {
-                expansion.kind() == "expansion"
-                    && expansion.named_child(0) == Some(name)
-                    && expansion
-                        .child_by_field_name("operator")
-                        .and_then(|operator| self.text(operator))
-                        .is_some_and(|operator| matches!(operator, "-" | ":-"))
+                self.default_expansion(expansion) && expansion.named_child(0) == Some(name)
             })
+    }
+
+    pub(super) fn default_parameter_fallback(
+        &self,
+        name: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        if !crate::bash_module_references::simple(name, self.source) {
+            return Ok(false);
+        }
+        let mut ancestor = name.parent().and_then(|expansion| expansion.parent());
+        while let Some(node) = ancestor {
+            cancel.check()?;
+            if self.default_expansion(node) {
+                // A fallback word can concatenate a parameter with literal text.
+                // Its written variable still has an independent reference site.
+                let mut enclosing = node.parent();
+                while let Some(parent) = enclosing {
+                    cancel.check()?;
+                    if parent.kind() == "heredoc_body" {
+                        return Ok(false);
+                    }
+                    enclosing = parent.parent();
+                }
+                return Ok(true);
+            }
+            if !matches!(node.kind(), "concatenation" | "string") {
+                return Ok(false);
+            }
+            ancestor = node.parent();
+        }
+        Ok(false)
+    }
+
+    fn default_expansion(&self, node: Node<'_>) -> bool {
+        node.kind() == "expansion"
+            && node
+                .child_by_field_name("operator")
+                .and_then(|operator| self.text(operator))
+                .is_some_and(|operator| matches!(operator, "-" | ":-"))
     }
 
     fn text(&self, node: Node<'_>) -> Option<&'source str> {

@@ -173,8 +173,9 @@ fn bash_standalone_assignments_write_their_exact_declared_variables() {
 #[test]
 fn bash_default_parameter_expansions_keep_both_written_unbound_reads() {
     let source = concat!(
-        "printf '%s' \"${selection:-$fallback}\"\n",
-        "printf '%s' '${selection:-$fallback}'\n",
+        "if [ ! -d \"${selection:-$fallback/cache}/tool\" ]; then\n",
+        "  printf '%s' '${selection:-$fallback/cache}'\n",
+        "fi\n",
     );
     let output = run(source);
     let document = output.document();

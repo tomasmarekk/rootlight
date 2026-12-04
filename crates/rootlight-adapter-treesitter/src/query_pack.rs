@@ -5351,11 +5351,20 @@ impl QueryPack {
                     } else if bash_reads.default_parameter(capture.node) {
                         Some("bash.unproven_module_reference")
                     } else {
-                        bash_module_references.syntax(
+                        let syntax = bash_module_references.syntax(
                             input.tree.root_node(),
                             capture.node,
                             input.cancellation,
-                        )?
+                        )?;
+                        if syntax.is_none()
+                            && complete_file_input
+                            && bash_reads
+                                .default_parameter_fallback(capture.node, input.cancellation)?
+                        {
+                            Some("bash.unproven_module_reference")
+                        } else {
+                            syntax
+                        }
                     };
                     if bash_module_references.exhausted() {
                         refusal = Some(IdentityRefusal::helper(RefusalOrigin::BashReads));
