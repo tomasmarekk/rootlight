@@ -43,6 +43,12 @@ fn python_from_import_call_witnesses_respect_written_shadowing() {
         "from supplier import render as apply\n",
         "def execute(value):\n",
         "    return apply(value)\n",
+        "class Job:\n",
+        "    initial = apply(5)\n",
+        "    def perform(self, value):\n",
+        "        return apply(value + 1)\n",
+        "results = [apply(item) for item in values]\n",
+        "alternatives = [apply(3) for apply in callbacks]\n",
         "def outer(apply):\n",
         "    def inner():\n",
         "        return apply(0)\n",
@@ -63,9 +69,13 @@ fn python_from_import_call_witnesses_respect_written_shadowing() {
     let OccurrenceTarget::Resolved { symbol: local } = declaration.target else {
         panic!("written import alias resolves to its lexical slot");
     };
-    for (expression, owner, is_import) in [
-        ("apply(value)", "execute", true),
-        ("apply(0)", "inner", false),
+    for (expression, owner, kind, is_import) in [
+        ("apply(value)", "execute", EntityKind::Function, true),
+        ("apply(5)", "Job", EntityKind::Class, true),
+        ("apply(value + 1)", "perform", EntityKind::Method, true),
+        ("apply(item)", "<listcomp>", EntityKind::Closure, true),
+        ("apply(3)", "<listcomp>", EntityKind::Closure, false),
+        ("apply(0)", "inner", EntityKind::Function, false),
     ] {
         let start = source.find(expression).unwrap() as u64;
         let sites: Vec<_> = document
@@ -87,7 +97,7 @@ fn python_from_import_call_witnesses_respect_written_shadowing() {
         assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
         assert!(document.entities.iter().any(|entity| {
             Some(entity.id) == site.enclosing
-                && entity.kind == EntityKind::Function
+                && entity.kind == kind
                 && entity.canonical_name == owner
         }));
         assert!(!document.relations.iter().any(|edge| {

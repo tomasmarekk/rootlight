@@ -204,7 +204,7 @@ impl FirstSliceProjectAnalyzer for SourceBackedPythonProjectAnalyzer {
         );
         let build_context = BuildContextIdentity::new(request.build_context());
         let config = content_hash(request.context_manifest());
-        let producer = ProducerIdentity::new("rootlight-python-project-test", "1.0.0", config)
+        let producer = ProducerIdentity::new("rootlight-project-semantics", "1.0.0", config)
             .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
         let analyzer = rootlight_adapters::SemanticProjectAnalyzer::new(
             SemanticProjectLanguage::Python,
@@ -253,7 +253,7 @@ fn python_supplemental_import_recovery_uses_the_retained_generation_quota() {
     let files = [
         (
             "consumer.py",
-            "from provider import compute\nresult = compute()\n",
+            "from provider import compute as alternate\nresult = alternate()\n",
         ),
         ("provider.py", "def compute():\n    return 3\n"),
     ];
@@ -323,6 +323,28 @@ fn python_supplemental_import_recovery_uses_the_retained_generation_quota() {
         retained_alias.target,
         OccurrenceTarget::Unresolved { .. }
     ));
+    let unresolved_call = |document: &rootlight_ir::NormalizedIrDocument| {
+        document
+            .occurrences
+            .iter()
+            .find(|site| site.syntax_kind == "python.from_import_call.call")
+            .expect("written imported call")
+            .target
+            .clone()
+    };
+    let resolve = |document| {
+        apply_bounded_resolution(
+            document,
+            ResolutionLimits::default(),
+            ResolverFactContext::new(content_hash(b"python-from-import-partition")),
+            &deadline(),
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        unresolved_call(&resolve(retained.clone())),
+        OccurrenceTarget::Unresolved { .. }
+    ));
     let captured = supplemental_module_occurrences::capture(
         &supplemental,
         supplemental_module_occurrences::RecoveryScope::Ordinary,
@@ -371,6 +393,23 @@ fn python_supplemental_import_recovery_uses_the_retained_generation_quota() {
             .count(),
         1
     );
+    let resolved = resolve(retained.clone());
+    let site = resolved
+        .occurrences
+        .iter()
+        .find(|site| site.syntax_kind == "python.from_import_call.call")
+        .expect("written imported call after the partial project is merged");
+    assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+    let edges: Vec<_> = resolved
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&site.source)
+        })
+        .collect();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].object, RelationEndpoint::Entity(target));
 }
 
 fn assert_python_local_read_targets(

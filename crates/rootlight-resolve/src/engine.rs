@@ -4,6 +4,7 @@
 //! threshold; tied or weaker evidence remains an explicit candidate set.
 
 mod markdown;
+mod python_imports;
 
 use std::{
     cmp::{Ordering, Reverse},
@@ -236,6 +237,10 @@ impl ResolutionEngine {
         work: &mut ResolutionWorkBudget,
         cancellation: &Cancellation,
     ) -> Result<ResolutionDecision, ResolutionError> {
+        if let Some(&symbol) = index.python_import_calls.get(&occurrence.id) {
+            work.consume()?;
+            return python_imports::decision(occurrence, symbol);
+        }
         if let Some(target) = index.markdown.target(occurrence, index) {
             work.consume()?;
             return markdown::decision(occurrence, target);
@@ -1070,6 +1075,9 @@ impl ResolutionMemo {
         work: &mut ResolutionWorkBudget,
         cancellation: &Cancellation,
     ) -> Result<ResolutionDecision, ResolutionError> {
+        if index.python_import_calls.contains_key(&occurrence.id) {
+            return engine.resolve_occurrence(occurrence, index, work, cancellation);
+        }
         work.consume()?;
         if let Some(key) = ResolutionContextKey::for_occurrence(occurrence, index)
             && self.repeated.contains(&key)
@@ -1159,6 +1167,7 @@ impl Default for ResolutionEngine {
 
 pub(crate) struct CandidateIndex<'a> {
     markdown: markdown::Documents<'a>,
+    python_import_calls: BTreeMap<FactId, SymbolId>,
     pub(crate) classic: crate::classic::ClassicIndex<'a>,
     pub(crate) groovy: crate::groovy::GroovyIndex<'a>,
     pub(crate) perl: crate::perl::PerlIndex<'a>,
@@ -1414,6 +1423,13 @@ impl<'a> CandidateIndex<'a> {
             cxx_calls: Vec::new(),
             by_name_hash,
             markdown,
+            python_import_calls: python_imports::targets(
+                occurrence_records,
+                &entities,
+                &files,
+                &provenance,
+                cancellation,
+            )?,
             javascript_by_scope,
             entities,
             files,
@@ -1661,6 +1677,9 @@ impl<'a> CandidateIndex<'a> {
         occurrence: &OccurrenceRecord,
         mode: ResolutionWorkMode,
     ) -> Result<Option<usize>, ResolutionError> {
+        if self.python_import_calls.contains_key(&occurrence.id) {
+            return Ok(Some(1));
+        }
         if self.markdown.target(occurrence, self).is_some() {
             return Ok(Some(1));
         }

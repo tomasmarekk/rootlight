@@ -2618,7 +2618,7 @@ impl<'source> CaptureCache<'source> {
         let Some(scope) = self.conditional_scope.take() else {
             return Ok(false);
         };
-        let binding = scope.visible_from_import(self, node, cancel);
+        let binding = scope.visible_from_import(self, root, node, cancel);
         self.conditional_scope = Some(scope);
         let Some(start) = binding? else {
             return Ok(false);

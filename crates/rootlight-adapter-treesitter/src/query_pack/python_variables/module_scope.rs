@@ -164,6 +164,7 @@ impl ModuleBindings {
     pub(super) fn visible_from_import(
         &self,
         cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
         site: Node<'_>,
         cancel: &Cancellation,
     ) -> Result<Option<usize>, AdapterError> {
@@ -177,21 +178,11 @@ impl ModuleBindings {
         }) else {
             return Ok(None);
         };
-        let mut current = match cache.evaluation_scope_with_headers(site, true, cancel)? {
-            Some(EvaluationScope::Module) => return Ok(Some(binding.name_start)),
-            Some(EvaluationScope::Function(function)) => Some(function),
-            Some(EvaluationScope::Comprehension(_)) | None => return Ok(None),
-        };
-        while let Some(scope) = current {
+        let mut current = site;
+        let mut skips_class_namespace = false;
+        let mut in_for_iterable = false;
+        while let Some(scope) = current.parent() {
             if !cache.step(cancel)? {
-                return Ok(None);
-            }
-            if scope.kind() == "function_definition"
-                && !self
-                    .function_locals
-                    .get(&scope.id())
-                    .is_some_and(|locals| !locals.unknown && !locals.names.contains(&key))
-            {
                 return Ok(None);
             }
             if matches!(scope.kind(), "class_definition" | "function_definition")
@@ -204,9 +195,59 @@ impl ModuleBindings {
             {
                 return Ok(None);
             }
-            current = scope.parent();
+            let body = scope.child_by_field_name("body") == Some(current);
+            match scope.kind() {
+                "module" => return Ok(Some(binding.name_start)),
+                "function_definition" if body => {
+                    cache.cache_locals(root, scope, cancel)?;
+                    if !cache
+                        .local_functions
+                        .get(&scope.id())
+                        .and_then(Option::as_ref)
+                        .is_some_and(|locals| locals.proof.can_read_original_binding(key))
+                    {
+                        return Ok(None);
+                    }
+                    skips_class_namespace = true;
+                }
+                "class_definition" if body && !skips_class_namespace => {
+                    if scope.child_by_field_name("superclasses").is_some()
+                        || !Self::copied_scope(cache, scope, cancel)?.can_read_original_binding(key)
+                    {
+                        return Ok(None);
+                    }
+                }
+                "lambda" if body => return Ok(None),
+                "type" | "type_alias_statement" | "type_parameter" => return Ok(None),
+                "list_comprehension"
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression"
+                    if !in_for_iterable
+                        || !super::super::python_written_effects::first_comprehension_clause(
+                            scope,
+                            current,
+                            || cache.step(cancel),
+                        )? =>
+                {
+                    cache.cache_comprehension(root, scope, cancel)?;
+                    if !cache
+                        .comprehensions
+                        .get(&scope.id())
+                        .and_then(Option::as_ref)
+                        .is_some_and(|names| !names.contains_key(&key))
+                    {
+                        return Ok(None);
+                    }
+                    skips_class_namespace = true;
+                }
+                _ => {}
+            }
+            in_for_iterable = scope.kind() == "for_in_clause"
+                && scope.child_by_field_name("right") == Some(current);
+            current = scope;
         }
-        Ok(Some(binding.name_start))
+        Ok(None)
     }
 
     /// Certify the module binding visible to one bare callee, without claiming dispatch.

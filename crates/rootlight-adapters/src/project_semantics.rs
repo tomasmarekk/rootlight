@@ -3067,6 +3067,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let mut python_base_owners = BTreeMap::<SourceSpan, u64>::new();
             let mut python_base_import_markers = BTreeMap::<u64, Option<SourceSpan>>::new();
             let mut python_call_import_markers = BTreeMap::<u64, Option<SourceSpan>>::new();
+            let mut python_import_statements = BTreeMap::<u64, SourceSpan>::new();
             let mut python_from_calls = Vec::new();
             let python_plain_classes = ordered_facts
                 .iter()
@@ -3087,6 +3088,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         .or_insert(Some(fact.span()));
                 }
                 if self.analyzer.language == SemanticProjectLanguage::Python {
+                    if fact.kind() == SyntaxFactKind::Import
+                        && fact.syntax_kind().as_str() == "python.import.import"
+                    {
+                        python_import_statements.insert(fact.span().start_byte(), fact.span());
+                    }
                     if fact.kind() == SyntaxFactKind::Signature
                         && fact.syntax_kind().as_str() == "python.from_import_target.signature"
                     {
@@ -3622,7 +3628,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         | "python.rebound_local_variable.declaration"
                         | "python.doctest_function.declaration"
                         | "python.doctest_variable.declaration"
-                );
+                ) || declaration.syntax_kind().as_str()
+                    == "python.module_context_variable.declaration"
+                    && python_import_statements
+                        .range(..=declaration.span().start_byte())
+                        .next_back()
+                        .is_some_and(|(_, import)| contains_span(*import, declaration.span()));
                 let anonymous =
                     declaration.syntax_kind().as_str() == "rust.anonymous_function.declaration";
                 let doctest_namespace =
