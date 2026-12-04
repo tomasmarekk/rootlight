@@ -314,6 +314,8 @@ mod tests {
                 name: "Local".to_owned(),
                 header: String::new(),
                 typescript_bases: vec![],
+                python_bases: vec![],
+                python_plain_class: false,
                 signature: String::new(),
                 identity_discriminator: None,
                 kind: EntityKind::TypeAlias,

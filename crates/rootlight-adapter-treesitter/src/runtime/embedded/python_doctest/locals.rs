@@ -16,6 +16,7 @@ struct Binding {
     name: Origin,
     callable: bool,
     depth: usize,
+    writes: usize,
 }
 
 struct Use {
@@ -28,6 +29,7 @@ struct Use {
 pub(super) struct Locals {
     first_example: Option<usize>,
     bindings: HashMap<NameKey, Binding>,
+    updates: Vec<Use>,
     uses: Vec<Use>,
 }
 
@@ -116,11 +118,25 @@ impl Locals {
         self.bindings
             .try_reserve(1)
             .map_err(|_| SinkError::AllocationFailed)?;
-        self.bindings.entry(key).or_insert(Binding {
+        let binding = self.bindings.entry(key).or_insert(Binding {
             name,
             callable,
             depth,
+            writes: 0,
         });
+        if !callable {
+            binding.writes = binding.writes.saturating_add(1);
+            if binding.name.start != name.start {
+                self.updates
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                self.updates.push(Use {
+                    key,
+                    site: name,
+                    depth: depth + 1,
+                });
+            }
+        }
         Ok(())
     }
 
@@ -135,7 +151,10 @@ impl Locals {
     ) -> Result<(), AdapterError> {
         let calls_end = candidates.len();
         let mut bindings = self.bindings;
-        bindings.retain(|key, _| changed.written_once(*key));
+        bindings.retain(|key, binding| {
+            let count = if binding.callable { 1 } else { binding.writes };
+            changed.has_written_count(*key, count)
+        });
         let Some(first) = self.first_example else {
             return Ok(());
         };
@@ -148,6 +167,7 @@ impl Locals {
             .len()
             .saturating_mul(3)
             .saturating_add(bindings.len().saturating_mul(3))
+            .saturating_add(self.updates.len().saturating_mul(2))
             .saturating_add(2);
         try_reserve_cancellable(
             candidates,
@@ -204,6 +224,32 @@ impl Locals {
                     "python.doctest_write",
                 ));
             }
+        }
+        for update in self.updates {
+            cancellation.check()?;
+            let Some(binding) = bindings
+                .get(&update.key)
+                .filter(|binding| !binding.callable && binding.name.end <= update.site.start)
+            else {
+                continue;
+            };
+            candidates.extend([
+                candidate(
+                    update.site,
+                    update.depth,
+                    StructuralRole::Reference,
+                    "python.doctest_repeated_write",
+                ),
+                candidate(
+                    Origin {
+                        start: binding.name.start,
+                        end: update.site.end,
+                    },
+                    update.depth,
+                    StructuralRole::Signature,
+                    "python.scope_target_before",
+                ),
+            ]);
         }
         for usage in self.uses {
             cancellation.check()?;

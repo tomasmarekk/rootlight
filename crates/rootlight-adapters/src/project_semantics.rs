@@ -1498,6 +1498,7 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
             || TypeScriptHeritageBase::from_fact(fact).is_some()
             || is_python_class_base(fact)
             || is_python_class_base_import(fact)
+            || is_python_plain_class(fact)
             || rootlight_adapter_sdk::is_typescript_signature_parameter_metadata(fact)
             || is_typescript_parameter_field_owner_metadata(fact)
             || ecmascript::source_shapes::is_metadata(fact)
@@ -2041,6 +2042,7 @@ struct DeclarationDraft {
     header: String,
     typescript_bases: Vec<TypeScriptHeritageBase>,
     python_bases: Vec<SourceSpan>,
+    python_plain_class: bool,
     signature: String,
     identity_discriminator: Option<Vec<u8>>,
     kind: EntityKind,
@@ -2088,6 +2090,11 @@ fn is_python_class_base(fact: &SyntaxFact) -> bool {
 fn is_python_class_base_import(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Signature
         && fact.syntax_kind().as_str() == "python.class_base_import_target.signature"
+}
+
+fn is_python_plain_class(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && fact.syntax_kind().as_str() == "python.plain_class.signature"
 }
 
 impl TypeScriptHeritageBase {
@@ -2377,6 +2384,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     python_formal_targets: PythonScopedTargets,
     python_scope_targets: BTreeMap<(SourceSpan, OccurrenceRole), u64>,
     python_class_base_imports: BTreeMap<SourceSpan, SourceSpan>,
+    python_plain_classes: BTreeSet<SymbolId>,
     occurrences: Vec<OccurrenceDraft>,
     module_by_file: BTreeMap<FileId, SymbolId>,
     path_by_file: BTreeMap<FileId, String>,
@@ -2481,6 +2489,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             python_formal_targets: BTreeMap::new(),
             python_scope_targets: BTreeMap::new(),
             python_class_base_imports: BTreeMap::new(),
+            python_plain_classes: BTreeSet::new(),
             occurrences: Vec::new(),
             module_by_file: BTreeMap::new(),
             path_by_file: BTreeMap::new(),
@@ -3039,6 +3048,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let mut python_bases = BTreeMap::<u64, Vec<SourceSpan>>::new();
             let mut python_base_owners = BTreeMap::<SourceSpan, u64>::new();
             let mut python_base_import_markers = BTreeMap::<u64, Option<SourceSpan>>::new();
+            let python_plain_classes = ordered_facts
+                .iter()
+                .filter(|fact| is_python_plain_class(fact))
+                .map(|fact| fact.span())
+                .collect::<BTreeSet<_>>();
             let mut rust_impl_captures = BTreeMap::<u64, RustImplCaptures<'_>>::new();
             for fact in &ordered_facts {
                 let parent_declaration = fact
@@ -4339,6 +4353,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             python_bases: python_bases
                                 .remove(&declaration.local_id())
                                 .unwrap_or_default(),
+                            python_plain_class: python_plain_classes.contains(&declaration.span()),
                             signature,
                             identity_discriminator,
                             kind,
@@ -5750,6 +5765,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             }
             if draft.python_local {
                 self.python_local_symbols.insert(symbol);
+            }
+            if draft.python_plain_class {
+                self.python_plain_classes.insert(symbol);
             }
             if self.analyzer.language == SemanticProjectLanguage::Python
                 && draft.parent_declaration.is_none()
@@ -7356,11 +7374,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         })
                     })
                 });
-            let confirmed = if local.is_some() {
+            let origin = if local.is_some() {
                 local
             } else {
                 self.python_class_base_import_target(span, written, definitions, import_targets)?
             };
+            let confirmed = origin.filter(|symbol| self.python_plain_classes.contains(symbol));
             let mut occurrence = OccurrenceRecord {
                 id: FactId::from_bytes([0; 20]),
                 repository: source.repository(),
@@ -13830,6 +13849,7 @@ mod typescript_method_parameter_owner_tests {
                 header: String::new(),
                 typescript_bases: vec![],
                 python_bases: vec![],
+                python_plain_class: false,
                 signature: String::new(),
                 identity_discriminator: None,
                 kind,

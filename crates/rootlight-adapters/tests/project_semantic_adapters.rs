@@ -2044,6 +2044,37 @@ fn python_symbol_identity_matches_structural_and_project_analysis() {
 }
 
 #[test]
+fn python_base_expressions_do_not_split_class_or_child_symbol_ids() {
+    let fixture = ProjectFixture::new(
+        ["shapes.py", "storage.py"],
+        [
+            "class Interface:\n    pass\n",
+            concat!(
+                "from shapes import Interface as Parent\n",
+                "class Collection(Parent):\n",
+                "    def formatted(self):\n",
+                "        return ','.join(str(item) for item in self.items)\n",
+                "class Entries(Source[Key, Value]):\n",
+                "    def values(self):\n",
+                "        return list(self.entries)\n",
+            ),
+        ],
+        SemanticProjectLanguage::Python,
+    );
+    assert_real_parser_symbol_identity(
+        &fixture,
+        "python",
+        &[
+            (EntityKind::Class, "Collection"),
+            (EntityKind::Class, "Entries"),
+            (EntityKind::Method, "formatted"),
+            (EntityKind::Method, "values"),
+            (EntityKind::Closure, "<genexpr>"),
+        ],
+    );
+}
+
+#[test]
 fn python_body_effects_do_not_split_written_callable_ids() {
     for (name, value) in [("combine", "part"), ("aggregate", "sample")] {
         let source = format!(
@@ -8659,6 +8690,129 @@ fn python_project_keeps_doctest_bindings_in_the_written_transcript() {
         outside.target,
         OccurrenceTarget::Unresolved { .. }
     ));
+}
+
+#[test]
+fn python_repeated_doctest_assignments_share_one_authored_slot() {
+    let source = concat!(
+        "value = 42\n",
+        "def illustrate():\n",
+        "    \"\"\"\n",
+        "    >>> value = 2\n",
+        "    >>> value = value + 1\n",
+        "    >>> value\n",
+        "    3\n",
+        "    >>> unstable = 2\n",
+        "    >>> if condition:\n",
+        "    ...     unstable = 4\n",
+        "    >>> unstable\n",
+        "    \"\"\"\n",
+        "def separately():\n",
+        "    \"\"\"\n",
+        "    >>> value = 4\n",
+        "    >>> value\n",
+        "    4\n",
+        "    \"\"\"\n",
+    );
+    let project = ProjectFixture::new(["example.py"], [source], SemanticProjectLanguage::Python);
+    let output = analyze_with_real_parser(&project);
+    let document = output.document();
+    let file = project.sources[0].span().file();
+    let at = |pattern, prefix: &str, name: &str| {
+        let start = source.find(pattern).unwrap() + prefix.len();
+        let geometry = span(file, start, start + name.len());
+        document
+            .occurrences
+            .iter()
+            .filter(move |site| site.source.span() == geometry)
+    };
+    let first = at(">>> value = 2", ">>> ", "value").collect::<Vec<_>>();
+    assert_eq!(first.len(), 2, "one definition and first write");
+    let written = first
+        .iter()
+        .find(|site| site.role == OccurrenceRole::Definition)
+        .unwrap();
+    let OccurrenceTarget::Resolved { symbol } = written.target else {
+        panic!("initial written definition should resolve");
+    };
+    let binding = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == symbol)
+        .unwrap();
+    let Some(rootlight_ir::ContainerRef::Entity(owner)) = binding.container else {
+        panic!("the written slot belongs to its transcript");
+    };
+    assert!(
+        document
+            .entities
+            .iter()
+            .any(|entity| entity.id == owner && entity.kind == EntityKind::Namespace)
+    );
+    for (pattern, prefix, roles) in [
+        (">>> value = 2", ">>> ", &[OccurrenceRole::Write][..]),
+        (">>> value = value", ">>> ", &[OccurrenceRole::Write][..]),
+        (
+            ">>> value = value",
+            ">>> value = ",
+            &[OccurrenceRole::Read, OccurrenceRole::Reference][..],
+        ),
+        (
+            ">>> value\n    3",
+            ">>> ",
+            &[OccurrenceRole::Read, OccurrenceRole::Reference][..],
+        ),
+    ] {
+        let mut occurrences = at(pattern, prefix, "value")
+            .filter(|site| pattern != ">>> value = 2" || site.role != OccurrenceRole::Definition)
+            .collect::<Vec<_>>();
+        assert_eq!(occurrences.len(), roles.len(), "{pattern} after {prefix}");
+        for role in roles {
+            let index = occurrences
+                .iter()
+                .position(|site| site.role == *role)
+                .unwrap();
+            let site = occurrences.swap_remove(index);
+            assert_eq!(site.enclosing, Some(owner));
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+            let (subject, predicate) = match role {
+                OccurrenceRole::Write => (
+                    RelationEndpoint::Occurrence(site.id),
+                    RelationPredicate::Writes,
+                ),
+                OccurrenceRole::Read => (RelationEndpoint::Entity(owner), RelationPredicate::Reads),
+                OccurrenceRole::Reference => (
+                    RelationEndpoint::Occurrence(site.id),
+                    RelationPredicate::RefersTo,
+                ),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                document
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.subject == subject
+                            && edge.predicate == predicate
+                            && edge.object == RelationEndpoint::Entity(symbol)
+                            && edge.evidence.source.as_ref() == Some(&site.source)
+                    })
+                    .count(),
+                1
+            );
+        }
+    }
+    assert!(
+        at(">>> unstable\n", ">>> ", "unstable")
+            .all(|site| { matches!(site.target, OccurrenceTarget::Unresolved { .. }) })
+    );
+    let separate = at(">>> value\n    4", ">>> ", "value")
+        .find(|site| site.role == OccurrenceRole::Read)
+        .unwrap();
+    assert_ne!(separate.enclosing, Some(owner));
+    assert!(
+        matches!(separate.target, OccurrenceTarget::Resolved { symbol: other } if other != symbol)
+    );
 }
 
 #[test]

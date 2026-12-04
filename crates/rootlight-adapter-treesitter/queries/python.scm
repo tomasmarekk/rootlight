@@ -62,6 +62,7 @@
 
 (function_definition body: (block) @scope_type)
 (class_definition body: (block) @scope_type)
+(module (class_definition) @signature)
 (class_definition superclasses: (argument_list
   [(expression) (list_splat) (parenthesized_expression)] @signature))
 (lambda body: (_) @scope_type)

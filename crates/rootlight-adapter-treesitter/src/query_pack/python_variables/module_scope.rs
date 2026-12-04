@@ -72,6 +72,7 @@ struct WrittenCallable {
     name_start: usize,
     declaration_end: usize,
     generic: bool,
+    decorated_class: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -132,6 +133,13 @@ impl ModuleBindings {
         self.complete && !self.unknown && self.bindings.get(&key) == Some(&1)
     }
 
+    pub(super) fn has_written_count(&self, key: NameKey, writes: usize) -> bool {
+        self.complete
+            && !self.unknown
+            && u8::try_from(writes)
+                .is_ok_and(|count| count != u8::MAX && self.bindings.get(&key) == Some(&count))
+    }
+
     pub(super) fn confirms_no_nonlocal_write(&self, key: NameKey) -> bool {
         self.complete && !self.unknown && !self.nonlocal_writes.contains(&key)
     }
@@ -163,17 +171,17 @@ impl ModuleBindings {
         } else {
             self.unique_written_name(key)
         };
-        let Some(callable) = self
-            .callables
-            .get(&key)
-            .filter(|callable| unique && (for_call || !callable.generic))
-        else {
+        let in_class_base = !for_call && super::super::python_class_base_argument(site);
+        let Some(callable) = self.callables.get(&key).filter(|callable| {
+            unique
+                && (for_call || !callable.generic || in_class_base)
+                && (!callable.decorated_class || in_class_base)
+        }) else {
             return Ok(None);
         };
         let owner = if for_call {
             Self::owner(cache, site, Target::Ordinary, cancel)?
         } else {
-            let in_class_base = super::super::python_class_base_argument(site);
             match cache.evaluation_scope_with_headers(site, in_class_base, cancel)? {
                 Some(EvaluationScope::Module) => Some(Owner::Module),
                 Some(EvaluationScope::Function(function)) => Some(Owner::Local(function.id())),
@@ -329,7 +337,11 @@ impl ModuleBindings {
     }
 
     pub(super) fn knows_callable(&self, key: NameKey) -> bool {
-        self.is_unique(key) && self.callables.contains_key(&key)
+        self.is_unique(key)
+            && self
+                .callables
+                .get(&key)
+                .is_some_and(|callable| !callable.decorated_class)
     }
 
     pub(super) fn can_read_original_binding(&self, key: NameKey) -> bool {
@@ -370,10 +382,7 @@ impl ModuleBindings {
         self.unknown |= incoming.unknown;
         for (key, count) in incoming.bindings {
             cancel.check()?;
-            self.record_binding(key)?;
-            if count > 1 {
-                self.record_binding(key)?;
-            }
+            self.record_binding_count(key, count)?;
         }
         Ok(())
     }
@@ -929,11 +938,16 @@ impl ModuleBindings {
     }
 
     fn record_binding(&mut self, key: NameKey) -> Result<(), AdapterError> {
+        self.record_binding_count(key, 1)
+    }
+
+    fn record_binding_count(&mut self, key: NameKey, added: u8) -> Result<(), AdapterError> {
         self.bindings
             .try_reserve(1)
             .map_err(|_| SinkError::AllocationFailed)?;
         let count = self.bindings.entry(key).or_default();
-        *count = count.saturating_add(1).min(2);
+        let maximum = if self.copied_namespace { u8::MAX } else { 2 };
+        *count = count.saturating_add(added).min(maximum);
         Ok(())
     }
 
@@ -985,7 +999,10 @@ impl ModuleBindings {
         {
             return Ok(());
         }
-        if !decorated && let Some(key) = cache.key(name, cancel)? {
+        let decorated_class = decorated && declaration.kind() == "class_definition";
+        if (!decorated || decorated_class)
+            && let Some(key) = cache.key(name, cancel)?
+        {
             self.callables
                 .try_reserve(1)
                 .map_err(|_| SinkError::AllocationFailed)?;
@@ -995,6 +1012,7 @@ impl ModuleBindings {
                     name_start: name.start_byte(),
                     declaration_end: declaration.end_byte(),
                     generic: declaration.child_by_field_name("type_parameters").is_some(),
+                    decorated_class,
                 },
             );
         }

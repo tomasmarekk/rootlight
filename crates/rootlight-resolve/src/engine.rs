@@ -2552,6 +2552,8 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.doctest_reference.reference"
             | "python.doctest_value_read.reference"
             | "python.doctest_write.reference"
+            | "python.doctest_repeated_write.reference"
+            | "python.class_base.inheritance_use"
             | "python.type_parameter_use.reference"
             | "python.type_parameter_value.reference"
             | "python.type_parameter_value_read.reference"
@@ -4658,6 +4660,14 @@ mod python_parameter_source_tests {
             ),
             ("python.doctest_value_read.reference", OccurrenceRole::Read),
             ("python.doctest_write.reference", OccurrenceRole::Write),
+            (
+                "python.doctest_repeated_write.reference",
+                OccurrenceRole::Write,
+            ),
+            (
+                "python.class_base.inheritance_use",
+                OccurrenceRole::InheritanceUse,
+            ),
             (
                 "python.type_parameter_use.reference",
                 OccurrenceRole::TypeUse,

@@ -444,6 +444,88 @@ fn python_class_base_imports_require_the_written_binding_to_be_available() {
 }
 
 #[test]
+fn python_decorated_bases_retain_lexical_origins_without_runtime_inheritance() {
+    let main = concat!(
+        "from provider import Decorated as Imported\n",
+        "def transform(cls):\n",
+        "    return cls\n",
+        "@transform\n",
+        "class Written:\n",
+        "    pass\n",
+        "class LocalChild(Written):\n",
+        "    pass\n",
+        "class ImportedChild(Imported):\n",
+        "    pass\n",
+    );
+    let provider = concat!(
+        "class Alternative:\n",
+        "    pass\n",
+        "def replace(cls):\n",
+        "    return Alternative\n",
+        "@replace\n",
+        "class Decorated:\n",
+        "    pass\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["main.py", "provider.py"],
+        [main, provider],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.sources[0].span().file();
+    let module = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Module
+                && entity.evidence.source.as_ref().unwrap().span().file() == file
+        })
+        .unwrap();
+    for (header, written, target_name) in [
+        ("LocalChild(", "Written", "Written"),
+        ("ImportedChild(", "Imported", "Decorated"),
+    ] {
+        let start = main.find(header).unwrap() + header.len();
+        let geometry = span(file, start, start + written.len());
+        let target = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == target_name)
+            .unwrap();
+        for role in [
+            OccurrenceRole::Read,
+            OccurrenceRole::Reference,
+            OccurrenceRole::InheritanceUse,
+        ] {
+            let sites = document
+                .occurrences
+                .iter()
+                .filter(|site| site.source.span() == geometry && site.role == role)
+                .collect::<Vec<_>>();
+            let [site] = sites.as_slice() else {
+                panic!("expected one {role:?} for {header}");
+            };
+            assert_eq!(site.enclosing, Some(module.id));
+            if role == OccurrenceRole::InheritanceUse {
+                assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            } else {
+                assert_eq!(
+                    site.target,
+                    OccurrenceTarget::Resolved { symbol: target.id }
+                );
+            }
+        }
+    }
+    assert!(
+        !document
+            .relations
+            .iter()
+            .any(|edge| edge.predicate == RelationPredicate::Extends)
+    );
+}
+
+#[test]
 fn java_generic_bounds_do_not_replace_the_declared_base() {
     let source = concat!(
         "class Constraint {}\n",

@@ -105,8 +105,8 @@ impl PythonDoctestNamespace {
         })
     }
 
-    pub(crate) fn written_once(&self, key: NameKey) -> bool {
-        self.0.unique_written_name(key)
+    pub(crate) fn has_written_count(&self, key: NameKey, writes: usize) -> bool {
+        self.0.has_written_count(key, writes)
     }
 
     pub(crate) fn knows_callable(

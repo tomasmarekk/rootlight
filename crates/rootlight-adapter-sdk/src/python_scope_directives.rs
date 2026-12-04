@@ -42,6 +42,7 @@ const RECEIVER_FIELD_INITIAL_WRITE: &str = "python.receiver_field_initial_write.
 const DOCTEST_NAME: &str = "python.doctest_binding_name.definition";
 const DOCTEST_FUNCTION: &str = "python.doctest_function.declaration";
 const DOCTEST_VARIABLE: &str = "python.doctest_variable.declaration";
+const DOCTEST_REPEATED_WRITE: &str = "python.doctest_repeated_write.reference";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -121,7 +122,7 @@ pub fn python_doctest_binding_role(label: &str) -> Option<OccurrenceRole> {
     match label {
         "python.doctest_reference.reference" => Some(OccurrenceRole::Reference),
         "python.doctest_value_read.reference" => Some(OccurrenceRole::Read),
-        "python.doctest_write.reference" => Some(OccurrenceRole::Write),
+        "python.doctest_write.reference" | DOCTEST_REPEATED_WRITE => Some(OccurrenceRole::Write),
         "python.doctest_local_callee.call" => Some(OccurrenceRole::CallSite),
         _ => None,
     }
@@ -540,7 +541,7 @@ fn scope_targets<'src>(
         }
         let span = fact.span();
         let binding = if label == RECEIVER_FIELD_INITIAL_WRITE
-            || doctest == Some(OccurrenceRole::Write)
+            || (doctest == Some(OccurrenceRole::Write) && label != DOCTEST_REPEATED_WRITE)
             || (label != REPEATED_UPDATE
                 && comprehension.or(function_binding).or(module_binding)
                     == Some(OccurrenceRole::Write))
@@ -556,7 +557,9 @@ fn scope_targets<'src>(
             let Some(binding) = definition_span(marker, span) else {
                 continue;
             };
-            if label == REPEATED_UPDATE && binding.end_byte() > span.start_byte() {
+            if matches!(label, REPEATED_UPDATE | DOCTEST_REPEATED_WRITE)
+                && binding.end_byte() > span.start_byte()
+            {
                 continue;
             }
             binding

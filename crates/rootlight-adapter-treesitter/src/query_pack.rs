@@ -6291,6 +6291,24 @@ fn candidate_for_capture(
         {
             "python.class_base"
         }
+        StructuralRole::Signature
+            if family == GrammarFamily::Python && capture.node.kind() == "class_definition" =>
+        {
+            let custom_class = capture
+                .node
+                .child_by_field_name("superclasses")
+                .is_some_and(|bases| {
+                    let mut cursor = bases.walk();
+                    bases
+                        .named_children(&mut cursor)
+                        .any(|base| base.kind() == "keyword_argument")
+                });
+            if custom_class {
+                "python.class_with_keywords"
+            } else {
+                "python.plain_class"
+            }
+        }
         StructuralRole::ScopeType if family == GrammarFamily::Python => {
             match capture.node.parent().map(|node| node.kind()) {
                 Some("function_definition") => "python.function_body",
@@ -7066,7 +7084,7 @@ fn candidate_for_capture(
         end,
         role,
         syntax,
-        required: false,
+        required: matches!(syntax, "python.plain_class" | "python.class_base"),
         native_depth: capture_depth,
     })
 }

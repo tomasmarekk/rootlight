@@ -2535,7 +2535,7 @@ fn python_doctest_written_bindings_remain_inside_their_transcript() {
         !document
             .entities
             .iter()
-            .any(|entity| { matches!(entity.canonical_name.as_str(), "parked" | "replaced") })
+            .any(|entity| entity.canonical_name == "parked")
     );
     let module_declaration = source.find("def transform").unwrap() + "def ".len();
     let example_declaration = source.find(">>> def transform").unwrap() + ">>> def ".len();
@@ -2609,6 +2609,31 @@ fn python_doctest_written_bindings_remain_inside_their_transcript() {
         };
         assert_eq!(site.enclosing, Some(namespace.id));
         assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: variable });
+    }
+    let first = source.find(">>> replaced = 1").unwrap() + ">>> ".len();
+    let second = source.find(">>> replaced = 2").unwrap() + ">>> ".len();
+    let later = source.find(">>> replaced\n").unwrap() + ">>> ".len();
+    let width = "replaced".len();
+    let repeated = definition_of_kind(
+        document,
+        "replaced",
+        first as u64,
+        (first + width) as u64,
+        EntityKind::Variable,
+    );
+    assert!(at(second, width, OccurrenceRole::Definition).is_empty());
+    for (start, role) in [
+        (first, OccurrenceRole::Write),
+        (second, OccurrenceRole::Write),
+        (later, OccurrenceRole::Read),
+        (later, OccurrenceRole::Reference),
+    ] {
+        let rows = at(start, width, role);
+        let [site] = rows.as_slice() else {
+            panic!("expected one {role:?} for the reassigned variable at {start}");
+        };
+        assert_eq!(site.enclosing, Some(namespace.id));
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: repeated });
     }
     let local_call = source.find(">>> result = transform").unwrap() + ">>> result = ".len();
     let independent_call = source.find(">>> transform()").unwrap() + ">>> ".len();
