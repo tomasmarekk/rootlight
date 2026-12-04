@@ -211,7 +211,7 @@ impl Fixture {
         }
     }
 
-    fn resolve(&self) -> Option<SymbolId> {
+    fn resolve(&self) -> Option<(SymbolId, SymbolId)> {
         let cancel = Cancellation::new();
         let mut targets = Targets::new(
             &self.text,
@@ -238,7 +238,13 @@ fn current_source_reparse_accepts_only_the_exact_native_assignment_and_owner_joi
     let fixture = Fixture::new(
         b"OWNED=value\nif [[ -n \"$OWNED\" ]]; then printf '%s' \"$OWNED\" 1>&2; fi\n",
     );
-    assert_eq!(fixture.resolve(), Some(fixture.entities[&4].record.id));
+    assert_eq!(
+        fixture.resolve(),
+        Some((
+            fixture.entities[&4].record.id,
+            fixture.entities[&2].record.id,
+        ))
+    );
     for change in 0..8 {
         let mut changed = Fixture::new(&fixture.text);
         match change {
