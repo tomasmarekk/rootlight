@@ -1474,11 +1474,23 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
         .iter()
         .map(|fact| (fact.local_id(), fact))
         .collect::<BTreeMap<_, _>>();
+    let has_doctest_scope = facts.iter().any(|fact| {
+        fact.kind() == SyntaxFactKind::Declaration
+            && fact.syntax_kind().as_str() == "python.doctest_namespace.declaration"
+    });
     let mut selected = BTreeSet::new();
     for fact in facts.iter().filter(|fact| {
         structural_entity_kind(fact).is_some()
             || is_definition_fact(fact)
             || is_symbol_signature_fact(fact)
+            || (has_doctest_scope
+                && fact.kind() == SyntaxFactKind::Signature
+                && matches!(
+                    fact.syntax_kind().as_str(),
+                    "python.doctest_body.scope_type"
+                        | "python.function_body.scope_type"
+                        | "python.class_body.scope_type"
+                ))
             || TypeScriptHeritageBase::from_fact(fact).is_some()
             || rootlight_adapter_sdk::is_typescript_signature_parameter_metadata(fact)
             || is_typescript_parameter_field_owner_metadata(fact)
@@ -4305,7 +4317,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                         .unwrap_or_default(),
                                     name,
                                 ),
-                            synthetic: anonymous || computed_method.is_some(),
+                            synthetic: anonymous || doctest_namespace || computed_method.is_some(),
                             computed_method: computed_method.as_ref().map(|method| {
                                 ComputedMethodDraft {
                                     name: method.name,
@@ -12866,6 +12878,111 @@ mod python_parameter_metadata_tests {
 mod python_required_context_qualification_tests {
     use super::*;
     use rootlight_adapter_sdk::SyntaxKindLabel;
+
+    #[test]
+    fn bounded_python_doctest_keeps_the_written_scope_boundaries() {
+        let file = FileId::from_bytes([9; 20]);
+        let boundary = |id, parent, kind, low, high, label| {
+            SyntaxFact::new(
+                id,
+                parent,
+                kind,
+                SourceSpan::new(file, low, high).unwrap(),
+                id as usize,
+                SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let facts = [
+            boundary(
+                1,
+                None,
+                SyntaxFactKind::Declaration,
+                0,
+                100,
+                "python.class.declaration",
+            ),
+            boundary(
+                2,
+                Some(1),
+                SyntaxFactKind::Signature,
+                16,
+                100,
+                "python.class_body.scope_type",
+            ),
+            boundary(
+                3,
+                Some(1),
+                SyntaxFactKind::Declaration,
+                20,
+                100,
+                "python.function.declaration",
+            ),
+            boundary(
+                4,
+                Some(3),
+                SyntaxFactKind::Signature,
+                40,
+                100,
+                "python.function_body.scope_type",
+            ),
+            boundary(
+                5,
+                Some(3),
+                SyntaxFactKind::Declaration,
+                40,
+                100,
+                "python.doctest_namespace.declaration",
+            ),
+            boundary(
+                6,
+                Some(5),
+                SyntaxFactKind::Signature,
+                54,
+                100,
+                "python.doctest_body.scope_type",
+            ),
+            boundary(
+                7,
+                Some(5),
+                SyntaxFactKind::Declaration,
+                54,
+                60,
+                "python.doctest_variable.declaration",
+            ),
+            boundary(
+                8,
+                Some(7),
+                SyntaxFactKind::Occurrence,
+                54,
+                60,
+                "python.doctest_binding_name.definition",
+            ),
+            boundary(
+                9,
+                Some(5),
+                SyntaxFactKind::Occurrence,
+                70,
+                76,
+                "python.doctest_value_read.reference",
+            ),
+            boundary(
+                10,
+                Some(5),
+                SyntaxFactKind::Signature,
+                54,
+                76,
+                "python.scope_target_before.signature",
+            ),
+        ];
+        let mandatory = mandatory_project_syntax_fact_ids(&facts);
+        assert_eq!(mandatory, BTreeSet::from_iter(1..=10));
+        assert!(
+            facts
+                .iter()
+                .filter(|fact| matches!(fact.local_id(), 2 | 4 | 6))
+                .all(|fact| !is_symbol_signature_fact(fact))
+        );
+    }
 
     #[test]
     fn zero_optional_allowance_keeps_python_context_without_identity_signature_pollution() {

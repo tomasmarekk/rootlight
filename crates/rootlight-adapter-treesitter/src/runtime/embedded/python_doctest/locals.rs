@@ -51,7 +51,7 @@ impl Locals {
             return Ok(());
         };
         if self.bindings.contains_key(&key)
-            && in_transcript_scope(node, cancellation)?
+            && in_transcript_scope(node, true, cancellation)?
             && python_written_identifier_load(node, cancellation)?
         {
             self.uses

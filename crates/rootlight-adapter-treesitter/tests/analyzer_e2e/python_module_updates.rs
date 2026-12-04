@@ -2512,8 +2512,11 @@ fn python_doctest_written_bindings_remain_inside_their_transcript() {
         "    >>> def transform():\n",
         "    ...     return 'example'\n",
         "    >>> result = transform()\n",
+        "    >>>  # A separate comment-only prompt does not change the namespace.\n",
         "    >>> result\n",
         "    'example'\n",
+        "    >>> [character for character in result]\n",
+        "    ['e', 'x', 'a', 'm', 'p', 'l', 'e']\n",
         "    >>> replaced = 1\n",
         "    >>> replaced = 2\n",
         "    >>> replaced\n",
@@ -2591,10 +2594,14 @@ fn python_doctest_written_bindings_remain_inside_their_transcript() {
             .collect::<Vec<_>>()
     };
     let use_site = source.find(">>> result\n").unwrap() + ">>> ".len();
+    let outer_iterable =
+        source.find("for character in result").unwrap() + "for character in ".len();
     for (start, role) in [
         (declaration, OccurrenceRole::Write),
         (use_site, OccurrenceRole::Read),
         (use_site, OccurrenceRole::Reference),
+        (outer_iterable, OccurrenceRole::Read),
+        (outer_iterable, OccurrenceRole::Reference),
     ] {
         let rows = at(start, "result".len(), role);
         let [site] = rows.as_slice() else {

@@ -2,7 +2,7 @@
 
 use std::ops::{ControlFlow, Range};
 
-use crate::query_pack::PythonDoctestNamespace;
+use crate::query_pack::{PythonDoctestNamespace, python_first_comprehension_clause};
 
 use super::*;
 
@@ -495,21 +495,37 @@ struct DoctestBindings<'a> {
     expects_exception: bool,
 }
 
-fn in_transcript_scope(mut node: Node<'_>, cancel: &Cancellation) -> Result<bool, AdapterError> {
+fn in_transcript_scope(
+    mut node: Node<'_>,
+    include_first_iterables: bool,
+    cancel: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let mut in_for_iterable = false;
     while let Some(parent) = node.parent() {
         cancel.check()?;
         if matches!(
             parent.kind(),
-            "class_definition"
-                | "function_definition"
-                | "lambda"
-                | "list_comprehension"
-                | "set_comprehension"
-                | "dictionary_comprehension"
-                | "generator_expression"
+            "class_definition" | "function_definition" | "lambda"
         ) {
             return Ok(false);
         }
+        if matches!(
+            parent.kind(),
+            "list_comprehension"
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression"
+        ) && !(include_first_iterables
+            && in_for_iterable
+            && python_first_comprehension_clause(parent, node, || {
+                cancel.check()?;
+                Ok(true)
+            })?)
+        {
+            return Ok(false);
+        }
+        in_for_iterable =
+            parent.kind() == "for_in_clause" && parent.child_by_field_name("right") == Some(node);
         node = parent;
     }
     Ok(node.kind() == "module")
@@ -582,14 +598,19 @@ fn record_example(
         parser.reset();
         return Ok(false);
     };
-    if tree.root_node().has_error() {
+    let root = tree.root_node();
+    if root.has_error() {
         return Ok(false);
     }
+    let mut children = root.walk();
+    let has_statement = root
+        .named_children(&mut children)
+        .any(|statement| statement.kind() != "comment");
     let skipped = skipped_example(&source.code, cancellation)?;
-    if !skipped {
+    if has_statement && !skipped {
         bindings.changed.record_changes(
             PythonDoctestNamespace::scan(
-                tree.root_node(),
+                root,
                 &source.code,
                 request.limits().max_syntax_nodes(),
                 true,
@@ -632,7 +653,7 @@ fn record_example(
             if let Some(origin) = source.origin(expression.byte_range()) {
                 let syntax = if !skipped
                     && expression.kind() == "identifier"
-                    && in_transcript_scope(current, cancellation)?
+                    && in_transcript_scope(current, false, cancellation)?
                     && let Some(spelling) = source.code.get(expression.byte_range())
                     && bindings.bytes.get(origin.start..origin.end) == Some(spelling)
                     && bindings.namespace.knows_callable(
@@ -664,13 +685,7 @@ fn record_example(
                 break;
             }
             if !cursor.goto_parent() {
-                let root = tree.root_node();
-                let mut children = root.walk();
-                if root
-                    .named_children(&mut children)
-                    .any(|statement| statement.kind() != "comment")
-                    && let Some(origin) = source.origin(root.byte_range())
-                {
+                if has_statement && let Some(origin) = source.origin(root.byte_range()) {
                     bindings.locals.record_example_start(origin.start);
                 }
                 if !skipped && !bindings.expects_exception {
