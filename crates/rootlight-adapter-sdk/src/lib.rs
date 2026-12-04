@@ -74,7 +74,7 @@ pub use prolog_names::{
 };
 pub use python_expression_scopes::{
     PythonExpressionScope, PythonExpressionScopes, is_python_anonymous_scope,
-    python_expression_scopes,
+    python_expression_scopes, python_expression_scopes_with_calls,
 };
 pub use python_scope_directives::{
     PythonScopeTargets, is_python_scope_directive, is_python_scope_target_marker,

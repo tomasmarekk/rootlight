@@ -30,9 +30,10 @@ use rootlight_adapter_sdk::{
     RustBindingLookup, RustBindings, SinkError, StreamEnd, StreamUsage, SyntaxFact, SyntaxFactKind,
     SyntaxKindLabel, WorkReport, canonical_ecmascript_identifier,
     derive_structural_occurrence_identity, execute_parse, is_python_anonymous_scope,
-    python_expression_scopes, structural_entity_kind, structural_entity_kind_from_source,
-    structural_preprocessor_context_gaps, structural_signature_is_preprocessor_context,
-    structural_syntax_fact_order, structural_type_member_kind,
+    python_expression_scopes_with_calls, structural_entity_kind,
+    structural_entity_kind_from_source, structural_preprocessor_context_gaps,
+    structural_signature_is_preprocessor_context, structural_syntax_fact_order,
+    structural_type_member_kind,
 };
 use rootlight_cancel::Cancellation;
 use rootlight_ids::{ContentHash, FactId, FileId, SymbolId, content_hash};
@@ -3031,12 +3032,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             }
             let mut ordered_facts = facts.iter().collect::<Vec<_>>();
             ordered_facts.sort_by(|left, right| structural_syntax_fact_order(left, right));
-            let python_scopes = if self.analyzer.language == SemanticProjectLanguage::Python
-                && ordered_facts
-                    .iter()
-                    .any(|fact| is_python_anonymous_scope(fact.syntax_kind().as_str()))
-            {
-                python_expression_scopes(ordered_facts.iter().copied(), self.cancellation)?
+            let python_scopes = if self.analyzer.language == SemanticProjectLanguage::Python {
+                python_expression_scopes_with_calls(
+                    ordered_facts.iter().copied(),
+                    self.cancellation,
+                )?
             } else {
                 Default::default()
             };
@@ -5211,6 +5211,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             });
                         let label = fact.syntax_kind().as_str();
                         let nested_doctest_site = label.starts_with("python.doctest_nested_");
+                        let written_call_owner =
+                            python_scopes.call_owner(fact.local_id()).filter(|owner| {
+                                owner.is_none_or(|id| declaration_kinds.contains_key(&id))
+                            });
                         let python_written_owner = scoped_module_binding
                             || python_lexical_import
                             || import_annotation_owner.is_some()
@@ -5232,6 +5236,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             || fact.syntax_kind().as_str()
                                 == "python.module_context_read.reference"
                             || label == "python.qualified_call.call"
+                            || written_call_owner.is_some()
                             || nested_doctest_site;
                         let doctest_site =
                             rootlight_adapter_sdk::python_doctest_binding_role(label).is_some()
@@ -5256,7 +5261,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         } else {
                             None
                         };
-                        let enclosing_declaration = if doctest_owner.is_some() {
+                        let enclosing_declaration = if let Some(owner) = written_call_owner {
+                            owner
+                        } else if doctest_owner.is_some() {
                             doctest_owner
                         } else if import_annotation_owner.is_some() {
                             import_annotation_owner

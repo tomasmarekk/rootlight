@@ -638,6 +638,79 @@ fn deep_python_doctest_read_preserves_the_comprehension_owner() {
 }
 
 #[test]
+fn deep_python_calls_keep_module_class_and_body_owners() {
+    let fixture = TempDir::new().unwrap();
+    let source = concat!(
+        "total = sum([1])\n",
+        "for amount in range(2):\n",
+        "    print(amount)\n",
+        "def helper(value=round(2.5)):\n",
+        "    return abs(value)\n",
+        "class Letter:\n",
+        "    def handle(self, value=bool(1)):\n",
+        "        return int(value)\n",
+    );
+    write_language_fixture(fixture.path(), &[("scope.py", source)]);
+    let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {
+        calls: AtomicUsize::new(0),
+    });
+    let mut service = FirstSliceService::new_with_storage(
+        2,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(analyzer.clone()),
+    )
+    .unwrap();
+    let receipt = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert_eq!(analyzer.calls.load(Ordering::Relaxed), 1);
+    assert!(
+        receipt
+            .diagnostics
+            .iter()
+            .all(|item| !item.code.ends_with("-fallback"))
+    );
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    for (spelling, expression, kind, owner_name) in [
+        ("sum", "sum([1])", EntityKind::Module, None),
+        ("range", "range(2)", EntityKind::Module, None),
+        ("print", "print(amount)", EntityKind::Module, None),
+        ("round", "round(2.5)", EntityKind::Module, None),
+        ("abs", "abs(value)", EntityKind::Function, Some("helper")),
+        ("bool", "bool(1)", EntityKind::Class, Some("Letter")),
+        ("int", "int(value)", EntityKind::Method, Some("handle")),
+    ] {
+        let start = source.find(expression).unwrap() as u64;
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + spelling.len() as u64
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one CallSite for {expression}");
+        };
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == site.enclosing)
+            .unwrap();
+        assert_eq!(owner.kind, kind, "{expression}");
+        if let Some(name) = owner_name {
+            assert_eq!(owner.canonical_name, name);
+        }
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    }
+}
+
+#[test]
 fn deep_python_doctest_formals_stay_with_the_documented_function() {
     let fixture = TempDir::new().unwrap();
     let source = concat!(

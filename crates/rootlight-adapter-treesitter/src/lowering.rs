@@ -195,7 +195,8 @@ use rootlight_adapter_sdk::{
     TYPESCRIPT_STATIC_CLASS_FIELD_DISCRIMINATOR,
     derive_structural_occurrence_identity as source_occurrence_identity, execute_analysis,
     execute_parse, is_python_anonymous_scope, python_expression_scopes,
-    structural_entity_classification_gap, structural_entity_kind as portable_entity_kind,
+    python_expression_scopes_with_calls, structural_entity_classification_gap,
+    structural_entity_kind as portable_entity_kind,
     structural_entity_kind_from_source as portable_entity_kind_from_source,
     structural_preprocessor_context_gaps, structural_signature_is_preprocessor_context,
     structural_syntax_fact_order, structural_type_member_kind,
@@ -6203,6 +6204,15 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     .or(go_call_owner)
                     .or(glsl_owner)
                     .or_else(|| {
+                        if self.request.language().as_str() == "python"
+                            && let Some(owner) =
+                                entity_plan.python_scopes.call_owner(fact.local_id())
+                            && let Some(entity) = owner
+                                .or(entity_plan.python_file_module)
+                                .and_then(|id| materialized.get(&id))
+                        {
+                            return Some(entity);
+                        }
                         let owner = if fact.syntax_kind().as_str()
                             == "python.enclosing_assignment_write.reference"
                         {
@@ -10319,7 +10329,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let mut anonymous_scopes = HashMap::<Option<u64>, u64>::new();
         let mut typescript_class_scopes = HashMap::<Option<u64>, u64>::new();
         let mut haskell_annotation_drafts = Vec::new();
-        let python_scopes = if self
+        let python_scopes = if self.request.language().as_str() == "python" {
+            python_expression_scopes_with_calls(self.coordinates.facts(), cancellation)?
+        } else if self
             .coordinates
             .facts()
             .iter()

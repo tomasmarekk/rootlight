@@ -27,17 +27,26 @@ pub struct PythonExpressionScope {
 
 /// Native expression scopes and their written evaluation boundaries.
 #[derive(Default)]
-pub struct PythonExpressionScopes(BTreeMap<u64, PythonExpressionScope>);
+pub struct PythonExpressionScopes {
+    anonymous: BTreeMap<u64, PythonExpressionScope>,
+    calls: BTreeMap<u64, Option<u64>>,
+}
 
 impl PythonExpressionScopes {
     /// Fetch the scope declared by a native fact.
     pub fn get(&self, id: u64) -> Option<&PythonExpressionScope> {
-        self.0.get(&id)
+        self.anonymous.get(&id)
     }
 
     /// Identify native expression scopes with comprehension evaluation rules.
     pub fn is_comprehension(&self, id: u64) -> bool {
         self.get(id).is_some_and(|scope| scope.comprehension)
+    }
+
+    /// Return the witnessed evaluation owner of an ordinary written call.
+    /// An admitted site with no local owner belongs to the file module.
+    pub fn call_owner(&self, id: u64) -> Option<Option<u64>> {
+        self.calls.get(&id).copied()
     }
 
     /// Find a named-expression binding owner outside its comprehension scopes.
@@ -148,9 +157,29 @@ pub fn python_expression_scopes<'a>(
     facts: impl IntoIterator<Item = &'a SyntaxFact>,
     cancellation: &Cancellation,
 ) -> Result<PythonExpressionScopes, AdapterError> {
+    collect_scopes(facts, false, cancellation)
+}
+
+/// Resolve expression scopes and the evaluation owners of ordinary Python calls.
+///
+/// # Errors
+/// Returns cancellation, allocation, or counter overflow errors.
+pub fn python_expression_scopes_with_calls<'a>(
+    facts: impl IntoIterator<Item = &'a SyntaxFact>,
+    cancellation: &Cancellation,
+) -> Result<PythonExpressionScopes, AdapterError> {
+    collect_scopes(facts, true, cancellation)
+}
+
+fn collect_scopes<'a>(
+    facts: impl IntoIterator<Item = &'a SyntaxFact>,
+    include_calls: bool,
+    cancellation: &Cancellation,
+) -> Result<PythonExpressionScopes, AdapterError> {
     let mut by_id = BTreeMap::new();
     let mut boundaries = BTreeMap::<u64, Vec<SourceSpan>>::new();
     let mut anonymous = Vec::new();
+    let mut calls = Vec::new();
     for fact in facts {
         cancellation.check()?;
         by_id.insert(fact.local_id(), fact);
@@ -161,9 +190,20 @@ pub fn python_expression_scopes<'a>(
                 .try_reserve(1)
                 .map_err(|_| SinkError::AllocationFailed)?;
             anonymous.push(fact);
+        } else if include_calls
+            && fact.kind() == SyntaxFactKind::Occurrence
+            && matches!(
+                fact.syntax_kind().as_str(),
+                "python.call.call" | "python.qualified_call.call"
+            )
+        {
+            calls
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            calls.push(fact);
         }
     }
-    if anonymous.is_empty() {
+    if anonymous.is_empty() && calls.is_empty() {
         return Ok(PythonExpressionScopes::default());
     }
     for marker in by_id.values().filter(|fact| {
@@ -238,5 +278,15 @@ pub fn python_expression_scopes<'a>(
             },
         );
     }
-    Ok(PythonExpressionScopes(scopes))
+    let mut call_owners = BTreeMap::new();
+    for call in calls {
+        cancellation.check()?;
+        if let Some(owner) = lexical_parent(call, &by_id, &boundaries, cancellation)? {
+            call_owners.insert(call.local_id(), owner);
+        }
+    }
+    Ok(PythonExpressionScopes {
+        anonymous: scopes,
+        calls: call_owners,
+    })
 }

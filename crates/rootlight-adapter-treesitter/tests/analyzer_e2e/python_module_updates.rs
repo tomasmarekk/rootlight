@@ -2741,6 +2741,65 @@ fn python_doctest_reads_outer_bindings_from_comprehension_evaluation_scopes() {
 }
 
 #[test]
+fn ordinary_python_calls_keep_their_evaluation_owners() {
+    let text = concat!(
+        "items = len([])\n",
+        "if enabled:\n",
+        "    print(len(items))\n",
+        "def limit(count=float(\"inf\")):\n",
+        "    return len([count])\n",
+        "class Example:\n",
+        "    label = str(1)\n",
+        "    def convert(self, count=int(0)):\n",
+        "        return int(count)\n",
+    );
+    let analyzed = output(text.as_bytes());
+    let document = analyzed.document();
+    for (spelling, source, kind, owner_name) in [
+        ("len", "len([])", EntityKind::Module, None),
+        ("print", "print(len(items))", EntityKind::Module, None),
+        ("len", "len(items)", EntityKind::Module, None),
+        ("float", "float(\"inf\")", EntityKind::Module, None),
+        ("len", "len([count])", EntityKind::Function, Some("limit")),
+        ("str", "str(1)", EntityKind::Class, Some("Example")),
+        ("int", "int(0)", EntityKind::Class, Some("Example")),
+        ("int", "int(count)", EntityKind::Method, Some("convert")),
+    ] {
+        let start = text.find(source).unwrap() as u64;
+        let end = start + spelling.len() as u64;
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && (
+                        site.source.span().start_byte(),
+                        site.source.span().end_byte(),
+                    ) == (start, end)
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one CallSite for {source}");
+        };
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == site.enclosing)
+            .unwrap();
+        assert_eq!(owner.kind, kind, "{source}");
+        if let Some(name) = owner_name {
+            assert_eq!(owner.canonical_name, name);
+        }
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        assert!(document.relations.iter().all(|edge| !matches!(
+            edge.predicate,
+            RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+        ) || edge.evidence.source.as_ref()
+            != Some(&site.source)));
+    }
+}
+
+#[test]
 fn python_doctest_formal_reads_choose_the_function_slot() {
     let text = concat!(
         "def demonstrate():\n",
