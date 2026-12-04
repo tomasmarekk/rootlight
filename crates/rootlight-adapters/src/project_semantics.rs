@@ -5209,6 +5209,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     &declaration_kinds,
                                 )
                             });
+                        let label = fact.syntax_kind().as_str();
+                        let nested_doctest_site = label.starts_with("python.doctest_nested_");
                         let python_written_owner = scoped_module_binding
                             || python_lexical_import
                             || import_annotation_owner.is_some()
@@ -5228,8 +5230,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     matches!(kind, EntityKind::Function | EntityKind::Class)
                                 }))
                             || fact.syntax_kind().as_str()
-                                == "python.module_context_read.reference";
-                        let label = fact.syntax_kind().as_str();
+                                == "python.module_context_read.reference"
+                            || label == "python.qualified_call.call"
+                            || nested_doctest_site;
                         let doctest_site =
                             rootlight_adapter_sdk::python_doctest_binding_role(label).is_some()
                                 || matches!(
@@ -5237,7 +5240,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     "python.doctest_callee.call"
                                         | "python.doctest_module_callee.call"
                                 );
-                        let doctest_owner = if doctest_site {
+                        let doctest_owner = if doctest_site && !nested_doctest_site {
                             enclosing_declaration_matching(
                                 fact,
                                 &facts_by_id,
@@ -6491,6 +6494,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     Some("python-parameter-call-dispatch-unavailable")
                 }
                 "python.computed_callee.call" => Some("python-computed-call-target-unavailable"),
+                "python.qualified_call.call" if candidates.is_empty() => {
+                    Some("python-qualified-call-target-unavailable")
+                }
                 "python.doctest_callee.call" | "python.doctest_module_callee.call"
                     if candidates.is_empty() =>
                 {
@@ -8802,7 +8808,16 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
             }
 
-            return Ok(dynamic_dispatch_candidates(occurrence, definitions));
+            if occurrence.syntax_kind != "python.qualified_call.call" {
+                return Ok(dynamic_dispatch_candidates(occurrence, definitions));
+            }
+        }
+        if occurrence.syntax_kind == "python.qualified_call.call" {
+            // The import namespace route above supplies the receiver's evidence.
+            return Ok(ResolutionCandidates {
+                symbols: Vec::new(),
+                kind: ResolutionKind::Binding,
+            });
         }
         let python_import = self.analyzer.language == SemanticProjectLanguage::Python
             && occurrence.role == OccurrenceRole::ImportUse;

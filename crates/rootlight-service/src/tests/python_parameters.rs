@@ -159,7 +159,7 @@ impl FirstSliceProjectAnalyzer for SourceBackedPythonProjectAnalyzer {
                 Ok((snapshot, source))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let sdk_inputs = sources
+        let mut sdk_inputs = sources
             .iter()
             .zip(request.inputs())
             .map(|((snapshot, source), input)| {
@@ -175,6 +175,12 @@ impl FirstSliceProjectAnalyzer for SourceBackedPythonProjectAnalyzer {
                 ))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        sdk_inputs.sort_by(|left, right| {
+            left.source()
+                .path()
+                .identity_bytes()
+                .cmp(right.source().path().identity_bytes())
+        });
         let parser = TreeSitterProvider::new(
             parser_config(64 * 1024).map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
         )
@@ -531,6 +537,245 @@ fn deep_python_local_reads_keep_project_bindings_across_updates_and_restore() {
         .unwrap();
     assert_eq!(no_op.generation, generation);
     assert_eq!(analyzer.calls.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn deep_python_doctest_read_preserves_the_comprehension_owner() {
+    let fixture = TempDir::new().unwrap();
+    let source = "def documented():\n    \"\"\"\n    >>> multiplier = (1, 2)\n    >>> [multiplier[0] * step for step in multiplier]\n    \"\"\"\n";
+    write_language_fixture(fixture.path(), &[("documented.py", source)]);
+    let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {
+        calls: AtomicUsize::new(0),
+    });
+    let mut service = FirstSliceService::new_with_storage(
+        2,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(analyzer.clone()),
+    )
+    .unwrap();
+    let receipt = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert_eq!(analyzer.calls.load(Ordering::Relaxed), 1);
+    assert!(
+        receipt
+            .diagnostics
+            .iter()
+            .all(|item| !item.code.ends_with("-fallback"))
+    );
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let variable = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == "multiplier")
+        .unwrap();
+    let open = source.find('[').unwrap() as u64;
+    let close = source.rfind(']').unwrap() as u64 + 1;
+    let scope = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Closure
+                && entity.evidence.source.as_ref().is_some_and(|source| {
+                    source.span().start_byte() == open && source.span().end_byte() == close
+                })
+        })
+        .unwrap();
+    let transcript = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Namespace && entity.canonical_name == "<doctest>")
+        .unwrap();
+    for (start, owner) in [
+        (open + 1, scope.id),
+        (source.rfind("multiplier").unwrap() as u64, transcript.id),
+    ] {
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let hits: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + "multiplier".len() as u64
+                })
+                .collect();
+            let [site] = hits.as_slice() else {
+                panic!("one exact {role:?} at {start}")
+            };
+            assert_eq!(site.enclosing, Some(owner));
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved {
+                    symbol: variable.id
+                }
+            );
+            let (subject, predicate) = if role == OccurrenceRole::Read {
+                (RelationEndpoint::Entity(owner), RelationPredicate::Reads)
+            } else {
+                (
+                    RelationEndpoint::Occurrence(site.id),
+                    RelationPredicate::RefersTo,
+                )
+            };
+            assert_eq!(
+                document
+                    .relations
+                    .iter()
+                    .filter(|edge| edge.predicate == predicate
+                        && edge.subject == subject
+                        && edge.object == RelationEndpoint::Entity(variable.id)
+                        && edge.evidence.source.as_ref() == Some(&site.source))
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn deep_python_qualified_calls_require_a_receiver_target() {
+    let fixture = TempDir::new().unwrap();
+    let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {
+        calls: AtomicUsize::new(0),
+    });
+    let mut service = FirstSliceService::new_with_storage(
+        2,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(analyzer.clone()),
+    )
+    .unwrap();
+    for (index, (external, member)) in [("math", "floor"), ("statistics", "mean")]
+        .into_iter()
+        .enumerate()
+    {
+        let source = format!(
+            "import {external} as numbers\nimport peer as owned\n\ndef {member}(value):\n    return value\n\ndef inspect(other, value):\n    return numbers.{member}(value), owned.{member}(value), other.{member}(value), {member}(value)\n\nif __name__ == '__main__':\n    result = numbers.{member}(4)\n"
+        );
+        write_language_fixture(
+            fixture.path(),
+            &[
+                ("consumer.py", &source),
+                (
+                    "peer.py",
+                    &format!("def {member}(value):\n    return value\n"),
+                ),
+            ],
+        );
+        let receipt = service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        assert_eq!(analyzer.calls.load(Ordering::Relaxed), index + 1);
+        assert!(
+            receipt
+                .diagnostics
+                .iter()
+                .all(|item| !item.code.ends_with("-fallback")),
+            "{index}: {:?}",
+            receipt
+                .diagnostics
+                .iter()
+                .map(|item| (&item.code, &item.message))
+                .collect::<Vec<_>>()
+        );
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let document = snapshot.document();
+        let file = |path| {
+            document
+                .files
+                .iter()
+                .find(|file| file.path == path)
+                .unwrap()
+                .id
+        };
+        let consumer = file("consumer.py");
+        let peer = file("peer.py");
+        let reader = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Function && entity.canonical_name == "inspect"
+            })
+            .unwrap();
+        let module = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Module
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span().file() == consumer)
+            })
+            .unwrap();
+        for (qualifier, owner, link) in [
+            ("numbers.", reader.id, None),
+            ("owned.", reader.id, Some(peer)),
+            ("other.", reader.id, None),
+            ("", reader.id, Some(consumer)),
+            ("numbers.", module.id, None),
+        ] {
+            let spelling = format!("{qualifier}{member}");
+            let start = if owner == module.id {
+                source.rfind(&spelling).unwrap() as u64
+            } else if qualifier.is_empty() {
+                (source.find(&format!(", {member}(")).unwrap() + 2) as u64
+            } else {
+                source.find(&spelling).unwrap() as u64
+            };
+            let stop = start + spelling.len() as u64;
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::CallSite
+                        && site.file == consumer
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == stop
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("one exact call for {spelling}")
+            };
+            assert_eq!(site.enclosing, Some(owner));
+            if let Some(file) = link {
+                let OccurrenceTarget::Resolved { symbol } = site.target else {
+                    panic!("missing written target for {spelling}")
+                };
+                assert!(document.entities.iter().any(|entity| {
+                    entity.id == symbol
+                        && entity.canonical_name == member
+                        && entity
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| source.span().file() == file)
+                }));
+            } else {
+                assert!(
+                    matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                    "{spelling}"
+                );
+                assert!(
+                    document.relations.iter().all(|relation| {
+                        !matches!(
+                            relation.predicate,
+                            RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                        ) || relation.evidence.source.as_ref() != Some(&site.source)
+                    }),
+                    "{spelling}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

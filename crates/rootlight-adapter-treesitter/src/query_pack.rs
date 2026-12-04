@@ -6697,7 +6697,8 @@ fn candidate_for_capture(
             GrammarFamily::Capnp => return Err(query_failure("query-capnp-unproven-call")),
             GrammarFamily::Rust => "rust.call",
             GrammarFamily::Python => match capture.node.kind() {
-                "identifier" | "attribute" => "python.call",
+                "identifier" => "python.call",
+                "attribute" => "python.qualified_call",
                 _ => "python.computed_callee",
             },
             GrammarFamily::JavaScript => ecmascript::invocation_syntax(family, capture.node)

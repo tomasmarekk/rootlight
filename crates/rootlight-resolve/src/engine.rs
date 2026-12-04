@@ -2550,6 +2550,7 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.augmented_target_load.reference"
             | "python.parameter_callee.call"
             | "python.computed_callee.call"
+            | "python.qualified_call.call"
             | "python.doctest_callee.call"
             | "python.doctest_module_callee.call"
             | "python.doctest_local_callee.call"
@@ -4654,6 +4655,7 @@ mod python_parameter_source_tests {
             ),
             ("python.parameter_callee.call", OccurrenceRole::CallSite),
             ("python.computed_callee.call", OccurrenceRole::CallSite),
+            ("python.qualified_call.call", OccurrenceRole::CallSite),
             ("python.doctest_callee.call", OccurrenceRole::CallSite),
             (
                 "python.doctest_module_callee.call",

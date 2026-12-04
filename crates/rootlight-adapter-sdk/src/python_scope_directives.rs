@@ -693,12 +693,14 @@ fn scope_targets<'src>(
             if destination.syntax_kind().as_str() != DOCTEST_NAMESPACE {
                 continue;
             }
+            let evaluated = match scopes.as_ref() {
+                Some(scopes) => scopes
+                    .evaluation_owner(current.map(SyntaxFact::local_id), span)
+                    .and_then(|id| ids.get(&id).copied()),
+                None => current,
+            };
             let valid = if matches!(label, DOCTEST_NESTED_REFERENCE | DOCTEST_NESTED_READ) {
-                let evaluated = scopes.as_ref().and_then(|scopes| {
-                    scopes.evaluation_owner(current.map(SyntaxFact::local_id), span)
-                });
                 let mut enclosing = evaluated
-                    .and_then(|id| ids.get(&id).copied())
                     .filter(|reader| is_python_comprehension(reader.syntax_kind().as_str()));
                 while let Some(scope) =
                     enclosing.filter(|scope| is_python_comprehension(scope.syntax_kind().as_str()))
@@ -707,7 +709,7 @@ fn scope_targets<'src>(
                 }
                 enclosing.is_some_and(|scope| scope.local_id() == destination.local_id())
             } else {
-                current.is_some_and(|reader| reader.local_id() == destination.local_id())
+                evaluated.is_some_and(|reader| reader.local_id() == destination.local_id())
             };
             if valid {
                 unique(

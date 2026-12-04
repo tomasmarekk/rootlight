@@ -6242,6 +6242,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             fact.syntax_kind().as_str(),
                         )
                         .is_some();
+                        let python_qualified_call =
+                            fact.syntax_kind().as_str() == "python.qualified_call.call";
+                        let formal_effect = python_parameters::certified(fact)
+                            || python_parameters::assignment_write(fact);
                         let owner = if module_callable
                             || rootlight_adapter_sdk::python_type_parameter_use_role(
                                 fact.syntax_kind().as_str(),
@@ -6252,15 +6256,21 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             )
                             .is_some()
                             || receiver_field
+                            || python_qualified_call
+                            || formal_effect
                         {
                             // An assignment target does not own uses in its initializer.
                             let mut owner = owner;
                             while let Some(variable) = owner.filter(|id| {
                                 materialized.get(id).is_some_and(|entity| {
                                     entity.record.kind == EntityKind::Variable
-                                        || (receiver_field
+                                        || ((receiver_field
+                                            || python_qualified_call
+                                            || formal_effect)
                                             && entity.record.kind == EntityKind::Field)
-                                        || (module_callable
+                                        || ((module_callable
+                                            || python_qualified_call
+                                            || formal_effect)
                                             && entity.record.kind == EntityKind::Namespace)
                                 })
                             }) {
@@ -6274,7 +6284,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                                     .flatten()
                                     .filter(|id| *id != variable);
                             }
-                            if module_callable {
+                            if module_callable || python_qualified_call {
                                 owner.or(entity_plan.python_file_module)
                             } else {
                                 owner
@@ -19876,6 +19886,9 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
         python_module_functions::DOCTEST_CALL | "python.doctest_callee.call"
     ) {
         return Some("python-doctest-namespace-binding-unavailable");
+    }
+    if fact.syntax_kind().as_str() == "python.qualified_call.call" {
+        return Some("python-qualified-call-target-unavailable");
     }
     if javascript_const_receivers::required(fact) {
         return Some("javascript-native-const-receiver-binding-unavailable");

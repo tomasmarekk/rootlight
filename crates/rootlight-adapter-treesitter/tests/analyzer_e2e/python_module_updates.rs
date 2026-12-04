@@ -2648,7 +2648,7 @@ fn python_doctest_written_bindings_remain_inside_their_transcript() {
 
 #[test]
 fn python_doctest_reads_outer_bindings_from_comprehension_evaluation_scopes() {
-    let direct = "[factor * item for item in (1, 2)]";
+    let direct = "[factor * item for item in range(factor)]";
     let nested = "[[item for item in range(factor)] for row in (1, 2)]";
     let shadowed = "[factor for factor in (1, 2)]";
     let text = format!(
@@ -2710,6 +2710,28 @@ fn python_doctest_reads_outer_bindings_from_comprehension_evaluation_scopes() {
                 1
             );
         }
+    }
+    let first_iterable = (text.find(direct).unwrap() + direct.rfind("factor").unwrap()) as u64;
+    let transcript = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Namespace && entity.canonical_name == "<doctest>")
+        .unwrap();
+    for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == role
+                    && site.source.span().start_byte() == first_iterable
+                    && site.source.span().end_byte() == first_iterable + width
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one {role:?} in the first iterable")
+        };
+        assert_eq!(site.enclosing, Some(transcript.id));
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: binding });
     }
     let negative = (text.find(shadowed).unwrap() + "[".len()) as u64;
     assert!(document.occurrences.iter().all(|site| {
