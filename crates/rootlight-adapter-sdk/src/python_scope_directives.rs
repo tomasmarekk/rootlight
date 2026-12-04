@@ -737,9 +737,12 @@ fn scope_targets<'src>(
         }
         let span = fact.span();
         let from_import = matches!(label, FROM_IMPORT_READ | FROM_IMPORT_VALUE_READ);
+        let module_update =
+            module_binding == Some(OccurrenceRole::Write) && !definitions.contains_key(&span);
         let binding = if label == RECEIVER_FIELD_INITIAL_WRITE
             || (doctest == Some(OccurrenceRole::Write) && label != DOCTEST_REPEATED_WRITE)
-            || (label != REPEATED_UPDATE
+            || (!module_update
+                && label != REPEATED_UPDATE
                 && comprehension.or(function_binding).or(module_binding)
                     == Some(OccurrenceRole::Write))
         {
@@ -762,7 +765,7 @@ fn scope_targets<'src>(
             let Some(binding) = definition_span(marker, span) else {
                 continue;
             };
-            if matches!(label, REPEATED_UPDATE | DOCTEST_REPEATED_WRITE)
+            if (module_update || matches!(label, REPEATED_UPDATE | DOCTEST_REPEATED_WRITE))
                 && binding.end_byte() > span.start_byte()
             {
                 continue;

@@ -538,10 +538,51 @@ fn python_module_member_calls_recover_across_source_partitions() {
             .all(|site| matches!(site.target, OccurrenceTarget::Unresolved { .. }))
     );
     let supplemental = analyze(&inputs).into_parts().0.remove(0);
+    let captured = supplemental_module_occurrences::capture(
+        &supplemental,
+        supplemental_module_occurrences::RecoveryScope::Ordinary,
+        &deadline(),
+    )
+    .unwrap();
+    let mut limits = IrLimits::default();
+    limits.max_document_bytes = 1;
+    let mut retained_catalog = retained.documents[0].clone();
+    // Both the alias and the member call must survive the worker envelope's
+    // limit when its fully checked records are merged into the catalog.
+    supplemental_module_occurrences::recover(
+        &mut retained_catalog,
+        captured.as_ref(),
+        &limits,
+        &deadline(),
+    )
+    .unwrap();
     retained
         .append_supplemental_relations(supplemental, true)
         .unwrap();
     let document = retained.into_parts().0.remove(0);
+    let alias_start = u64::try_from(source.find("provider").unwrap()).unwrap();
+    let alias = retained_catalog
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.source.span().file() == inputs[0].file
+                && site.source.span().start_byte() == alias_start
+                && site.syntax_kind == rootlight_adapters::PYTHON_IMPORT_BINDING
+        })
+        .unwrap();
+    let OccurrenceTarget::Resolved { symbol } = alias.target else {
+        panic!("expected the written module import target")
+    };
+    assert!(document.occurrences.contains(alias));
+    assert!(retained_catalog.entities.iter().any(|entity| {
+        entity.id == symbol
+            && entity.kind == EntityKind::Module
+            && entity
+                .evidence
+                .source
+                .as_ref()
+                .is_some_and(|source| source.span().file() == inputs[3].file)
+    }));
     for (expression, head, name, kind) in [
         (
             "provider.measure()",
@@ -584,6 +625,12 @@ fn python_module_member_calls_recover_across_source_partitions() {
             call.target,
             OccurrenceTarget::Resolved { symbol: target },
             "{expression}"
+        );
+        assert!(
+            retained_catalog
+                .occurrences
+                .iter()
+                .any(|site| site == *call)
         );
         let previous = original
             .iter()
@@ -629,6 +676,116 @@ fn python_module_member_calls_recover_across_source_partitions() {
             .any(|edge| edge.predicate == RelationPredicate::Calls
                 && edge.evidence.source.as_ref() == Some(&site.source))
     );
+}
+
+#[test]
+fn python_guarded_import_and_iteration_preserve_only_written_bindings() {
+    let fixture = TempDir::new().unwrap();
+    let source = concat!(
+        "if __name__ == '__main__':\n",
+        "    from math import prod as combine\n",
+        "    result = combine([2, 3])\n",
+        "    for action in choices:\n",
+        "        result = action(result)\n",
+        "    for action in alternatives:\n",
+        "        result = action(result, 2)\n",
+        "else:\n",
+        "    fallback = combine([7, 8])\n",
+    );
+    write_language_fixture(
+        fixture.path(),
+        &[
+            ("consumer.py", source),
+            ("unrelated.py", "def combine(values):\n    return 17\n"),
+            (
+                "helpers.py",
+                "class Unrelated:\n    def action(self, value):\n        return 29\n",
+            ),
+        ],
+    );
+    let mut service = FirstSliceService::new(2).unwrap();
+    let receipt = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let file = document
+        .files
+        .iter()
+        .find(|file| file.path == "consumer.py")
+        .unwrap();
+    for (name, expression) in [
+        ("combine", "combine([2"),
+        ("action", "action(result)"),
+        ("action", "action(result, 2)"),
+    ] {
+        let start = u64::try_from(source.find(expression).unwrap()).unwrap();
+        let length = u64::try_from(name.len()).unwrap();
+        let span = SourceSpan::new(file.id, start, start + length).unwrap();
+        let start = u64::try_from(source.find(name).unwrap()).unwrap();
+        let binding = SourceSpan::new(file.id, start, start + length).unwrap();
+        let definition = document
+            .occurrences
+            .iter()
+            .find(|site| site.source.span() == binding && site.role == OccurrenceRole::Definition)
+            .unwrap();
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("expected one written definition of {name}")
+        };
+        for role in [
+            OccurrenceRole::CallSite,
+            OccurrenceRole::Read,
+            OccurrenceRole::Reference,
+        ] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| site.source.span() == span && site.role == role)
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("expected one {role:?} at {expression}")
+            };
+            if role == OccurrenceRole::CallSite {
+                assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            } else {
+                assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+            }
+        }
+        assert!(document.relations.iter().all(|edge| {
+            !matches!(
+                edge.predicate,
+                RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+            ) || edge.evidence.source.as_ref().map(SourceRef::span) != Some(span)
+        }));
+    }
+    let first = u64::try_from(source.find("for action").unwrap() + 4).unwrap();
+    let second = u64::try_from(source.rfind("for action").unwrap() + 4).unwrap();
+    let first = SourceSpan::new(file.id, first, first + 6).unwrap();
+    let second = SourceSpan::new(file.id, second, second + 6).unwrap();
+    let target_at = |span, role| {
+        &document
+            .occurrences
+            .iter()
+            .find(|site| site.source.span() == span && site.role == role)
+            .unwrap()
+            .target
+    };
+    assert_eq!(
+        target_at(first, OccurrenceRole::Definition),
+        target_at(second, OccurrenceRole::Write)
+    );
+    let start = u64::try_from(source.find("combine([7").unwrap()).unwrap();
+    let branch = SourceSpan::new(file.id, start, start + 7).unwrap();
+    for role in [OccurrenceRole::CallSite, OccurrenceRole::Reference] {
+        let site = document
+            .occurrences
+            .iter()
+            .find(|site| site.source.span() == branch && site.role == role)
+            .unwrap();
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    }
 }
 
 fn assert_python_local_read_targets(

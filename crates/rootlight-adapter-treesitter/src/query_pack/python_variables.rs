@@ -1682,18 +1682,25 @@ impl<'source> CaptureCache<'source> {
         let module = (direct
             || matches!(
                 capture.kind(),
-                "with_item" | "named_expression" | "except_clause"
+                "with_item" | "named_expression" | "except_clause" | "for_statement"
             ))
             && matches!(
                 self.evaluation_scope(name, cancel)?,
                 Some(EvaluationScope::Module)
             );
         let (declaration, definition, write) = if module {
-            if self
-                .module_context_slot(root, name, cancel)?
-                .map(|binding| binding.name_start)
-                != Some(name.start_byte())
-            {
+            let Some(binding) = self.module_context_slot(root, name, cancel)? else {
+                return Ok(());
+            };
+            if binding.name_start != name.start_byte() {
+                if capture.kind() == "for_statement" {
+                    let mut marker = *candidate;
+                    Self::mark_scope_target(&mut marker, name, binding.name_start);
+                    marker.required = true;
+                    emit(marker)?;
+                    candidate.syntax = "python.module_context_write";
+                    candidate.required = true;
+                }
                 return Ok(());
             }
             if direct {
@@ -1829,10 +1836,7 @@ impl<'source> CaptureCache<'source> {
         if let Some(function) = function {
             self.cache_locals(root, function, cancel)?;
         } else {
-            if !self.complete
-                || statement.kind() != "import_from_statement"
-                || statement.parent() != Some(root)
-            {
+            if !self.complete || statement.kind() != "import_from_statement" {
                 return Ok(());
             }
             if self.conditional_scope.is_none() {
@@ -2580,6 +2584,7 @@ impl<'source> CaptureCache<'source> {
             let end = start.saturating_add(4096 + 5).min(self.source.len());
             let part = &self.source[start..end];
             if part.contains(&b'=')
+                || part.windows(3).any(|word| word == b"for")
                 || part.windows(4).any(|word| word == b"with")
                 || part.windows(6).any(|word| word == b"except")
             {
@@ -2616,7 +2621,7 @@ impl<'source> CaptureCache<'source> {
         Ok(self
             .conditional_scope
             .as_ref()
-            .and_then(|scope| scope.module_context_target(key)))
+            .and_then(|scope| scope.module_context_target(key, name.start_byte())))
     }
 
     fn refine_module_context_use(
@@ -2808,6 +2813,15 @@ impl<'source> CaptureCache<'source> {
             Some(module_scope::ModuleSlot::Written(start)) => start,
             Some(module_scope::ModuleSlot::TypeParameter) if role == StructuralRole::Call => {
                 candidate.syntax = "python.module_call_unavailable";
+                candidate.required = true;
+                return Ok(true);
+            }
+            Some(module_scope::ModuleSlot::Unavailable) => {
+                candidate.syntax = match role {
+                    StructuralRole::Reference => "python.module_binding_unavailable",
+                    StructuralRole::Call => "python.module_call_unavailable",
+                    _ => return Ok(false),
+                };
                 candidate.required = true;
                 return Ok(true);
             }

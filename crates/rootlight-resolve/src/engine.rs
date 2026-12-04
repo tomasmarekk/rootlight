@@ -337,6 +337,12 @@ impl ResolutionEngine {
                 "javascript.identifier.reference"
             )
         );
+        let bare_python_name = language == "python"
+            && matches!(
+                (occurrence.role, occurrence.syntax_kind.as_str()),
+                (OccurrenceRole::CallSite, "python.call.call")
+                    | (OccurrenceRole::Reference, "python.identifier.reference")
+            );
         let lexical_candidates = javascript_lexical_scope(occurrence, index)
             .map(|scope| index.javascript_lexical_candidates(occurrence, scope));
         let same_spelling = if let Some((candidates, scope_work)) = &lexical_candidates {
@@ -387,6 +393,12 @@ impl ResolutionEngine {
                 Some(RejectionReason::MissingLexicalEvidence)
             } else if bare_ecmascript_name && entity.kind == EntityKind::Method {
                 // A method property name cannot establish a receiverless lexical binding.
+                Some(RejectionReason::MissingLexicalEvidence)
+            } else if bare_python_name
+                && (entity.kind == EntityKind::Method
+                    || entity_source_file(entity) != Some(occurrence.file))
+            {
+                // A bare Python name needs a written import or a lexical binding.
                 Some(RejectionReason::MissingLexicalEvidence)
             } else if language == "python" && entity.kind == EntityKind::Field {
                 // An instance field requires a receiver proof before name scoring.

@@ -18,6 +18,7 @@ pub(super) struct ModuleBindings {
     copied_namespace: bool,
     bindings: HashMap<NameKey, u8>,
     context_targets: HashMap<NameKey, ModuleContextTarget>,
+    module_iterations: HashMap<NameKey, Vec<ModuleContextTarget>>,
     direct_imports: HashMap<NameKey, WrittenImport>,
     attribute_writes: HashSet<(NameKey, NameKey)>,
     directives: HashMap<usize, Directives>,
@@ -128,11 +129,23 @@ struct WrittenImport {
     name_start: usize,
     available_after: usize,
     from_module: bool,
+    conditional_suite: Option<Range<usize>>,
+}
+
+impl WrittenImport {
+    fn available_at(&self, position: usize) -> bool {
+        self.available_after <= position
+            && self
+                .conditional_suite
+                .as_ref()
+                .is_none_or(|suite| position <= suite.end)
+    }
 }
 
 pub(super) enum ModuleSlot {
     Written(usize),
     TypeParameter,
+    Unavailable,
 }
 
 #[derive(Clone, Copy)]
@@ -162,6 +175,7 @@ enum Target {
     Deletion,
     ContextAssignment(usize),
     Iteration,
+    ModuleIteration { begin: usize, end: usize },
     Walrus(usize),
     PatternCapture,
     ExceptionAlias { begin: usize, end: usize },
@@ -205,7 +219,29 @@ impl ModuleBindings {
         self.complete && !self.unknown && !self.nonlocal_writes.contains(&key)
     }
 
-    pub(super) fn module_context_target(&self, key: NameKey) -> Option<ModuleContextTarget> {
+    pub(super) fn module_context_target(
+        &self,
+        key: NameKey,
+        position: usize,
+    ) -> Option<ModuleContextTarget> {
+        if let Some(iterations) = self
+            .module_iterations
+            .get(&key)
+            .filter(|iterations| self.has_written_count(key, iterations.len()))
+        {
+            let first = *iterations.first()?;
+            let active = iterations.iter().find(|iteration| {
+                iteration.name_start == position
+                    || (iteration.available_after <= position
+                        && iteration
+                            .available_until
+                            .is_some_and(|last| position <= last))
+            });
+            return Some(ModuleContextTarget {
+                name_start: first.name_start,
+                ..active.copied().unwrap_or(first)
+            });
+        }
         self.unique_written_name(key).then_some(())?;
         self.context_targets.get(&key).copied()
     }
@@ -213,7 +249,9 @@ impl ModuleBindings {
     pub(super) fn preceding_import(&self, key: NameKey, use_start: usize) -> Option<usize> {
         self.unique_written_name(key).then_some(())?;
         let binding = self.direct_imports.get(&key)?;
-        (binding.available_after <= use_start).then_some(binding.name_start)
+        binding
+            .available_at(use_start)
+            .then_some(binding.name_start)
     }
 
     pub(super) fn visible_from_import(
@@ -227,14 +265,18 @@ impl ModuleBindings {
         let Some(key) = cache.key(site, cancel)? else {
             return Ok(None);
         };
-        let Some(binding) = self.direct_imports.get(&key).filter(|binding| {
-            binding.from_module
-                && self.unique_written_name(key)
-                && binding.available_after <= site.start_byte()
-        }) else {
+        let Some(binding) = self
+            .direct_imports
+            .get(&key)
+            .filter(|binding| binding.from_module && self.unique_written_name(key))
+        else {
             return Ok(None);
         };
-        Self::visible_module_binding(
+        let available = binding.available_at(site.start_byte());
+        if !available && binding.conditional_suite.is_none() {
+            return Ok(None);
+        }
+        let visible = Self::visible_module_binding(
             cache,
             root,
             site,
@@ -242,7 +284,12 @@ impl ModuleBindings {
             binding.name_start,
             direct_callee,
             cancel,
-        )
+        )?;
+        // A conditional import can reach later code in its own suite only.
+        if !available && matches!(visible, Some(ModuleSlot::Written(_))) {
+            return Ok(Some(ModuleSlot::Unavailable));
+        }
+        Ok(visible)
     }
 
     fn visible_module_binding(
@@ -1296,6 +1343,26 @@ impl ModuleBindings {
             return Ok(());
         }
         if matches!(owner, Owner::Module)
+            && let Target::ModuleIteration { begin, end } = target
+            && matches!(
+                cache.evaluation_scope(node, cancel)?,
+                Some(super::EvaluationScope::Module)
+            )
+        {
+            // Reaching a loop body proves execution of its own target assignment.
+            self.module_iterations
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            let iterations = self.module_iterations.entry(key).or_default();
+            iterations
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            iterations.push(ModuleContextTarget {
+                name_start: node.start_byte(),
+                available_after: begin,
+                available_until: Some(end),
+            });
+        } else if matches!(owner, Owner::Module)
             && let Some((available_after, available_until)) = match target {
                 Target::ContextAssignment(end) | Target::Walrus(end) => Some((end, None)),
                 Target::InitializedAssignment(end) | Target::PlainAssignment(end)
@@ -1335,8 +1402,7 @@ impl ModuleBindings {
             .try_reserve(1)
             .map_err(|_| SinkError::AllocationFailed)?;
         let count = self.bindings.entry(key).or_default();
-        let maximum = if self.copied_namespace { u8::MAX } else { 2 };
-        *count = count.saturating_add(added).min(maximum);
+        *count = count.saturating_add(added);
         Ok(())
     }
 
@@ -1789,6 +1855,18 @@ impl ModuleBindings {
         } else {
             Target::Import(node.end_byte())
         };
+        let suite = node.parent().and_then(|block| {
+            if block.kind() == "module" {
+                return Some(None);
+            }
+            let branch = block.parent()?;
+            (branch.kind() == "if_statement"
+                && branch.child_by_field_name("consequence") == Some(block)
+                && branch
+                    .parent()
+                    .is_some_and(|parent| parent.kind() == "module"))
+            .then(|| Some(block.byte_range()))
+        });
         let mut names = node.walk();
         for name in node.children_by_field_name("name", &mut names) {
             if !cache.step(cancel)? {
@@ -1798,9 +1876,7 @@ impl ModuleBindings {
                 self.name(cache, binder, target, cancel)?;
                 if matches!(target, Target::Import(_))
                     && !self.copied_namespace
-                    && node
-                        .parent()
-                        .is_some_and(|parent| parent.kind() == "module")
+                    && let Some(suite) = &suite
                     && let Some(key) = cache.key(binder, cancel)?
                 {
                     self.direct_imports
@@ -1812,6 +1888,7 @@ impl ModuleBindings {
                             name_start: binder.start_byte(),
                             available_after: node.end_byte(),
                             from_module: node.kind() == "import_from_statement",
+                            conditional_suite: suite.clone(),
                         },
                     );
                 }
@@ -1910,6 +1987,16 @@ impl ModuleBindings {
                         && node.child_by_field_name("right").is_none()
                         && node.child_by_field_name("type").is_some();
                     let target = match node.kind() {
+                        "for_statement"
+                            if !function_scope
+                                && left.kind() == "identifier"
+                                && let Some(body) = node.child_by_field_name("body") =>
+                        {
+                            Target::ModuleIteration {
+                                begin: body.start_byte(),
+                                end: body.end_byte(),
+                            }
+                        }
                         "for_statement" | "for_in_clause" => Target::Iteration,
                         "augmented_assignment"
                             if cache.augmented_assignment_name(node, cancel)?.is_some() =>

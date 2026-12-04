@@ -1421,6 +1421,7 @@ impl QueryPack {
                             candidate.syntax,
                             "python.module_read"
                                 | "python.module_context_read"
+                                | "python.module_context_write"
                                 | "python.module_function"
                                 | "python.module_callable_read"
                                 | "python.module_callable_value_read"
@@ -2466,7 +2467,10 @@ impl QueryPack {
                                 }
                                 return Ok(());
                             }
-                            if receiver_proof {
+                            if receiver_proof
+                                && !(capture.node.kind() == "for_statement"
+                                    && candidate.syntax == "python.written_store")
+                            {
                                 return Ok(());
                             }
                             if candidate.syntax == "python.written_store" {

@@ -1242,13 +1242,13 @@ pub(super) fn recover(
         {
             return Ok(());
         }
-        // Python import repair updates the retained catalog across producer
-        // partitions. Only the individual worker payloads cross the wire.
+        // Python import and member-call repair updates the retained catalog.
+        // Only individual worker payloads cross the wire.
         let admitted = if captured
             .document
             .occurrences
             .iter()
-            .all(python_import_alias)
+            .all(|site| python_import_alias(site) || python_module_member_call(site))
         {
             plan.admit_generation(primary, limits, cancellation)?
         } else {

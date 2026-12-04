@@ -5719,11 +5719,15 @@ fn markdown_python_plain_fence_binds_assignments_after_the_initializer() {
     };
     let write = at(0, OccurrenceRole::Write);
     assert_eq!(write.target, declaration.target);
-    assert!(matches!(
-        at(1, OccurrenceRole::Read).target,
-        OccurrenceTarget::Unresolved { .. }
-    ));
+    assert_eq!(
+        at(1, OccurrenceRole::Reference).syntax_kind,
+        "python.module_binding_unavailable.reference"
+    );
     for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+        assert!(matches!(
+            at(1, role).target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
         let site = at(2, role);
         assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
         assert_eq!(site.enclosing, write.enclosing);

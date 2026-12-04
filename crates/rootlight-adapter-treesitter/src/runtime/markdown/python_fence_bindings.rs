@@ -23,6 +23,7 @@ pub(super) fn refine(
     };
     let mut additions = Vec::new();
     let mut read_spans = HashSet::new();
+    let mut before_binding = HashSet::new();
     for capture in captures.iter_mut() {
         cancel.check()?;
         if capture.syntax != "python.written_name_load" {
@@ -34,13 +35,21 @@ pub(super) fn refine(
         let Some(Some(binding)) = bindings.get(spelling) else {
             continue;
         };
-        if binding.visible_at > capture.start || !is_module_load(root, *capture, cancel)? {
+        if !is_module_load(root, *capture, cancel)? {
+            continue;
+        }
+        let span = (capture.start, capture.end);
+        if binding.visible_at > capture.start {
+            before_binding
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            before_binding.insert(span);
             continue;
         }
         read_spans
             .try_reserve(1)
             .map_err(|_| SinkError::AllocationFailed)?;
-        if !read_spans.insert((capture.start, capture.end)) {
+        if !read_spans.insert(span) {
             continue;
         }
         capture.syntax = "python.module_context_value_read";
@@ -86,6 +95,20 @@ pub(super) fn refine(
     }
     if additions.is_empty() {
         return Ok(());
+    }
+    for capture in captures.iter_mut() {
+        cancel.check()?;
+        if before_binding.contains(&(capture.start, capture.end)) {
+            let syntax = match (capture.role, capture.syntax) {
+                (StructuralRole::Reference, "python.identifier") => {
+                    "python.module_binding_unavailable"
+                }
+                (StructuralRole::Call, "python.call") => "python.module_call_unavailable",
+                _ => continue,
+            };
+            capture.syntax = syntax;
+            capture.required = true;
+        }
     }
     captures.retain(|capture| {
         let span = (capture.start, capture.end);
