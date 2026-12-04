@@ -12,6 +12,7 @@ use tree_sitter::Node;
 use super::{HARD_MAX_QUERY_CAPTURES, QueryCandidate, StructuralRole};
 
 mod module_scope;
+mod receiver_fields;
 
 type NameKey = [u8; 32];
 type ComprehensionBindings = HashMap<NameKey, Option<usize>>;
@@ -138,6 +139,7 @@ pub(super) struct CaptureCache<'source> {
     iterable_prefix_limit: Option<usize>,
     reads: HashMap<usize, Option<(usize, usize)>>,
     local_functions: HashMap<usize, Option<FunctionLocals>>,
+    receiver_classes: HashMap<usize, Option<receiver_fields::ClassFields>>,
     comprehensions: HashMap<usize, Option<ComprehensionBindings>>,
     type_scope_changes: HashMap<usize, module_scope::ModuleBindings>,
     has_type_parameters: Option<bool>,
@@ -168,6 +170,7 @@ impl<'source> CaptureCache<'source> {
             iterable_prefix_limit: None,
             reads: HashMap::new(),
             local_functions: HashMap::new(),
+            receiver_classes: HashMap::new(),
             comprehensions: HashMap::new(),
             type_scope_changes: HashMap::new(),
             has_type_parameters: None,
@@ -2579,6 +2582,99 @@ impl<'source> CaptureCache<'source> {
         Ok(())
     }
 
+    fn written_receiver(
+        &mut self,
+        root: Node<'_>,
+        function: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<NameKey>, AdapterError> {
+        let Some(parameters) = function.child_by_field_name("parameters") else {
+            return Ok(None);
+        };
+        let mut children = parameters.walk();
+        let mut receiver = None;
+        for parameter in parameters.named_children(&mut children) {
+            if !self.step(cancel)? {
+                return Ok(None);
+            }
+            if parameter.kind() == "comment" {
+                continue;
+            }
+            receiver = match parameter.kind() {
+                "identifier" => Some(parameter),
+                "default_parameter" | "typed_default_parameter" => {
+                    parameter.child_by_field_name("name")
+                }
+                "typed_parameter" => {
+                    let mut children = parameter.walk();
+                    parameter
+                        .named_children(&mut children)
+                        .find(|child| child.kind() != "comment")
+                        .filter(|child| child.kind() == "identifier")
+                }
+                _ => None,
+            };
+            break;
+        }
+        let Some(receiver) = receiver else {
+            return Ok(None);
+        };
+        let Some(key) = self.key(receiver, cancel)? else {
+            return Ok(None);
+        };
+        self.cache_locals(root, function, cancel)?;
+        Ok(self
+            .local_functions
+            .get(&function.id())
+            .and_then(Option::as_ref)
+            .filter(|locals| {
+                locals.proof.written_formal(key) == Some(receiver.start_byte())
+                    && !locals.proof.has_local_write(key)
+            })
+            .map(|_| key))
+    }
+
+    fn receiver_field_call(
+        &mut self,
+        root: Node<'_>,
+        expression: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        let Some(method) = self.local_owner(expression, cancel)? else {
+            return Ok(false);
+        };
+        let Some(class) = method
+            .parent()
+            .filter(|parent| parent.kind() == "block")
+            .and_then(|body| {
+                body.parent().filter(|parent| {
+                    parent.kind() == "class_definition"
+                        && parent.child_by_field_name("body") == Some(body)
+                })
+            })
+        else {
+            return Ok(false);
+        };
+        let Some(receiver) = self.written_receiver(root, method, cancel)? else {
+            return Ok(false);
+        };
+        let Some(name) = receiver_fields::field_name(self, expression, receiver, cancel)? else {
+            return Ok(false);
+        };
+        if !self.receiver_classes.contains_key(&class.id()) {
+            let fields = receiver_fields::ClassFields::build(self, root, class, cancel)?;
+            self.receiver_classes
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.receiver_classes.insert(class.id(), fields);
+        }
+        Ok(self
+            .receiver_classes
+            .get(&class.id())
+            .and_then(Option::as_ref)
+            .is_some_and(|fields| fields.contains(method.id(), name)))
+    }
+
     pub(super) fn refine(
         &mut self,
         root: Node<'_>,
@@ -2588,6 +2684,15 @@ impl<'source> CaptureCache<'source> {
         cancel: &Cancellation,
     ) -> Result<bool, AdapterError> {
         cancel.check()?;
+        if role == StructuralRole::Call
+            && node.kind() == "attribute"
+            && self.receiver_field_call(root, node, cancel)?
+        {
+            // The initializer proves a written slot without proving its callable value.
+            candidate.syntax = "python.local_call_unavailable";
+            candidate.required = true;
+            return Ok(true);
+        }
         if let Some(keep) = self.refine_directive(root, node, role, candidate, cancel)? {
             return Ok(keep);
         }

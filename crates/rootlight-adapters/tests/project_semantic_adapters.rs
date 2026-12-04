@@ -8194,6 +8194,72 @@ fn python_exception_effects_keep_the_handler_owner_and_written_alias() {
 }
 
 #[test]
+fn python_receiver_field_call_does_not_adopt_unrelated_named_functions() {
+    let source = concat!(
+        "class Bag:\n",
+        "    def __init__(box, callback):\n",
+        "        box.select = callback or (lambda item: item)\n",
+        "    def count(box):\n",
+        "        return 1\n",
+        "    def choose(bag, value):\n",
+        "        return bag.select(value) + bag.count()\n",
+        "    def use_foreign(bag, other, value):\n",
+        "        return other.select(value)\n",
+        "class Hooked:\n",
+        "    def __init__(self, value):\n",
+        "        self.select = value\n",
+        "    def __setattr__(self, name, value):\n",
+        "        object.__setattr__(self, name, value)\n",
+        "    def choose(self, value):\n",
+        "        return self.select(value)\n",
+    );
+    let project = ProjectFixture::new(
+        ["bag.py", "other.py"],
+        [source, "def select(value):\n    return value * 2\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&project);
+    let doc = output.document();
+    let file = project.sources[0].span().file();
+    let call = |written: &str, callee: &str| {
+        let start = source.find(written).unwrap();
+        let geometry = span(file, start, start + callee.len());
+        doc.occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite && site.source.span() == geometry)
+            .collect::<Vec<_>>()
+    };
+    let written = call("bag.select(value)", "bag.select");
+    let [site] = written.as_slice() else {
+        panic!("expected written field invocation")
+    };
+    assert_eq!(site.syntax_kind, "python.local_call_unavailable.call");
+    assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    let owner = doc
+        .entities
+        .iter()
+        .find(|entity| entity.canonical_name == "choose" && entity.qualified_name.contains("Bag"))
+        .unwrap()
+        .id;
+    assert_eq!(site.enclosing, Some(owner));
+    assert!(!doc.relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::Calls
+            && edge.evidence.source.as_ref() == Some(&site.source)
+    }));
+    for (written, callee) in [
+        ("bag.count()", "bag.count"),
+        ("other.select(value)", "other.select"),
+        ("self.select(value)", "self.select"),
+    ] {
+        let rows = call(written, callee);
+        let [unclaimed] = rows.as_slice() else {
+            panic!("expected authored invocation of {callee}")
+        };
+        assert_ne!(unclaimed.syntax_kind, "python.local_call_unavailable.call");
+    }
+}
+
+#[test]
 fn python_annotation_import_reads_keep_the_enclosing_project_owner() {
     let source = concat!(
         "def wrap():\n",
