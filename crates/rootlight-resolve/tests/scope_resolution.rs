@@ -5631,6 +5631,51 @@ fn c_formal_certificates_cannot_be_repaired_by_generic_resolution() {
 }
 
 #[test]
+fn python_instance_fields_do_not_supply_spelling_candidates() {
+    let mut fixture = Fixture::new();
+    let file = fixture.primary_file;
+    let owner = fixture.add_entity(10, "Board", file, EntityKind::Class, None);
+    let field = fixture.add_entity(11, "score", file, EntityKind::Field, Some(owner));
+    let consumer = fixture.add_entity(12, "inspect", file, EntityKind::Function, None);
+    fixture.add_occurrence(20, "score", file, OccurrenceRole::Reference, Some(consumer));
+    fixture.document.files[0].language = "python".to_owned();
+    fixture.document.provenance[0].language = "python".to_owned();
+    for entity in &mut fixture.document.entities {
+        entity.language = "python".to_owned();
+    }
+    fixture.document.occurrences[0].syntax_kind = "python.identifier.reference".to_owned();
+    fixture.validate();
+    let engine = ResolutionEngine::default();
+    let cancellation = Cancellation::new();
+    let batch = engine.resolve(&fixture.document, &cancellation).unwrap();
+    let [decision] = batch.decisions.as_slice() else {
+        panic!("expected one resolution decision");
+    };
+    assert!(matches!(
+        decision.outcome,
+        ResolutionOutcome::Unresolved { .. }
+    ));
+    let [rejected] = decision.explanation.rejected_candidates.as_slice() else {
+        panic!("expected the same-spelled field to be rejected");
+    };
+    assert_eq!(rejected.symbol, field);
+    assert_eq!(rejected.reason, RejectionReason::MissingLexicalEvidence);
+
+    fixture.document.occurrences[0].target = OccurrenceTarget::Resolved { symbol: field };
+    fixture.document.occurrences[0].syntax_kind =
+        "python.receiver_field_reference.reference".to_owned();
+    let resolved = fixture.document.occurrences[0].clone();
+    let applied = engine
+        .apply_document(
+            fixture.document.clone(),
+            ResolverFactContext::new(fixture.content_hash),
+            &cancellation,
+        )
+        .unwrap();
+    assert_eq!(applied.occurrences, [resolved]);
+}
+
+#[test]
 fn csharp_parameters_cannot_donate_spelling_candidates_without_native_owner_proof() {
     let mut fixture = Fixture::new();
     let file = fixture.primary_file;

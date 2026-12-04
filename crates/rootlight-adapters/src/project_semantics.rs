@@ -7590,6 +7590,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         )?;
         let mut index = BTreeMap::<String, Vec<SemanticEntity>>::new();
         for entity in &self.entities {
+            if self.analyzer.language == SemanticProjectLanguage::Python
+                && entity.kind == EntityKind::Field
+            {
+                // Python instance fields require the source-backed receiver path.
+                continue;
+            }
             // Import declarations identify the local alias, not the callable or
             // value behind it. Their definitions bind directly; references follow
             // the reviewed import-target path instead of adding the alias as a candidate.

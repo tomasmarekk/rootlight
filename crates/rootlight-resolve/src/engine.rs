@@ -383,6 +383,9 @@ impl ResolutionEngine {
             } else if bare_ecmascript_name && entity.kind == EntityKind::Method {
                 // A method property name cannot establish a receiverless lexical binding.
                 Some(RejectionReason::MissingLexicalEvidence)
+            } else if language == "python" && entity.kind == EntityKind::Field {
+                // An instance field requires a receiver proof before name scoring.
+                Some(RejectionReason::MissingLexicalEvidence)
             } else if matches!(entity.language.as_str(), "csharp" | "cpp")
                 && entity.kind == EntityKind::Parameter
             {

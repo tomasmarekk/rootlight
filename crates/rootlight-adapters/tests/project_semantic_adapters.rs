@@ -8400,6 +8400,8 @@ fn python_literal_slot_project_binding_survives_competing_symbols() {
         "        return board.score\n",
         "    def update(board, value):\n",
         "        board.score = value\n",
+        "def unrelated(other):\n",
+        "    return other.score\n",
     );
     let project = ProjectFixture::new(
         ["board.py", "collision.py"],
@@ -8489,6 +8491,51 @@ fn python_literal_slot_project_binding_survives_competing_symbols() {
                 .count(),
             1
         );
+    }
+    let foreign = source.find("other.score").unwrap() + "other.".len();
+    for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+        let sites = site_at(foreign, role);
+        let [site] = sites.as_slice() else {
+            panic!("expected one written {role:?} at the foreign receiver");
+        };
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    }
+}
+
+#[test]
+fn python_project_builtin_calls_ignore_instance_fields() {
+    let source = concat!(
+        "class Bag:\n",
+        "    __slots__ = \"set\"\n",
+        "    def __init__(self):\n",
+        "        self.set = set()\n",
+        "def make_items():\n",
+        "    return set()\n",
+    );
+    let project = ProjectFixture::new(["bag.py"], [source], SemanticProjectLanguage::Python);
+    let result = analyze_with_real_parser(&project);
+    let doc = result.document();
+    assert!(
+        doc.entities
+            .iter()
+            .any(|entity| { entity.kind == EntityKind::Field && entity.canonical_name == "set" })
+    );
+    let file = project.sources[0].span().file();
+    for (written, prefix) in [
+        ("self.set = set()", "self.set = "),
+        ("return set()", "return "),
+    ] {
+        let start = source.find(written).unwrap() + prefix.len();
+        let geometry = span(file, start, start + 3);
+        let calls = doc
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite && site.source.span() == geometry)
+            .collect::<Vec<_>>();
+        let [call] = calls.as_slice() else {
+            panic!("expected one written call to the builtin");
+        };
+        assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
     }
 }
 
