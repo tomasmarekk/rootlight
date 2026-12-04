@@ -26,6 +26,7 @@ enum EvaluationScope<'tree> {
 enum CapturedBinding {
     Formal(usize),
     Variable(usize),
+    Callable { start: usize, static_dispatch: bool },
 }
 
 fn spelling_key(
@@ -1786,6 +1787,7 @@ impl<'source> CaptureCache<'source> {
         let Some(key) = self.key(name, cancel)? else {
             return Ok(None);
         };
+        let reader = function.id();
         let mut outer = false;
         loop {
             self.cache_locals(root, function, cancel)?;
@@ -1802,6 +1804,27 @@ impl<'source> CaptureCache<'source> {
                 }
                 if let Some((binding, _)) = locals.proof.unique_written_assignment(key) {
                     return Ok(Some(CapturedBinding::Variable(binding)));
+                }
+                if let Some((start, static_dispatch)) =
+                    locals
+                        .proof
+                        .captured_callable(key, reader, name.start_byte())
+                {
+                    let static_dispatch = if static_dispatch && self.possible_directives(cancel)? {
+                        if self.conditional_scope.is_none() {
+                            self.conditional_scope =
+                                Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+                        }
+                        self.conditional_scope
+                            .as_ref()
+                            .is_some_and(|scope| scope.confirms_no_nonlocal_write(key))
+                    } else {
+                        static_dispatch
+                    };
+                    return Ok(Some(CapturedBinding::Callable {
+                        start,
+                        static_dispatch,
+                    }));
                 }
             }
             if !locals.proof.can_read_original_binding(key) {
@@ -1849,7 +1872,9 @@ impl<'source> CaptureCache<'source> {
         match (role, binding) {
             (
                 StructuralRole::Scope,
-                CapturedBinding::Formal(start) | CapturedBinding::Variable(start),
+                CapturedBinding::Formal(start)
+                | CapturedBinding::Variable(start)
+                | CapturedBinding::Callable { start, .. },
             ) => {
                 Self::mark_scope_target(candidate, node, start);
             }
@@ -1859,10 +1884,29 @@ impl<'source> CaptureCache<'source> {
             (StructuralRole::Reference, CapturedBinding::Variable(_)) => {
                 candidate.syntax = "python.captured_local_read";
             }
+            (StructuralRole::Reference, CapturedBinding::Callable { .. }) => {
+                candidate.syntax = "python.captured_callable_read";
+            }
             (StructuralRole::Call, CapturedBinding::Formal(_)) => {
                 candidate.syntax = "python.parameter_callee";
             }
-            (StructuralRole::Call, CapturedBinding::Variable(_)) => {
+            (
+                StructuralRole::Call,
+                CapturedBinding::Callable {
+                    static_dispatch: true,
+                    ..
+                },
+            ) => {
+                candidate.syntax = "python.declared_captured_callable";
+            }
+            (
+                StructuralRole::Call,
+                CapturedBinding::Variable(_)
+                | CapturedBinding::Callable {
+                    static_dispatch: false,
+                    ..
+                },
+            ) => {
                 candidate.syntax = "python.local_call_unavailable";
             }
             _ => return Ok(None),
@@ -2309,6 +2353,7 @@ impl<'source> CaptureCache<'source> {
                 "python.local_read" => Some("python.local_value_read"),
                 "python.captured_formal_read" => Some("python.captured_formal_value_read"),
                 "python.captured_local_read" => Some("python.captured_local_value_read"),
+                "python.captured_callable_read" => Some("python.captured_callable_value_read"),
                 "python.module_callable_read" => Some("python.module_callable_value_read"),
                 "python.local_iteration_read" => Some("python.local_iteration_value_read"),
                 "python.module_context_read" | "python.module_read" => {

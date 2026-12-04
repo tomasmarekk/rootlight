@@ -67,7 +67,10 @@ pub(super) fn admits_scope_target(
         target.record.kind == EntityKind::TypeParameter
     } else if rootlight_adapter_sdk::python_captured_formal_role(&reference.syntax_kind).is_some() {
         target.record.kind == EntityKind::Parameter
-    } else if rootlight_adapter_sdk::python_module_callable_role(&reference.syntax_kind).is_some() {
+    } else if rootlight_adapter_sdk::python_module_callable_role(&reference.syntax_kind)
+        .or_else(|| rootlight_adapter_sdk::python_captured_callable_role(&reference.syntax_kind))
+        .is_some()
+    {
         matches!(target.record.kind, EntityKind::Function | EntityKind::Class)
     } else {
         target.record.kind == EntityKind::Variable

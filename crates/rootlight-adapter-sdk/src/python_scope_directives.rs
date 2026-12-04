@@ -61,11 +61,20 @@ pub fn python_captured_binding_role(label: &str) -> Option<OccurrenceRole> {
     match label {
         "python.captured_local_read.reference" => Some(OccurrenceRole::Reference),
         "python.captured_local_value_read.reference" => Some(OccurrenceRole::Read),
-        _ => python_captured_formal_role(label),
+        _ => python_captured_formal_role(label).or_else(|| python_captured_callable_role(label)),
     }
 }
 
-/// Identify reads of a written module callable at a bare call site.
+/// Identify reads of a written callable in an enclosing function.
+pub fn python_captured_callable_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.captured_callable_read.reference" => Some(OccurrenceRole::Reference),
+        "python.captured_callable_value_read.reference" => Some(OccurrenceRole::Read),
+        _ => None,
+    }
+}
+
+/// Identify reads of a written module callable.
 pub fn python_module_callable_role(label: &str) -> Option<OccurrenceRole> {
     match label {
         "python.module_callable_read.reference" => Some(OccurrenceRole::Reference),
@@ -469,7 +478,9 @@ fn scope_targets<'src>(
             binding
         };
         let formal = captured.is_some() && python_captured_formal_role(label).is_some();
-        let names = if formal || module_callable.is_some() {
+        let callable = module_callable.is_some()
+            || (captured.is_some() && python_captured_callable_role(label).is_some());
+        let names = if formal || callable {
             &named_bindings
         } else {
             &definitions
@@ -489,7 +500,7 @@ fn scope_targets<'src>(
             (TYPE_PARAMETER, TYPE_PARAMETER_NAME)
         } else if formal {
             (FORMAL, IDENTIFIER_DEFINITION)
-        } else if module_callable.is_some() {
+        } else if callable {
             let declaration_kind = declaration.syntax_kind().as_str();
             if !matches!(
                 declaration_kind,
@@ -541,7 +552,7 @@ fn scope_targets<'src>(
             || name.syntax_kind().as_str() != expected_name
             || var.file() != binding.file()
             || var.start_byte() > binding.start_byte()
-            || (!formal && module_callable.is_none() && var.start_byte() != binding.start_byte())
+            || (!formal && !callable && var.start_byte() != binding.start_byte())
             || var.end_byte() < binding.end_byte()
         {
             continue;

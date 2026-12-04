@@ -214,6 +214,67 @@ fn python_written_module_callable_operands_keep_their_lexical_binding() {
 }
 
 #[test]
+fn python_captured_callables_keep_the_written_lexical_target() {
+    let source = concat!(
+        "def factory():\n",
+        "    def prepare(value):\n        return value + 1\n",
+        "    @decorate\n",
+        "    def memo(value):\n        return value\n",
+        "    class Worker:\n",
+        "        def prepare(self, value):\n            return value\n",
+        "        def run(self, value):\n            return memo(prepare(value))\n",
+        "    return Worker\n",
+    );
+    let normalized = output(source.as_bytes());
+    let doc = normalized.document();
+    let reader = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "run")
+        .unwrap()
+        .id;
+    for (name, definition, call) in [
+        ("prepare", "def prepare(value)", "prepare(value))"),
+        ("memo", "def memo(value)", "memo(prepare"),
+    ] {
+        let binding = source.find(definition).unwrap() as u64 + 4;
+        let OccurrenceTarget::Resolved { symbol: target } = doc
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span().start_byte() == binding
+                    && site.source.span().end_byte() == binding + name.len() as u64
+            })
+            .expect("written closure declaration")
+            .target
+        else {
+            panic!("written callable has no symbol")
+        };
+        let use_start = source.find(call).unwrap() as u64;
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let sites: Vec<_> = doc
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == use_start
+                        && site.source.span().end_byte() == use_start + name.len() as u64
+                })
+                .collect();
+            let [use_site] = sites.as_slice() else {
+                panic!("expected exactly one authored {role:?} for {name}")
+            };
+            assert_eq!(use_site.enclosing, Some(reader));
+            assert_eq!(
+                use_site.target,
+                OccurrenceTarget::Resolved { symbol: target }
+            );
+        }
+    }
+}
+
+#[test]
 fn nested_python_functions_read_their_enclosing_assignment_slots() {
     let source = "def speed():\n    return 99\n\ndef run(value):\n    speed: int = value + 1\n    if (limit := value * 2):\n        def forward():\n            class Window:\n                speed = 42\n                def next_value(self):\n                    return speed + limit\n            return Window\n        return forward\n    return None\n\ndef wall():\n    speed = 5\n    def intermediate():\n        speed = 7\n        def reader():\n            return speed\n        return reader\n    return intermediate\n";
     let analysis = output(source.as_bytes());

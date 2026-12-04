@@ -22,6 +22,7 @@ pub(super) struct ModuleBindings {
     directive_names: HashSet<NameKey>,
     directive_slots: HashMap<(Option<usize>, NameKey), Option<(usize, usize)>>,
     directive_definitions: HashSet<usize>,
+    nonlocal_writes: HashSet<NameKey>,
     directive_unknown: bool,
     local: Option<LocalScopeBindings>,
 }
@@ -35,7 +36,15 @@ struct LocalScopeBindings {
     assignment_targets: HashMap<NameKey, (usize, usize)>,
     repeated_assignments: HashMap<NameKey, Option<RepeatedAssignment>>,
     iterations: HashMap<NameKey, usize>,
+    callables: HashMap<NameKey, WrittenLocalCallable>,
     written: HashSet<NameKey>,
+}
+
+struct WrittenLocalCallable {
+    name_start: usize,
+    declaration: usize,
+    direct_body: bool,
+    decorated: bool,
 }
 
 struct RepeatedAssignment {
@@ -108,6 +117,10 @@ impl ModuleBindings {
 
     fn unique_written_name(&self, key: NameKey) -> bool {
         self.complete && !self.unknown && self.bindings.get(&key) == Some(&1)
+    }
+
+    pub(super) fn confirms_no_nonlocal_write(&self, key: NameKey) -> bool {
+        self.complete && !self.unknown && !self.nonlocal_writes.contains(&key)
     }
 
     pub(super) fn module_context_target(&self, key: NameKey) -> Option<(usize, usize)> {
@@ -303,6 +316,22 @@ impl ModuleBindings {
         self.local.as_ref()?.formals.get(&key).copied().flatten()
     }
 
+    pub(super) fn captured_callable(
+        &self,
+        key: NameKey,
+        reader: usize,
+        site: usize,
+    ) -> Option<(usize, bool)> {
+        self.unique_written_name(key).then_some(())?;
+        let callable = self.local.as_ref()?.callables.get(&key)?;
+        Some((
+            callable.name_start,
+            !callable.decorated
+                && callable.name_start < site
+                && (callable.direct_body || callable.declaration == reader),
+        ))
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.complete = false;
     }
@@ -479,12 +508,16 @@ impl ModuleBindings {
             Owner::Module => None,
             Owner::Comprehension => return Ok(()),
         };
+        let directives = local.and_then(|id| self.directives.get(&id));
+        if directives.is_some_and(|scope| scope.nonlocal.contains(&key)) {
+            self.nonlocal_writes
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.nonlocal_writes.insert(key);
+            return Ok(());
+        }
         if !self.directive_names.contains(&key)
-            || local
-                .and_then(|id| self.directives.get(&id))
-                .is_some_and(|directives| {
-                    directives.global.contains(&key) || directives.nonlocal.contains(&key)
-                })
+            || directives.is_some_and(|scope| scope.global.contains(&key))
         {
             return Ok(());
         }
@@ -856,6 +889,34 @@ impl ModuleBindings {
         let Some(parent) = declaration.parent() else {
             return Ok(());
         };
+        if let Some(local) = self.local.as_mut() {
+            if declaration.child_by_field_name("type_parameters").is_none()
+                && let Some(key) = cache.key(name, cancel)?
+            {
+                let decorated = parent.kind() == "decorated_definition";
+                let statement = if decorated { parent } else { declaration };
+                let direct_body = statement.parent().is_some_and(|block| {
+                    block.parent().is_some_and(|function| {
+                        function.kind() == "function_definition"
+                            && function.child_by_field_name("body") == Some(block)
+                    })
+                });
+                local
+                    .callables
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                local.callables.insert(
+                    key,
+                    WrittenLocalCallable {
+                        name_start: name.start_byte(),
+                        declaration: declaration.id(),
+                        direct_body,
+                        decorated,
+                    },
+                );
+            }
+            return Ok(());
+        }
         let decorated = parent.kind() == "decorated_definition"
             && parent
                 .parent()

@@ -8063,6 +8063,94 @@ fn check_python_module_callable_reads(source: &str) {
 }
 
 #[test]
+fn python_captured_callables_keep_lexical_reads_and_distinguish_wrapper_dispatch() {
+    let source = concat!(
+        "def make():\n",
+        "    def choose(value):\n        return value\n",
+        "    @wrap\n",
+        "    def cached(value):\n        return value\n",
+        "    def run(value):\n",
+        "        selected = choose(value)\n",
+        "        return cached(selected)\n",
+        "    return run\n",
+    );
+    check_python_captured_callable_dispatch(source, false);
+    let read_only = source.replace(
+        "    return run",
+        "    def inspect():\n        nonlocal choose\n        return choose\n    return run",
+    );
+    check_python_captured_callable_dispatch(&read_only, false);
+    let rebound = source.replace(
+        "    return run",
+        "    def replace(callback):\n        nonlocal choose\n        choose = callback\n    replace(external)\n    return run",
+    );
+    let rebound = format!("def external(value):\n    return value * 3\n\n{rebound}");
+    check_python_captured_callable_dispatch(&rebound, true);
+}
+
+fn check_python_captured_callable_dispatch(source: &str, choice_rebound: bool) {
+    let fixture = ProjectFixture::new(
+        ["current.py", "other.py"],
+        [
+            source,
+            "def choose(value):\n    return value * 2\n\ndef cached(value):\n    return value\n",
+        ],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let doc = output.document();
+    let file = fixture.sources[0].span().file();
+    let owner = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "run")
+        .unwrap()
+        .id;
+    for (name, at, wrapped) in [
+        ("choose", "choose(value)\n", choice_rebound),
+        ("cached", "cached(selected)", true),
+    ] {
+        let start = source.find(&format!("def {name}")).unwrap() + 4;
+        let authored = span(file, start, start + name.len());
+        let OccurrenceTarget::Resolved { symbol: target } = doc
+            .occurrences
+            .iter()
+            .find(|site| site.role == OccurrenceRole::Definition && site.source.span() == authored)
+            .expect("written callable declaration")
+            .target
+        else {
+            panic!("written callable has no symbol")
+        };
+        let written = source.rfind(at).unwrap();
+        let call_span = span(file, written, written + name.len());
+        for role in [
+            OccurrenceRole::Reference,
+            OccurrenceRole::Read,
+            OccurrenceRole::CallSite,
+        ] {
+            let selected: Vec<_> = doc
+                .occurrences
+                .iter()
+                .filter(|site| site.role == role && site.source.span() == call_span)
+                .collect();
+            let [site] = selected.as_slice() else {
+                panic!("expected unique {role:?} for {name}")
+            };
+            assert_eq!(site.enclosing, Some(owner));
+            if role == OccurrenceRole::CallSite && wrapped {
+                assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+                assert!(!doc.relations.iter().any(|edge| {
+                    edge.predicate == RelationPredicate::Calls
+                        && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(site.id)
+                }));
+            } else {
+                assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+            }
+        }
+    }
+}
+
+#[test]
 fn python_written_module_variables_bind_operand_reads_without_qualifying_invocation() {
     let source = "value = 1\nvalue()\n";
     let fixture = ProjectFixture::new(["written.py"], [source], SemanticProjectLanguage::Python);

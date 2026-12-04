@@ -7953,6 +7953,21 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             });
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
+            && occurrence.syntax_kind == "python.declared_captured_callable.call"
+        {
+            let target = self
+                .python_scope_targets
+                .get(&(occurrence.source.span(), OccurrenceRole::Read))
+                .and_then(|declaration| {
+                    self.symbol_by_declaration
+                        .get(&(occurrence.file, *declaration))
+                });
+            return Ok(ResolutionCandidates {
+                symbols: target.copied().into_iter().collect(),
+                kind: ResolutionKind::Binding,
+            });
+        }
+        if self.analyzer.language == SemanticProjectLanguage::Python
             && occurrence.role == OccurrenceRole::CallSite
             && matches!(
                 occurrence.syntax_kind.as_str(),
