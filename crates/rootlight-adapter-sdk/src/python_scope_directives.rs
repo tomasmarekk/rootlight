@@ -6,6 +6,7 @@ use rootlight_cancel::Cancellation;
 use rootlight_ids::FileId;
 use rootlight_ir::{OccurrenceRole, SourceSpan};
 
+use crate::python_expression_scopes::{DOCTEST_NAMESPACE, is_python_comprehension};
 use crate::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind};
 
 const GLOBAL: &str = "python.global_directive.reference";
@@ -38,6 +39,9 @@ const RECEIVER_SLOT_FIELD: &str = "python.receiver_slot_field.declaration";
 const RECEIVER_SLOT_NAME: &str = "python.receiver_slot_field_name.definition";
 const RECEIVER_FIELD_NAME: &str = "python.receiver_field_name.definition";
 const RECEIVER_FIELD_INITIAL_WRITE: &str = "python.receiver_field_initial_write.reference";
+const DOCTEST_NAME: &str = "python.doctest_binding_name.definition";
+const DOCTEST_FUNCTION: &str = "python.doctest_function.declaration";
+const DOCTEST_VARIABLE: &str = "python.doctest_variable.declaration";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -109,6 +113,18 @@ pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
         .or_else(|| function_local_binding_role(label))
         .or_else(|| module_context_binding_role(label))
         .or_else(|| python_receiver_field_role(label))
+        .or_else(|| python_doctest_binding_role(label))
+}
+
+/// Identify effects with an exact definition in the same authored doctest namespace.
+pub fn python_doctest_binding_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.doctest_reference.reference" => Some(OccurrenceRole::Reference),
+        "python.doctest_value_read.reference" => Some(OccurrenceRole::Read),
+        "python.doctest_write.reference" => Some(OccurrenceRole::Write),
+        "python.doctest_local_callee.call" => Some(OccurrenceRole::CallSite),
+        _ => None,
+    }
 }
 
 /// Identify typed effects that need a written instance field in the same class.
@@ -265,8 +281,7 @@ fn module_evaluation_owner<'fact>(
         let inside = boundary.file() == site.file()
             && boundary.start_byte() <= site.start_byte()
             && site.end_byte() <= boundary.end_byte();
-        let comprehension = crate::is_python_anonymous_scope(scope.syntax_kind().as_str())
-            && scope.syntax_kind().as_str() != "python.lambda.declaration";
+        let comprehension = is_python_comprehension(scope.syntax_kind().as_str());
         // A comprehension's outer iterable, like a function's default, runs outside its scope.
         if inside != comprehension {
             return Ok(None);
@@ -350,9 +365,14 @@ fn scope_targets<'src>(
         && facts
             .iter()
             .any(|fact| python_receiver_field_role(fact.syntax_kind().as_str()).is_some());
+    let has_doctest_bindings = expression_bindings
+        && facts
+            .iter()
+            .any(|fact| python_doctest_binding_role(fact.syntax_kind().as_str()).is_some());
     if !has_expression_bindings
         && !has_module_bindings
         && !has_receiver_fields
+        && !has_doctest_bindings
         && !facts.iter().any(is_python_scope_target_marker)
     {
         return Ok(HashMap::new());
@@ -395,6 +415,7 @@ fn scope_targets<'src>(
                             | MODULE_ASSIGNMENT_NAME
                             | RECEIVER_FIELD_NAME
                             | RECEIVER_SLOT_NAME
+                            | DOCTEST_NAME
                     )))
         {
             unique(&mut definitions, span, fact)?;
@@ -451,7 +472,7 @@ fn scope_targets<'src>(
                 | ("python.class_body.scope_type", "python.class.declaration")
                 | ("python.lambda_body.scope_type", "python.lambda.declaration") => true,
                 ("python.first_comprehension_iterable.scope_type", label) => {
-                    crate::is_python_anonymous_scope(label) && label != "python.lambda.declaration"
+                    is_python_comprehension(label)
                 }
                 _ => false,
             }
@@ -484,6 +505,9 @@ fn scope_targets<'src>(
         let receiver_field = has_receiver_fields
             .then(|| python_receiver_field_role(label))
             .flatten();
+        let doctest = has_doctest_bindings
+            .then(|| python_doctest_binding_role(label))
+            .flatten();
         let Some(role) = type_use
             .or(captured)
             .or(module_callable)
@@ -491,6 +515,7 @@ fn scope_targets<'src>(
             .or(function_binding)
             .or(module_binding)
             .or(receiver_field)
+            .or(doctest)
             .or_else(|| python_scope_directive_role(label))
         else {
             continue;
@@ -500,6 +525,7 @@ fn scope_targets<'src>(
         }
         let span = fact.span();
         let binding = if label == RECEIVER_FIELD_INITIAL_WRITE
+            || doctest == Some(OccurrenceRole::Write)
             || (label != REPEATED_UPDATE
                 && comprehension.or(function_binding).or(module_binding)
                     == Some(OccurrenceRole::Write))
@@ -539,7 +565,16 @@ fn scope_targets<'src>(
             label,
             ENCLOSING_ASSIGNMENT_WRITE | ENCLOSING_ASSIGNMENT_REFERENCE | ENCLOSING_ASSIGNMENT_READ
         );
-        let (expected_declaration, expected_name) = if type_use.is_some() {
+        let (expected_declaration, expected_name) = if doctest.is_some() {
+            let declaration_kind = declaration.syntax_kind().as_str();
+            if !matches!(declaration_kind, DOCTEST_FUNCTION | DOCTEST_VARIABLE)
+                || role == OccurrenceRole::CallSite && declaration_kind != DOCTEST_FUNCTION
+                || role == OccurrenceRole::Write && declaration_kind != DOCTEST_VARIABLE
+            {
+                continue;
+            }
+            (declaration_kind, DOCTEST_NAME)
+        } else if type_use.is_some() {
             (TYPE_PARAMETER, TYPE_PARAMETER_NAME)
         } else if formal {
             (FORMAL, IDENTIFIER_DEFINITION)
@@ -617,12 +652,26 @@ fn scope_targets<'src>(
         {
             continue;
         }
-        let anonymous =
-            comprehension.is_some() || function_binding.is_some() || module_binding.is_some();
+        let anonymous = comprehension.is_some()
+            || function_binding.is_some()
+            || module_binding.is_some()
+            || doctest.is_some();
         let Some(destination) = owner(&ids, declaration, anonymous, cancel)? else {
             continue;
         };
         let mut current = owner(&ids, fact, anonymous, cancel)?;
+        if doctest.is_some() {
+            if destination.syntax_kind().as_str() == DOCTEST_NAMESPACE
+                && current.is_some_and(|reader| reader.local_id() == destination.local_id())
+            {
+                unique(
+                    &mut targets,
+                    (span, role),
+                    (declaration.local_id(), name.local_id()),
+                )?;
+            }
+            continue;
+        }
         if receiver_field.is_some() {
             let Some(reader) = current
                 .filter(|scope| scope.syntax_kind().as_str() == "python.function.declaration")

@@ -2500,6 +2500,120 @@ fn check_receiver_field_artifact(text: &str, declaration_start: usize) {
     assert_eq!(replay.document(), document);
 }
 
+#[test]
+fn python_doctest_written_bindings_remain_inside_their_transcript() {
+    let source = concat!(
+        "def transform():\n",
+        "    return 'host'\n",
+        "\n",
+        "def demonstrate():\n",
+        "    \"\"\"\n",
+        "    >>> parked = 7  # doctest: +SKIP\n",
+        "    >>> def transform():\n",
+        "    ...     return 'example'\n",
+        "    >>> result = transform()\n",
+        "    >>> result\n",
+        "    'example'\n",
+        "    >>> replaced = 1\n",
+        "    >>> replaced = 2\n",
+        "    >>> replaced\n",
+        "    2\n",
+        "    \"\"\"\n",
+        "\n",
+        "def another():\n",
+        "    \"\"\"\n",
+        "    >>> transform()\n",
+        "    'host'\n",
+        "    \"\"\"\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    assert!(
+        !document
+            .entities
+            .iter()
+            .any(|entity| { matches!(entity.canonical_name.as_str(), "parked" | "replaced") })
+    );
+    let module_declaration = source.find("def transform").unwrap() + "def ".len();
+    let example_declaration = source.find(">>> def transform").unwrap() + ">>> def ".len();
+    let original = definition_of_kind(
+        document,
+        "transform",
+        module_declaration as u64,
+        (module_declaration + "transform".len()) as u64,
+        EntityKind::Function,
+    );
+    let local = definition_of_kind(
+        document,
+        "transform",
+        example_declaration as u64,
+        (example_declaration + "transform".len()) as u64,
+        EntityKind::Function,
+    );
+    let host = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Function && entity.canonical_name == "demonstrate"
+        })
+        .unwrap();
+    let namespace = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Namespace
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(host.id))
+        })
+        .expect("the documented examples share one nested namespace");
+    let declaration = source.find(">>> result =").unwrap() + ">>> ".len();
+    let variable = definition_of_kind(
+        document,
+        "result",
+        declaration as u64,
+        (declaration + "result".len()) as u64,
+        EntityKind::Variable,
+    );
+    for symbol in [local, variable] {
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == symbol
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(namespace.id))
+        }));
+    }
+    let at = |start, width, role| {
+        document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == role
+                    && site.source.span().start_byte() == start as u64
+                    && site.source.span().end_byte() == (start + width) as u64
+            })
+            .collect::<Vec<_>>()
+    };
+    let use_site = source.find(">>> result\n").unwrap() + ">>> ".len();
+    for (start, role) in [
+        (declaration, OccurrenceRole::Write),
+        (use_site, OccurrenceRole::Read),
+        (use_site, OccurrenceRole::Reference),
+    ] {
+        let rows = at(start, "result".len(), role);
+        let [site] = rows.as_slice() else {
+            panic!("expected one written doctest effect at {start}");
+        };
+        assert_eq!(site.enclosing, Some(namespace.id));
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: variable });
+    }
+    let local_call = source.find(">>> result = transform").unwrap() + ">>> result = ".len();
+    let independent_call = source.find(">>> transform()").unwrap() + ">>> ".len();
+    for (start, target) in [(local_call, local), (independent_call, original)] {
+        let rows = at(start, "transform".len(), OccurrenceRole::CallSite);
+        let [site] = rows.as_slice() else {
+            panic!("expected one written doctest call at {start}");
+        };
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+    }
+}
+
 fn definition(
     document: &rootlight_ir::NormalizedIrDocument,
     name: &str,

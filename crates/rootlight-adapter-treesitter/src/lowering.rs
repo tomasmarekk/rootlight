@@ -6797,10 +6797,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             | "python.module_read.reference"
                             | "python.module_context_value_read.reference"
                             | "python.module_context_write.reference"
-                    ) || rootlight_adapter_sdk::python_import_annotation_role(
+                    ) || rootlight_adapter_sdk::python_doctest_binding_role(
                         &occurrence.syntax_kind,
                     )
-                    .is_some())
+                    .is_some()
+                        || rootlight_adapter_sdk::python_import_annotation_role(
+                            &occurrence.syntax_kind,
+                        )
+                        .is_some())
                         && let ContainerRef::Entity(owner) = target.direct_parent
                     {
                         // These uses have a verified owner shared with their written slot.
@@ -11338,6 +11342,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
             } else if fact.syntax_kind().as_str() == "trig.default_graph.module" {
                 // The unlabelled block owns source without introducing a written binding.
                 (std::borrow::Cow::Borrowed("<default-graph>"), None)
+            } else if fact.syntax_kind().as_str() == "python.doctest_namespace.declaration" {
+                (std::borrow::Cow::Borrowed("<doctest>"), None)
             } else if is_explicit_file_module(fact, self.language_for_fact(fact)) {
                 let name = self.request.source().path().as_str();
                 (std::borrow::Cow::Borrowed(name), None)

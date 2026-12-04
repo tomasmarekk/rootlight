@@ -232,7 +232,29 @@ class Maker:
             let OccurrenceTarget::Resolved { symbol: owner } = definition.target else {
                 panic!("expected written docstring owner")
             };
-            assert_eq!(call.enclosing, Some(owner), "{marker}");
+            let transcript_start = source[definition.source.span().end_byte() as usize..]
+                .find("\"\"\"")
+                .unwrap()
+                + definition.source.span().end_byte() as usize;
+            let transcript_end =
+                source[transcript_start + 3..].find("\"\"\"").unwrap() + transcript_start + 6;
+            let scope = document
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == call.enclosing)
+                .expect("the call belongs to the evaluated transcript");
+            assert_eq!(scope.kind, EntityKind::Namespace, "{marker}");
+            assert_eq!(
+                scope.container,
+                Some(rootlight_ir::ContainerRef::Entity(owner)),
+                "{marker}"
+            );
+            let scope_span = scope.evidence.source.as_ref().unwrap().span();
+            assert_eq!(
+                (scope_span.start_byte(), scope_span.end_byte()),
+                (transcript_start as u64, transcript_end as u64),
+                "{marker}"
+            );
             let edges: Vec<_> = document
                 .relations
                 .iter()

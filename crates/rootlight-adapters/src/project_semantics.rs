@@ -3508,9 +3508,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         | "python.local_iteration_variable.declaration"
                         | "python.enclosing_assignment_variable.declaration"
                         | "python.rebound_local_variable.declaration"
+                        | "python.doctest_function.declaration"
+                        | "python.doctest_variable.declaration"
                 );
                 let anonymous =
                     declaration.syntax_kind().as_str() == "rust.anonymous_function.declaration";
+                let doctest_namespace =
+                    declaration.syntax_kind().as_str() == "python.doctest_namespace.declaration";
                 let javascript_bound_constructor = self.analyzer.language
                     == SemanticProjectLanguage::JavaScript
                     && declaration.syntax_kind().as_str()
@@ -3932,7 +3936,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     let definition = definition_captures
                         .get(&declaration.local_id())
                         .and_then(|captures| select_unique_syntax_fact(captures));
-                    if definition.is_none() && !anonymous {
+                    if definition.is_none() && !anonymous && !doctest_namespace {
                         break 'draft None;
                     }
                     if javascript_bound_constructor
@@ -4005,6 +4009,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     }
                     let name = if computed_method.is_some() {
                         Some(std::borrow::Cow::Borrowed("<computed-method>"))
+                    } else if doctest_namespace {
+                        Some(std::borrow::Cow::Borrowed("<doctest>"))
                     } else if anonymous || javascript_bound_constructor {
                         Some(std::borrow::Cow::Borrowed("<anonymous>"))
                     } else if let Some(definition) = quoted_interface_name {
@@ -4041,7 +4047,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     let name = name.as_ref();
                     let declaration_text = text_for(declaration.span())
                         .ok_or_else(|| provider_failure("project-declaration-span"))?;
-                    let header = if let Some(method) = &computed_method {
+                    let header = if doctest_namespace {
+                        name.to_owned()
+                    } else if let Some(method) = &computed_method {
                         text_for(method.parameters)
                             .ok_or_else(|| provider_failure("project-computed-method-parameters"))?
                             .to_owned()
@@ -5135,7 +5143,33 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 }))
                             || fact.syntax_kind().as_str()
                                 == "python.module_context_read.reference";
-                        let enclosing_declaration = if import_annotation_owner.is_some() {
+                        let label = fact.syntax_kind().as_str();
+                        let doctest_site =
+                            rootlight_adapter_sdk::python_doctest_binding_role(label).is_some()
+                                || matches!(
+                                    label,
+                                    "python.doctest_callee.call"
+                                        | "python.doctest_module_callee.call"
+                                );
+                        let doctest_owner = if doctest_site {
+                            enclosing_declaration_matching(
+                                fact,
+                                &facts_by_id,
+                                &declaration_kinds,
+                                |kind| kind == EntityKind::Namespace,
+                            )
+                            .filter(|id| {
+                                facts_by_id.get(id).is_some_and(|scope| {
+                                    scope.syntax_kind().as_str()
+                                        == "python.doctest_namespace.declaration"
+                                })
+                            })
+                        } else {
+                            None
+                        };
+                        let enclosing_declaration = if doctest_owner.is_some() {
+                            doctest_owner
+                        } else if import_annotation_owner.is_some() {
                             import_annotation_owner
                         } else if scoped_module_binding {
                             None

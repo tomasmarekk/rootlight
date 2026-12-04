@@ -1,0 +1,286 @@
+//! Collect direct writes and earlier-name uses within one authored transcript.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::query_pack::python_written_identifier_load;
+
+use super::{
+    AdapterError, Cancellation, Node, Origin, Projection, PythonDoctestNamespace, QueryCandidate,
+    SinkError, StructuralRole, in_transcript_scope, try_reserve_cancellable,
+};
+
+type NameKey = [u8; 32];
+
+#[derive(Clone, Copy)]
+struct Binding {
+    name: Origin,
+    callable: bool,
+    depth: usize,
+}
+
+struct Use {
+    key: NameKey,
+    site: Origin,
+    depth: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Locals {
+    first_example: Option<usize>,
+    bindings: HashMap<NameKey, Binding>,
+    uses: Vec<Use>,
+}
+
+impl Locals {
+    pub(super) fn record_example_start(&mut self, start: usize) {
+        self.first_example.get_or_insert(start);
+    }
+
+    pub(super) fn record_use(
+        &mut self,
+        node: Node<'_>,
+        source: &Projection,
+        bytes: &[u8],
+        depth: usize,
+        cancellation: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        if self.bindings.is_empty() || node.kind() != "identifier" {
+            return Ok(());
+        }
+        let Some((key, site)) = exact_name(node, source, bytes, cancellation)? else {
+            return Ok(());
+        };
+        if self.bindings.contains_key(&key)
+            && in_transcript_scope(node, cancellation)?
+            && python_written_identifier_load(node, cancellation)?
+        {
+            self.uses
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.uses.push(Use { key, site, depth });
+        }
+        Ok(())
+    }
+
+    pub(super) fn record_writes(
+        &mut self,
+        root: Node<'_>,
+        source: &Projection,
+        bytes: &[u8],
+        depth: usize,
+        cancellation: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let mut cursor = root.walk();
+        for statement in root.named_children(&mut cursor) {
+            cancellation.check()?;
+            if statement.kind() == "function_definition"
+                && statement.child_by_field_name("type_parameters").is_none()
+                && let Some(name) = statement.child_by_field_name("name")
+            {
+                self.insert(name, source, bytes, true, depth, cancellation)?;
+            }
+            if statement.kind() != "expression_statement" {
+                continue;
+            }
+            let mut expression = statement.named_child(0);
+            while let Some(assignment) = expression.filter(|node| node.kind() == "assignment") {
+                cancellation.check()?;
+                if assignment.child_by_field_name("type").is_some() {
+                    break;
+                }
+                expression = assignment.child_by_field_name("right");
+                if expression.is_some()
+                    && let Some(name) = assignment
+                        .child_by_field_name("left")
+                        .filter(|node| node.kind() == "identifier")
+                {
+                    self.insert(name, source, bytes, false, depth, cancellation)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn insert(
+        &mut self,
+        name: Node<'_>,
+        source: &Projection,
+        bytes: &[u8],
+        callable: bool,
+        depth: usize,
+        cancellation: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let Some((key, name)) = exact_name(name, source, bytes, cancellation)? else {
+            return Ok(());
+        };
+        self.bindings
+            .try_reserve(1)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        self.bindings.entry(key).or_insert(Binding {
+            name,
+            callable,
+            depth,
+        });
+        Ok(())
+    }
+
+    pub(super) fn finish(
+        self,
+        changed: &PythonDoctestNamespace,
+        doc: Node<'_>,
+        depth: usize,
+        first_row: usize,
+        candidates: &mut Vec<QueryCandidate>,
+        cancellation: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let calls_end = candidates.len();
+        let mut bindings = self.bindings;
+        bindings.retain(|key, _| changed.written_once(*key));
+        let Some(first) = self.first_example else {
+            return Ok(());
+        };
+        let mut written_calls = HashSet::new();
+        written_calls
+            .try_reserve(self.uses.len())
+            .map_err(|_| SinkError::AllocationFailed)?;
+        let capture_count = self
+            .uses
+            .len()
+            .saturating_mul(3)
+            .saturating_add(bindings.len().saturating_mul(3))
+            .saturating_add(2);
+        try_reserve_cancellable(
+            candidates,
+            capture_count,
+            cancellation,
+            "python-doctest-bindings",
+        )?;
+        candidates.extend([
+            candidate(
+                Origin {
+                    start: doc.start_byte(),
+                    end: doc.end_byte(),
+                },
+                depth,
+                StructuralRole::Declaration,
+                "python.doctest_namespace",
+            ),
+            candidate(
+                Origin {
+                    start: first,
+                    end: doc.end_byte(),
+                },
+                depth + 1,
+                StructuralRole::ScopeType,
+                "python.doctest_body",
+            ),
+        ]);
+        for binding in bindings.values() {
+            cancellation.check()?;
+            let declaration = if binding.callable {
+                "python.doctest_function"
+            } else {
+                "python.doctest_variable"
+            };
+            candidates.extend([
+                candidate(
+                    binding.name,
+                    binding.depth,
+                    StructuralRole::Declaration,
+                    declaration,
+                ),
+                candidate(
+                    binding.name,
+                    binding.depth + 1,
+                    StructuralRole::Definition,
+                    "python.doctest_binding_name",
+                ),
+            ]);
+            if !binding.callable {
+                candidates.push(candidate(
+                    binding.name,
+                    binding.depth + 1,
+                    StructuralRole::Reference,
+                    "python.doctest_write",
+                ));
+            }
+        }
+        for usage in self.uses {
+            cancellation.check()?;
+            let Some(binding) = bindings
+                .get(&usage.key)
+                .filter(|binding| binding.name.end <= usage.site.start)
+            else {
+                continue;
+            };
+            let proof = Origin {
+                start: binding.name.start,
+                end: usage.site.end,
+            };
+            candidates.extend([
+                candidate(
+                    usage.site,
+                    usage.depth,
+                    StructuralRole::Reference,
+                    "python.doctest_reference",
+                ),
+                candidate(
+                    usage.site,
+                    usage.depth,
+                    StructuralRole::Reference,
+                    "python.doctest_value_read",
+                ),
+                candidate(
+                    proof,
+                    usage.depth,
+                    StructuralRole::Signature,
+                    "python.scope_target_before",
+                ),
+            ]);
+            if binding.callable {
+                written_calls.insert((usage.site.start, usage.site.end));
+            }
+        }
+        for call in &mut candidates[first_row..calls_end] {
+            cancellation.check()?;
+            if call.role == StructuralRole::Call && written_calls.contains(&(call.start, call.end))
+            {
+                call.syntax = "python.doctest_local_callee";
+                call.required = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn exact_name(
+    node: Node<'_>,
+    source: &Projection,
+    raw: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<(NameKey, Origin)>, AdapterError> {
+    let Some(origin) = source.origin(node.byte_range()) else {
+        return Ok(None);
+    };
+    let written = &source.code[node.byte_range()];
+    if raw.get(origin.start..origin.end) != Some(written) {
+        return Ok(None);
+    }
+    Ok(PythonDoctestNamespace::binding_key(written, cancellation)?.map(|key| (key, origin)))
+}
+
+fn candidate(
+    origin: Origin,
+    depth: usize,
+    role: StructuralRole,
+    syntax: &'static str,
+) -> QueryCandidate {
+    QueryCandidate {
+        start: origin.start,
+        end: origin.end,
+        role,
+        syntax,
+        required: true,
+        native_depth: depth,
+    }
+}

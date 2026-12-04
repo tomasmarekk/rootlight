@@ -6,6 +6,8 @@ use crate::query_pack::PythonDoctestNamespace;
 
 use super::*;
 
+mod locals;
+
 #[derive(Clone, Copy)]
 struct Origin {
     start: usize,
@@ -332,7 +334,7 @@ fn each_example(
     decoded: &Projection,
     limit: usize,
     cancellation: &Cancellation,
-    mut consume: impl FnMut(&Projection) -> Result<(), AdapterError>,
+    mut consume: impl FnMut(&Projection, bool) -> Result<(), AdapterError>,
 ) -> Result<bool, AdapterError> {
     let mut example = Projection::default();
     let mut indentation = None;
@@ -346,7 +348,11 @@ fn each_example(
         let primary = rest.starts_with(b">>> ");
         let continuation = indentation == Some(spaces) && rest.starts_with(b"... ");
         if !continuation && indentation.take().is_some() {
-            consume(&example)?;
+            let expects_exception = matches!(
+                rest.strip_suffix(b"\r").unwrap_or(rest),
+                b"Traceback (most recent call last):" | b"Traceback (innermost last):"
+            );
+            consume(&example, expects_exception)?;
             example.code.clear();
             example.origins.clear();
         }
@@ -360,7 +366,7 @@ fn each_example(
         offset = end;
     }
     if indentation.is_some() {
-        consume(&example)?;
+        consume(&example, false)?;
     }
     Ok(true)
 }
@@ -403,46 +409,65 @@ pub(super) fn extract(
                 {
                     let mut reserved = false;
                     let mut changed = PythonDoctestNamespace::unchanged();
-                    if !each_example(&projection, projected_bytes, cancellation, |example| {
-                        if !reserved {
-                            let Some(remaining) = docs.checked_sub(1) else {
-                                limits.context = true;
-                                return Ok(());
-                            };
-                            docs = remaining;
-                            reserved = true;
-                        }
-                        if !record_example(
-                            &mut parser,
-                            example,
-                            request,
-                            traversal,
-                            &mut DoctestBindings {
-                                bytes,
-                                namespace: match &mut namespace {
-                                    Some(existing) => existing,
-                                    slot @ None => slot.insert(PythonDoctestNamespace::scan(
-                                        tree.root_node(),
-                                        bytes,
-                                        request.limits().max_syntax_nodes(),
-                                        request.included_ranges().is_empty(),
-                                        cancellation,
-                                    )?),
+                    let mut locals = locals::Locals::default();
+                    let first_row = candidates.len();
+                    let doc_depth = (walk.depth() as usize).saturating_add(1);
+                    if !each_example(
+                        &projection,
+                        projected_bytes,
+                        cancellation,
+                        |example, expects_exception| {
+                            if !reserved {
+                                let Some(remaining) = docs.checked_sub(1) else {
+                                    limits.context = true;
+                                    return Ok(());
+                                };
+                                docs = remaining;
+                                reserved = true;
+                            }
+                            if !record_example(
+                                &mut parser,
+                                example,
+                                request,
+                                traversal,
+                                &mut DoctestBindings {
+                                    bytes,
+                                    namespace: match &mut namespace {
+                                        Some(existing) => existing,
+                                        slot @ None => slot.insert(PythonDoctestNamespace::scan(
+                                            tree.root_node(),
+                                            bytes,
+                                            request.limits().max_syntax_nodes(),
+                                            request.included_ranges().is_empty(),
+                                            cancellation,
+                                        )?),
+                                    },
+                                    changed: &mut changed,
+                                    locals: &mut locals,
+                                    expects_exception,
                                 },
-                                changed: &mut changed,
-                            },
-                            (walk.depth() as usize).saturating_add(1),
-                            &mut parse_steps,
-                            candidates,
-                            cancellation,
-                        )? {
-                            limits.context = true;
-                            changed.invalidate();
-                        }
-                        Ok(())
-                    })? {
+                                doc_depth,
+                                &mut parse_steps,
+                                candidates,
+                                cancellation,
+                            )? {
+                                limits.context = true;
+                                changed.invalidate();
+                            }
+                            Ok(())
+                        },
+                    )? {
                         limits.context = true;
+                        changed.invalidate();
                     }
+                    locals.finish(
+                        &changed,
+                        doc,
+                        doc_depth,
+                        first_row,
+                        candidates,
+                        cancellation,
+                    )?;
                 } else if written.windows(3).any(|window| window == b">>>") {
                     limits.context = true;
                 }
@@ -466,9 +491,11 @@ struct DoctestBindings<'a> {
     bytes: &'a [u8],
     namespace: &'a PythonDoctestNamespace,
     changed: &'a mut PythonDoctestNamespace,
+    locals: &'a mut locals::Locals,
+    expects_exception: bool,
 }
 
-fn direct_example_call(mut node: Node<'_>, cancel: &Cancellation) -> Result<bool, AdapterError> {
+fn in_transcript_scope(mut node: Node<'_>, cancel: &Cancellation) -> Result<bool, AdapterError> {
     while let Some(parent) = node.parent() {
         cancel.check()?;
         if matches!(
@@ -486,6 +513,36 @@ fn direct_example_call(mut node: Node<'_>, cancel: &Cancellation) -> Result<bool
         node = parent;
     }
     Ok(node.kind() == "module")
+}
+
+fn skipped_example(code: &[u8], cancellation: &Cancellation) -> Result<bool, AdapterError> {
+    let mut skipped = false;
+    for line in code.split(|&byte| byte == b'\n') {
+        cancellation.check()?;
+        let unquoted_tail = line
+            .iter()
+            .rposition(|byte| matches!(byte, b'\'' | b'"'))
+            .map_or(line, |last_quote| &line[last_quote + 1..]);
+        let options = unquoted_tail
+            .iter()
+            .enumerate()
+            .filter(|(_, byte)| **byte == b'#')
+            .find_map(|(start, _)| {
+                unquoted_tail[start + 1..]
+                    .trim_ascii_start()
+                    .strip_prefix(b"doctest:")
+            });
+        if let Some(options) = options {
+            for option in options.split(|byte| byte.is_ascii_whitespace() || *byte == b',') {
+                match option {
+                    b"+SKIP" => skipped = true,
+                    b"-SKIP" => skipped = false,
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(skipped)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -528,16 +585,19 @@ fn record_example(
     if tree.root_node().has_error() {
         return Ok(false);
     }
-    bindings.changed.record_changes(
-        PythonDoctestNamespace::scan(
-            tree.root_node(),
-            &source.code,
-            request.limits().max_syntax_nodes(),
-            true,
+    let skipped = skipped_example(&source.code, cancellation)?;
+    if !skipped {
+        bindings.changed.record_changes(
+            PythonDoctestNamespace::scan(
+                tree.root_node(),
+                &source.code,
+                request.limits().max_syntax_nodes(),
+                true,
+                cancellation,
+            )?,
             cancellation,
-        )?,
-        cancellation,
-    )?;
+        )?;
+    }
     let mut rows = Vec::new();
     let mut nodes = 0usize;
     let mut depth = 0usize;
@@ -556,13 +616,23 @@ fn record_example(
             return Ok(false);
         }
         let current = cursor.node();
+        if !skipped {
+            bindings.locals.record_use(
+                current,
+                source,
+                bindings.bytes,
+                owner_depth.saturating_add(cursor.depth() as usize),
+                cancellation,
+            )?;
+        }
         if current.kind() == "call"
             && let Some(callee) = current.child_by_field_name("function")
         {
             let expression = crate::query_pack::python_call_expression(callee, cancellation)?;
             if let Some(origin) = source.origin(expression.byte_range()) {
-                let syntax = if expression.kind() == "identifier"
-                    && direct_example_call(current, cancellation)?
+                let syntax = if !skipped
+                    && expression.kind() == "identifier"
+                    && in_transcript_scope(current, cancellation)?
                     && let Some(spelling) = source.code.get(expression.byte_range())
                     && bindings.bytes.get(origin.start..origin.end) == Some(spelling)
                     && bindings.namespace.knows_callable(
@@ -594,6 +664,24 @@ fn record_example(
                 break;
             }
             if !cursor.goto_parent() {
+                let root = tree.root_node();
+                let mut children = root.walk();
+                if root
+                    .named_children(&mut children)
+                    .any(|statement| statement.kind() != "comment")
+                    && let Some(origin) = source.origin(root.byte_range())
+                {
+                    bindings.locals.record_example_start(origin.start);
+                }
+                if !skipped && !bindings.expects_exception {
+                    bindings.locals.record_writes(
+                        root,
+                        source,
+                        bindings.bytes,
+                        owner_depth.saturating_add(1),
+                        cancellation,
+                    )?;
+                }
                 traversal.processed_nodes += nodes;
                 traversal.max_depth = traversal.max_depth.max(depth);
                 try_reserve_cancellable(
@@ -631,7 +719,7 @@ mod tests {
             .unwrap();
         let mut seen = Vec::new();
         assert!(
-            each_example(&decoded, 4096, &cancellation, |example| {
+            each_example(&decoded, 4096, &cancellation, |example, _| {
                 let parsed = parser.parse(&example.code, None).unwrap();
                 assert!(!parsed.root_node().has_error());
                 let call = parsed

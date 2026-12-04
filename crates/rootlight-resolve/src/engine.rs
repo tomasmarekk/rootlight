@@ -1446,10 +1446,17 @@ impl<'a> CandidateIndex<'a> {
                 destination.push(ordinal);
             }
             if occurrence.role == OccurrenceRole::Definition
-                && occurrence.syntax_kind == "python.local_variable_name.definition"
+                && matches!(
+                    occurrence.syntax_kind.as_str(),
+                    "python.local_variable_name.definition"
+                        | "python.doctest_binding_name.definition"
+                )
                 && let OccurrenceTarget::Resolved { symbol } = occurrence.target
                 && index.entities.get(&symbol).is_some_and(|entity| {
-                    entity.language == "python" && entity.kind == EntityKind::Variable
+                    entity.language == "python"
+                        && (entity.kind == EntityKind::Variable
+                            || occurrence.syntax_kind == "python.doctest_binding_name.definition"
+                                && entity.kind == EntityKind::Function)
                 })
             {
                 index.python_local_symbols.insert(symbol);
@@ -2541,6 +2548,10 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.computed_callee.call"
             | "python.doctest_callee.call"
             | "python.doctest_module_callee.call"
+            | "python.doctest_local_callee.call"
+            | "python.doctest_reference.reference"
+            | "python.doctest_value_read.reference"
+            | "python.doctest_write.reference"
             | "python.type_parameter_use.reference"
             | "python.type_parameter_value.reference"
             | "python.type_parameter_value_read.reference"
@@ -4640,6 +4651,13 @@ mod python_parameter_source_tests {
                 "python.doctest_module_callee.call",
                 OccurrenceRole::CallSite,
             ),
+            ("python.doctest_local_callee.call", OccurrenceRole::CallSite),
+            (
+                "python.doctest_reference.reference",
+                OccurrenceRole::Reference,
+            ),
+            ("python.doctest_value_read.reference", OccurrenceRole::Read),
+            ("python.doctest_write.reference", OccurrenceRole::Write),
             (
                 "python.type_parameter_use.reference",
                 OccurrenceRole::TypeUse,

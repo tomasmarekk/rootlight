@@ -230,7 +230,7 @@ pub(super) fn record(
     )
 }
 
-pub(super) fn written_identifier_load(
+pub(crate) fn written_identifier_load(
     identifier: Node<'_>,
     cancellation: &Cancellation,
 ) -> Result<bool, AdapterError> {

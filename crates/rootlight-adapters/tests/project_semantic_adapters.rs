@@ -8540,6 +8540,128 @@ fn python_project_builtin_calls_ignore_instance_fields() {
 }
 
 #[test]
+fn python_project_keeps_doctest_bindings_in_the_written_transcript() {
+    let source = concat!(
+        "def describe():\n",
+        "    \"\"\"\n",
+        "    >>> def measure():\n",
+        "    ...     return 5\n",
+        "    >>> amount = measure()\n",
+        "    >>> amount\n",
+        "    5\n",
+        "    \"\"\"\n",
+        "def inspect():\n",
+        "    return measure()\n",
+    );
+    let project = ProjectFixture::new(["example.py"], [source], SemanticProjectLanguage::Python);
+    let result = analyze_with_real_parser(&project);
+    let doc = result.document();
+    let namespace = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Namespace && entity.canonical_name == "<doctest>")
+        .expect("the prompts share a source-owned namespace");
+    let file = project.sources[0].span().file();
+    let occurrence = |written, prefix: &str, width, role| {
+        let start = source.find(written).unwrap() + prefix.len();
+        let geometry = span(file, start, start + width);
+        let mut sites = doc
+            .occurrences
+            .iter()
+            .filter(|site| site.source.span() == geometry && site.role == role);
+        let site = sites.next().unwrap();
+        assert!(
+            sites.next().is_none(),
+            "{role:?} at {geometry:?} must have one result"
+        );
+        site
+    };
+    for (name, kind, definition, prefix, uses) in [
+        (
+            "measure",
+            EntityKind::Function,
+            ">>> def measure",
+            ">>> def ",
+            vec![(
+                ">>> amount = measure",
+                ">>> amount = ",
+                OccurrenceRole::CallSite,
+                RelationPredicate::Calls,
+            )],
+        ),
+        (
+            "amount",
+            EntityKind::Variable,
+            ">>> amount =",
+            ">>> ",
+            vec![
+                (
+                    ">>> amount =",
+                    ">>> ",
+                    OccurrenceRole::Write,
+                    RelationPredicate::Writes,
+                ),
+                (
+                    ">>> amount\n",
+                    ">>> ",
+                    OccurrenceRole::Read,
+                    RelationPredicate::Reads,
+                ),
+                (
+                    ">>> amount\n",
+                    ">>> ",
+                    OccurrenceRole::Reference,
+                    RelationPredicate::RefersTo,
+                ),
+            ],
+        ),
+    ] {
+        let entity = doc
+            .entities
+            .iter()
+            .find(|entity| entity.kind == kind && entity.canonical_name == name)
+            .unwrap();
+        assert_eq!(
+            entity.container,
+            Some(rootlight_ir::ContainerRef::Entity(namespace.id))
+        );
+        assert_eq!(
+            occurrence(definition, prefix, name.len(), OccurrenceRole::Definition).target,
+            OccurrenceTarget::Resolved { symbol: entity.id },
+        );
+        for (written, prefix, role, predicate) in uses {
+            let site = occurrence(written, prefix, name.len(), role);
+            assert_eq!(site.enclosing, Some(namespace.id));
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: entity.id }
+            );
+            let subject = if role == OccurrenceRole::Read {
+                RelationEndpoint::Entity(namespace.id)
+            } else {
+                RelationEndpoint::Occurrence(site.id)
+            };
+            assert!(doc.relations.iter().any(|edge| {
+                edge.subject == subject
+                    && edge.predicate == predicate
+                    && edge.object == RelationEndpoint::Entity(entity.id)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+    }
+    let outside = occurrence(
+        "return measure()",
+        "return ",
+        "measure".len(),
+        OccurrenceRole::CallSite,
+    );
+    assert!(matches!(
+        outside.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+}
+
+#[test]
 fn python_annotation_import_reads_keep_the_enclosing_project_owner() {
     let source = concat!(
         "def wrap():\n",

@@ -127,7 +127,7 @@ impl ModuleBindings {
         !self.generic_headers && self.unique_written_name(key)
     }
 
-    fn unique_written_name(&self, key: NameKey) -> bool {
+    pub(super) fn unique_written_name(&self, key: NameKey) -> bool {
         self.complete && !self.unknown && self.bindings.get(&key) == Some(&1)
     }
 
@@ -360,9 +360,12 @@ impl ModuleBindings {
     ) -> Result<(), AdapterError> {
         self.complete &= incoming.complete;
         self.unknown |= incoming.unknown;
-        for key in incoming.bindings.into_keys() {
+        for (key, count) in incoming.bindings {
             cancel.check()?;
             self.record_binding(key)?;
+            if count > 1 {
+                self.record_binding(key)?;
+            }
         }
         Ok(())
     }

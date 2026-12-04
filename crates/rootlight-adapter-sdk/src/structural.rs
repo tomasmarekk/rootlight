@@ -279,6 +279,9 @@ pub fn structural_preprocessor_context_gaps(
 #[must_use]
 pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
     let label = fact.syntax_kind().as_str();
+    if label == crate::python_expression_scopes::DOCTEST_NAMESPACE {
+        return (fact.kind() == SyntaxFactKind::Declaration).then_some(EntityKind::Namespace);
+    }
     if crate::is_python_anonymous_scope(label) {
         return (fact.kind() == SyntaxFactKind::Declaration).then_some(EntityKind::Closure);
     }

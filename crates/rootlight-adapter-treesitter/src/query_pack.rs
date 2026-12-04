@@ -129,6 +129,7 @@ mod python_parameters;
 mod python_variables;
 pub(crate) use python_variables::PythonDoctestNamespace;
 mod python_written_effects;
+pub(crate) use python_written_effects::written_identifier_load as python_written_identifier_load;
 mod q;
 mod qml;
 mod qsharp;

@@ -3388,6 +3388,7 @@ fn remove_shadowed_candidates(
                         | "php.ordinary_unproved_variable"
                         | "python.import_binding"
                         | "python.written_store"
+                        | "python.doctest_write"
                         | "python.comprehension_write"
                         | "python.local_iteration_write"
                         | "python.local_assignment_write"

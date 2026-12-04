@@ -95,16 +95,27 @@ impl PythonDoctestNamespace {
         self.0.invalidate();
     }
 
+    pub(crate) fn binding_key(
+        spelling: &[u8],
+        cancel: &Cancellation,
+    ) -> Result<Option<NameKey>, AdapterError> {
+        spelling_key(spelling, || {
+            cancel.check()?;
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn written_once(&self, key: NameKey) -> bool {
+        self.0.unique_written_name(key)
+    }
+
     pub(crate) fn knows_callable(
         &self,
         changed: &Self,
         spelling: &[u8],
         cancel: &Cancellation,
     ) -> Result<bool, AdapterError> {
-        let key = spelling_key(spelling, || {
-            cancel.check()?;
-            Ok(true)
-        })?;
+        let key = Self::binding_key(spelling, cancel)?;
         Ok(key.is_some_and(|key| {
             self.0.knows_callable(key) && changed.0.can_read_original_binding(key)
         }))
