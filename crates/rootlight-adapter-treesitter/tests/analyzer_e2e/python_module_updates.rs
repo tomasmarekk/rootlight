@@ -214,6 +214,185 @@ fn python_written_module_callable_operands_keep_their_lexical_binding() {
 }
 
 #[test]
+fn python_written_exception_aliases_keep_lexical_identity_and_handler_lifetime() {
+    let source = concat!(
+        "try:\n    work()\nexcept LookupError as failure:\n    report(failure)\n",
+        "report(failure)\n",
+        "def scan():\n",
+        "    try:\n        work()\n",
+        "    except TypeError as issue:\n        warn(issue)\n",
+        "    except RuntimeError as issue:\n        record(issue)\n",
+        "def scan_group():\n",
+        "    try:\n        work()\n",
+        "    except* ValueError as problems:\n        save(problems)\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    for (name, owner_name, writes, reads) in [
+        (
+            "failure",
+            None,
+            &["as failure"][..],
+            &["report(failure"][..],
+        ),
+        (
+            "issue",
+            Some("scan"),
+            &["TypeError as issue", "RuntimeError as issue"][..],
+            &["warn(issue", "record(issue"][..],
+        ),
+        (
+            "problems",
+            Some("scan_group"),
+            &["as problems"][..],
+            &["save(problems"][..],
+        ),
+    ] {
+        let start =
+            |marker: &str| (source.find(marker).unwrap() + marker.len() - name.len()) as u64;
+        let binder = start(writes[0]);
+        let target = definition(document, name, binder, binder + name.len() as u64);
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| {
+                owner_name.map_or(entity.kind == EntityKind::Module, |name| {
+                    entity.kind == EntityKind::Function && entity.canonical_name == name
+                })
+            })
+            .expect("written handler scope")
+            .id;
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == target
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner))
+        }));
+        let at = |marker, roles: &[OccurrenceRole]| {
+            let from = start(marker);
+            document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.source.span().start_byte() == from
+                        && site.source.span().end_byte() == from + name.len() as u64
+                        && roles.contains(&site.role)
+                })
+                .collect::<Vec<_>>()
+        };
+        for marker in writes {
+            let roles = [
+                OccurrenceRole::Write,
+                OccurrenceRole::Read,
+                OccurrenceRole::Reference,
+            ];
+            let matches = at(marker, &roles);
+            let [write] = matches.as_slice() else {
+                panic!("expected unique alias write at {marker}")
+            };
+            assert_eq!(write.role, OccurrenceRole::Write);
+            assert_eq!(write.target, OccurrenceTarget::Resolved { symbol: target });
+            assert_eq!(write.enclosing, Some(owner));
+        }
+        for marker in reads {
+            for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+                let matches = at(marker, &[role]);
+                let [site] = matches.as_slice() else {
+                    panic!("expected {role:?} at {marker}")
+                };
+                assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+                assert_eq!(site.enclosing, Some(owner));
+            }
+        }
+        if owner_name.is_none() {
+            let outside = (source.rfind("report(failure").unwrap() + "report(".len()) as u64;
+            assert!(document.occurrences.iter().any(|site| {
+                site.source.span().start_byte() == outside
+                    && site.role == OccurrenceRole::Read
+                    && matches!(site.target, OccurrenceTarget::Unresolved { .. })
+            }));
+        }
+    }
+}
+
+#[test]
+fn python_match_capture_alternatives_and_parameters_share_the_written_slot() {
+    let source = concat!(
+        "def classify(value, parameter):\n",
+        "    match value:\n",
+        "        case (0, item) | (1, item) if inspect(item):\n",
+        "            return item\n",
+        "        case Event(field=parameter):\n",
+        "            return parameter\n",
+        "    return parameter\n",
+    );
+    let analysis = output(source.as_bytes());
+    let doc = analysis.document();
+    let owner = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "classify")
+        .unwrap()
+        .id;
+    let item_at = source.find("item)").unwrap() as u64;
+    let item = definition(doc, "item", item_at, item_at + 4);
+    let parameter = doc
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Parameter && entity.canonical_name == "parameter")
+        .unwrap()
+        .id;
+    for (name, marker, prefix, role, target) in [
+        ("item", "0, item", "0, ", OccurrenceRole::Write, item),
+        ("item", "1, item", "1, ", OccurrenceRole::Write, item),
+        (
+            "item",
+            "inspect(item",
+            "inspect(",
+            OccurrenceRole::Read,
+            item,
+        ),
+        ("item", "return item", "return ", OccurrenceRole::Read, item),
+        (
+            "parameter",
+            "field=parameter",
+            "field=",
+            OccurrenceRole::Write,
+            parameter,
+        ),
+        (
+            "parameter",
+            "return parameter",
+            "return ",
+            OccurrenceRole::Read,
+            parameter,
+        ),
+    ] {
+        let start = (source.find(marker).unwrap() + prefix.len()) as u64;
+        let sites: Vec<_> = doc
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + name.len() as u64
+                    && matches!(
+                        site.role,
+                        OccurrenceRole::Write | OccurrenceRole::Read | OccurrenceRole::Reference
+                    )
+            })
+            .collect();
+        let wanted = if role == OccurrenceRole::Write { 1 } else { 2 };
+        assert_eq!(sites.len(), wanted, "authored roles at {marker}");
+        for site in sites {
+            assert!(
+                site.role == role
+                    || role == OccurrenceRole::Read && site.role == OccurrenceRole::Reference
+            );
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+            assert_eq!(site.enclosing, Some(owner));
+        }
+    }
+}
+
+#[test]
 fn python_captured_callables_keep_the_written_lexical_target() {
     let source = concat!(
         "def factory():\n",

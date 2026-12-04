@@ -15,7 +15,7 @@ pub(super) struct ModuleBindings {
     generic_headers: bool,
     copied_namespace: bool,
     bindings: HashMap<NameKey, u8>,
-    context_targets: HashMap<NameKey, (usize, usize)>,
+    context_targets: HashMap<NameKey, ModuleContextTarget>,
     directives: HashMap<usize, Directives>,
     callables: HashMap<NameKey, WrittenCallable>,
     function_locals: HashMap<usize, LocalNames>,
@@ -49,7 +49,8 @@ struct WrittenLocalCallable {
 
 struct RepeatedAssignment {
     first: usize,
-    repeated: bool,
+    needs_explicit_declaration: bool,
+    exception_alias: bool,
 }
 
 #[derive(Default)]
@@ -72,6 +73,13 @@ struct WrittenCallable {
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct ModuleContextTarget {
+    pub(super) name_start: usize,
+    pub(super) available_after: usize,
+    pub(super) available_until: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
 enum Owner {
     Module,
     Local(usize),
@@ -90,6 +98,8 @@ enum Target {
     ContextAssignment(usize),
     Iteration,
     Walrus(usize),
+    PatternCapture,
+    ExceptionAlias { begin: usize, end: usize },
 }
 
 #[derive(Clone, Copy)]
@@ -123,7 +133,7 @@ impl ModuleBindings {
         self.complete && !self.unknown && !self.nonlocal_writes.contains(&key)
     }
 
-    pub(super) fn module_context_target(&self, key: NameKey) -> Option<(usize, usize)> {
+    pub(super) fn module_context_target(&self, key: NameKey) -> Option<ModuleContextTarget> {
         self.unique_written_name(key).then_some(())?;
         self.context_targets.get(&key).copied()
     }
@@ -273,7 +283,7 @@ impl ModuleBindings {
             .repeated_assignments
             .get(&key)?
             .as_ref()?;
-        binding.repeated.then_some(binding.first)
+        binding.needs_explicit_declaration.then_some(binding.first)
     }
 
     fn record_local_read(
@@ -765,19 +775,30 @@ impl ModuleBindings {
                             | Target::AugmentedAssignment
                             | Target::Iteration
                             | Target::ContextAssignment(_)
+                            | Target::PatternCapture
+                            | Target::ExceptionAlias { .. }
                     ) {
+                        let exception_alias = matches!(target, Target::ExceptionAlias { .. });
                         local
                             .repeated_assignments
                             .entry(key)
                             .and_modify(|previous| {
                                 if let Some(binding) = previous {
-                                    binding.first = binding.first.min(node.start_byte());
-                                    binding.repeated = true;
+                                    // Handler cleanup makes a mixed alias and assignment
+                                    // sequence require separate control-flow evidence.
+                                    if binding.exception_alias != exception_alias {
+                                        *previous = None;
+                                    } else {
+                                        binding.first = binding.first.min(node.start_byte());
+                                        binding.needs_explicit_declaration = true;
+                                    }
                                 }
                             })
                             .or_insert(Some(RepeatedAssignment {
                                 first: node.start_byte(),
-                                repeated: false,
+                                needs_explicit_declaration: exception_alias
+                                    || matches!(target, Target::PatternCapture),
+                                exception_alias,
                             }));
                     } else {
                         // A parameter, import, directive, deletion or a different
@@ -794,6 +815,8 @@ impl ModuleBindings {
                             | Target::ContextAssignment(_)
                             | Target::Iteration
                             | Target::Walrus(_)
+                            | Target::PatternCapture
+                            | Target::ExceptionAlias { .. }
                     ) {
                         local
                             .written
@@ -848,13 +871,14 @@ impl ModuleBindings {
             return Ok(());
         }
         if matches!(owner, Owner::Module)
-            && let Some(end) = match target {
-                Target::ContextAssignment(end) | Target::Walrus(end) => Some(end),
+            && let Some((available_after, available_until)) = match target {
+                Target::ContextAssignment(end) | Target::Walrus(end) => Some((end, None)),
                 Target::InitializedAssignment(end) | Target::PlainAssignment(end)
                     if assignment.is_some_and(CaptureCache::direct_module_initializer) =>
                 {
-                    Some(end)
+                    Some((end, None))
                 }
+                Target::ExceptionAlias { begin, end } => Some((begin, Some(end))),
                 _ => None,
             }
             && matches!(
@@ -865,7 +889,14 @@ impl ModuleBindings {
             self.context_targets
                 .try_reserve(1)
                 .map_err(|_| SinkError::AllocationFailed)?;
-            self.context_targets.insert(key, (node.start_byte(), end));
+            self.context_targets.insert(
+                key,
+                ModuleContextTarget {
+                    name_start: node.start_byte(),
+                    available_after,
+                    available_until,
+                },
+            );
         }
         self.record_binding(key)
     }
@@ -1198,7 +1229,7 @@ impl ModuleBindings {
             let skip_first = match node.kind() {
                 "identifier" => {
                     if cache.source.get(node.byte_range()) != Some(b"_".as_slice()) {
-                        self.name(cache, node, Target::Assignment, cancel)?;
+                        self.name(cache, node, Target::PatternCapture, cancel)?;
                     }
                     continue;
                 }
@@ -1207,7 +1238,7 @@ impl ModuleBindings {
                         && let Some(name) = node.named_child(0)
                         && cache.source.get(name.byte_range()) != Some(b"_".as_slice())
                     {
-                        self.name(cache, name, Target::Assignment, cancel)?;
+                        self.name(cache, name, Target::PatternCapture, cancel)?;
                     }
                     continue;
                 }
@@ -1422,6 +1453,12 @@ impl ModuleBindings {
                 }
             }
             "as_pattern" => {
+                if node
+                    .parent()
+                    .is_some_and(|parent| parent.kind() == "except_clause")
+                {
+                    return Ok(());
+                }
                 if let Some(alias) = node.child_by_field_name("alias") {
                     let target = if node.parent().is_some_and(|parent| {
                         parent.kind() == "with_item"
@@ -1435,8 +1472,21 @@ impl ModuleBindings {
                 }
             }
             "except_clause" => {
-                if let Some(alias) = node.child_by_field_name("alias") {
-                    self.target(cache, alias, Target::Assignment, cancel)?;
+                let mut children = node.walk();
+                if let Some(alias) = super::super::python_written_effects::exception_alias(node)
+                    && let Some(body) = node
+                        .named_children(&mut children)
+                        .find(|child| child.kind() == "block")
+                {
+                    self.target(
+                        cache,
+                        alias,
+                        Target::ExceptionAlias {
+                            begin: body.start_byte(),
+                            end: body.end_byte(),
+                        },
+                        cancel,
+                    )?;
                 }
             }
             "delete_statement" => {

@@ -2316,11 +2316,14 @@ impl QueryPack {
                                         capture.node,
                                         &candidate,
                                     )
-                                    && python_written_effects::lexical_assignment(
+                                    && (matches!(
+                                        capture.node.kind(),
+                                        "except_clause" | "case_clause"
+                                    ) || python_written_effects::lexical_assignment(
                                         name,
                                         input.cancellation,
                                     )?
-                                    .is_some()
+                                    .is_some())
                                     && python_parameter_reads
                                         .certifies_lexical_formal(name, input.cancellation)?
                                 {

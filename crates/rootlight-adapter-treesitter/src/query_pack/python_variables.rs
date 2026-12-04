@@ -1497,6 +1497,8 @@ impl<'source> CaptureCache<'source> {
                 | "augmented_assignment"
                 | "with_item"
                 | "named_expression"
+                | "except_clause"
+                | "case_clause"
         ) {
             return Ok(());
         }
@@ -1505,7 +1507,11 @@ impl<'source> CaptureCache<'source> {
             return Ok(());
         };
         let direct = capture.kind() == "assignment" && Self::direct_module_assignment(capture);
-        let module = (direct || matches!(capture.kind(), "with_item" | "named_expression"))
+        let module = (direct
+            || matches!(
+                capture.kind(),
+                "with_item" | "named_expression" | "except_clause"
+            ))
             && matches!(
                 self.evaluation_scope(name, cancel)?,
                 Some(EvaluationScope::Module)
@@ -1513,7 +1519,7 @@ impl<'source> CaptureCache<'source> {
         let (declaration, definition, write) = if module {
             if self
                 .module_context_slot(root, name, cancel)?
-                .map(|(start, _)| start)
+                .map(|binding| binding.name_start)
                 != Some(name.start_byte())
             {
                 return Ok(());
@@ -1559,7 +1565,12 @@ impl<'source> CaptureCache<'source> {
             };
             if matches!(
                 capture.kind(),
-                "assignment" | "augmented_assignment" | "for_statement" | "with_item"
+                "assignment"
+                    | "augmented_assignment"
+                    | "for_statement"
+                    | "with_item"
+                    | "except_clause"
+                    | "case_clause"
             ) && let Some(first) = locals.proof.repeated_assignment(key)
             {
                 if first != name.start_byte() {
@@ -2172,9 +2183,12 @@ impl<'source> CaptureCache<'source> {
         }
         for start in (0..self.source.len()).step_by(4096) {
             cancel.check()?;
-            let end = start.saturating_add(4096 + 3).min(self.source.len());
+            let end = start.saturating_add(4096 + 5).min(self.source.len());
             let part = &self.source[start..end];
-            if part.contains(&b'=') || part.windows(4).any(|word| word == b"with") {
+            if part.contains(&b'=')
+                || part.windows(4).any(|word| word == b"with")
+                || part.windows(6).any(|word| word == b"except")
+            {
                 self.possible_module_contexts = Some(true);
                 return Ok(true);
             }
@@ -2188,7 +2202,7 @@ impl<'source> CaptureCache<'source> {
         root: Node<'_>,
         name: Node<'_>,
         cancel: &Cancellation,
-    ) -> Result<Option<(usize, usize)>, AdapterError> {
+    ) -> Result<Option<module_scope::ModuleContextTarget>, AdapterError> {
         if !self.complete
             || name.kind() != "identifier"
             || !self.possible_module_contexts(cancel)?
@@ -2225,9 +2239,10 @@ impl<'source> CaptureCache<'source> {
         ) {
             return Ok(None);
         }
-        let Some((start, end)) = self.module_context_slot(root, node, cancel)? else {
+        let Some(binding) = self.module_context_slot(root, node, cancel)? else {
             return Ok(None);
         };
+        let start = binding.name_start;
         if role == StructuralRole::Call {
             candidate.syntax = "python.module_call_unavailable";
             candidate.required = true;
@@ -2240,7 +2255,11 @@ impl<'source> CaptureCache<'source> {
             return Ok(None);
         }
         candidate.required = true;
-        if node.start_byte() < end {
+        if node.start_byte() < binding.available_after
+            || binding
+                .available_until
+                .is_some_and(|end| node.end_byte() > end)
+        {
             if role == StructuralRole::Scope {
                 return Ok(Some(false));
             }
@@ -2379,6 +2398,12 @@ impl<'source> CaptureCache<'source> {
         cancel.check()?;
         if let Some(keep) = self.refine_directive(root, node, role, candidate, cancel)? {
             return Ok(keep);
+        }
+        if role == StructuralRole::Reference
+            && node.kind() == "identifier"
+            && super::python_written_effects::branch_capture(node, self.source, cancel)?
+        {
+            return Ok(false);
         }
         let nested_assignment = match role {
             StructuralRole::Declaration if node.kind() == "assignment" => Some(node),
@@ -2558,7 +2583,7 @@ impl<'source> CaptureCache<'source> {
         };
         let certified = if let Some(name) = name {
             self.module_context_slot(root, name, cancel)?
-                .is_some_and(|(start, _)| start == name.start_byte())
+                .is_some_and(|binding| binding.name_start == name.start_byte())
         } else {
             false
         };

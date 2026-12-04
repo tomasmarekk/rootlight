@@ -77,6 +77,52 @@ fn alias<'tree>(node: Node<'tree>, field: &str) -> Option<Node<'tree>> {
         .child_by_field_name("alias")
 }
 
+pub(super) fn exception_alias(statement: Node<'_>) -> Option<Node<'_>> {
+    statement
+        .child_by_field_name("alias")
+        .or_else(|| alias(statement, "value"))
+}
+
+/// Distinguish a written capture from a pattern value, type or keyword label.
+pub(super) fn branch_capture(
+    name: Node<'_>,
+    source: &[u8],
+    cancel: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let Some(parent) = name.parent() else {
+        return Ok(false);
+    };
+    if parent.kind() == "except_clause" {
+        return Ok(exception_alias(parent) == Some(name));
+    }
+    if parent.kind() == "as_pattern_target"
+        && let Some(clause) = parent.parent().and_then(|alias| alias.parent())
+        && clause.kind() == "except_clause"
+    {
+        return Ok(exception_alias(clause) == Some(parent));
+    }
+    let capture = if parent.kind() == "dotted_name" {
+        parent
+    } else {
+        name
+    };
+    if !matches!(match_target(capture, None, source), Target::Leaf(site) if site == name) {
+        return Ok(false);
+    }
+    let mut node = capture;
+    while let Some(scope) = node.parent() {
+        cancel.check()?;
+        match scope.kind() {
+            "case_clause" => return Ok(node.kind() == "case_pattern"),
+            "dict_pattern" if node.kind() == "dotted_name" => return Ok(false),
+            "case_pattern" | "as_pattern" | "splat_pattern" | "class_pattern" | "union_pattern"
+            | "keyword_pattern" | "list_pattern" | "tuple_pattern" | "dict_pattern" => node = scope,
+            _ => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
 fn capture(node: Node<'_>, syntax: &'static str) -> QueryCandidate {
     QueryCandidate {
         start: node.start_byte(),
@@ -169,9 +215,7 @@ pub(super) fn record(
         }
         "named_expression" => statement.child_by_field_name("name"),
         "with_item" => alias(statement, "value"),
-        "except_clause" => statement
-            .child_by_field_name("alias")
-            .or_else(|| alias(statement, "value")),
+        "except_clause" => exception_alias(statement),
         _ => None,
     };
     let Some(target) = target else {

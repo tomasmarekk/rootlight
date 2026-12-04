@@ -8063,6 +8063,137 @@ fn check_python_module_callable_reads(source: &str) {
 }
 
 #[test]
+fn python_exception_effects_keep_the_handler_owner_and_written_alias() {
+    let source = concat!(
+        "try:\n    request()\nexcept LookupError as result:\n    reply(result)\n",
+        "reply(result)\n",
+        "def reader():\n",
+        "    try:\n        request()\n",
+        "    except LookupError as detail:\n        warning(detail)\n",
+        "    except ValueError as detail:\n        return fallback(detail)\n",
+    );
+    let project = ProjectFixture::new(
+        ["reader.py", "other.py"],
+        [
+            source,
+            "def result():\n    pass\n\ndef detail():\n    pass\n",
+        ],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&project);
+    let doc = output.document();
+    let file = project.sources[0].span().file();
+    for (name, declaration, written, reads, owner_kind) in [
+        (
+            "result",
+            "as result",
+            &["as result"][..],
+            &["reply(result"][..],
+            EntityKind::Module,
+        ),
+        (
+            "detail",
+            "as detail",
+            &["LookupError as detail", "ValueError as detail"][..],
+            &["warning(detail", "fallback(detail"][..],
+            EntityKind::Function,
+        ),
+    ] {
+        let authored = |hint: &str| {
+            let from = source.find(hint).unwrap() + hint.len() - name.len();
+            span(file, from, from + name.len())
+        };
+        let matching = |written, roles: &[OccurrenceRole]| {
+            doc.occurrences
+                .iter()
+                .filter(|site| site.source.span() == written && roles.contains(&site.role))
+                .collect::<Vec<_>>()
+        };
+        let binding = matching(authored(declaration), &[OccurrenceRole::Definition]);
+        let [definition] = binding.as_slice() else {
+            panic!("expected written binding for {name}")
+        };
+        let OccurrenceTarget::Resolved { symbol: target } = definition.target else {
+            panic!("expected resolved definition for {name}")
+        };
+        let owner = doc
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == owner_kind
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|at| at.span().file() == file)
+            })
+            .unwrap()
+            .id;
+        assert!(doc.entities.iter().any(|entity| {
+            entity.id == target
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner))
+        }));
+        for marker in written {
+            let sites = matching(
+                authored(marker),
+                &[
+                    OccurrenceRole::Reference,
+                    OccurrenceRole::Read,
+                    OccurrenceRole::Write,
+                ],
+            );
+            let [write] = sites.as_slice() else {
+                panic!("expected unique Write for {marker}")
+            };
+            assert_eq!(write.role, OccurrenceRole::Write);
+            assert_eq!(write.target, OccurrenceTarget::Resolved { symbol: target });
+            assert_eq!(write.enclosing, Some(owner));
+        }
+        for marker in reads {
+            for (role, predicate) in [
+                (OccurrenceRole::Read, RelationPredicate::Reads),
+                (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+            ] {
+                let hits = matching(authored(marker), &[role]);
+                let [site] = hits.as_slice() else {
+                    panic!("expected {role:?} for {marker}")
+                };
+                assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+                assert_eq!(site.enclosing, Some(owner));
+                let subject = if role == OccurrenceRole::Read {
+                    rootlight_ir::RelationEndpoint::Entity(owner)
+                } else {
+                    rootlight_ir::RelationEndpoint::Occurrence(site.id)
+                };
+                assert_eq!(
+                    doc.relations
+                        .iter()
+                        .filter(|edge| {
+                            edge.predicate == predicate
+                                && edge.subject == subject
+                                && edge.object == rootlight_ir::RelationEndpoint::Entity(target)
+                                && edge.evidence.source.as_ref() == Some(&site.source)
+                        })
+                        .count(),
+                    1
+                );
+            }
+        }
+        if owner_kind == EntityKind::Module {
+            let outside = source.rfind("reply(result").unwrap() + "reply(".len();
+            let sites = matching(
+                span(file, outside, outside + name.len()),
+                &[OccurrenceRole::Read],
+            );
+            let [read] = sites.as_slice() else {
+                panic!("expected authored post-handler Read")
+            };
+            assert!(matches!(read.target, OccurrenceTarget::Unresolved { .. }));
+        }
+    }
+}
+
+#[test]
 fn python_captured_callables_keep_lexical_reads_and_distinguish_wrapper_dispatch() {
     let source = concat!(
         "def make():\n",
