@@ -81,6 +81,11 @@ struct WrittenImport {
     from_module: bool,
 }
 
+pub(super) enum ImportCallSlot {
+    Import(usize),
+    TypeParameter,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ModuleContextTarget {
     pub(super) name_start: usize,
@@ -167,7 +172,7 @@ impl ModuleBindings {
         root: Node<'_>,
         site: Node<'_>,
         cancel: &Cancellation,
-    ) -> Result<Option<usize>, AdapterError> {
+    ) -> Result<Option<ImportCallSlot>, AdapterError> {
         let Some(key) = cache.key(site, cancel)? else {
             return Ok(None);
         };
@@ -185,19 +190,38 @@ impl ModuleBindings {
             if !cache.step(cancel)? {
                 return Ok(None);
             }
-            if matches!(scope.kind(), "class_definition" | "function_definition")
-                && (scope.child_by_field_name("type_parameters").is_some()
-                    || cache.source.get(site.byte_range()).is_some_and(|spelling| {
-                        scope.kind() == "class_definition"
-                            && spelling.starts_with(b"__")
-                            && !spelling.ends_with(b"__")
-                    }))
+            if scope.kind() == "class_definition"
+                && cache.source.get(site.byte_range()).is_some_and(|spelling| {
+                    spelling.starts_with(b"__") && !spelling.ends_with(b"__")
+                })
             {
                 return Ok(None);
             }
+            if let Some(parameters) = scope.child_by_field_name("type_parameters") {
+                let mut cursor = parameters.walk();
+                for parameter in parameters.named_children(&mut cursor) {
+                    if !cache.step(cancel)? {
+                        return Ok(None);
+                    }
+                    if parameter.kind() == "comment" {
+                        continue;
+                    }
+                    let Some(binder) =
+                        super::super::python_parameters::type_parameter_binder(parameter)
+                    else {
+                        return Ok(None);
+                    };
+                    let Some(binder_key) = cache.key(binder, cancel)? else {
+                        return Ok(None);
+                    };
+                    if binder_key == key {
+                        return Ok(Some(ImportCallSlot::TypeParameter));
+                    }
+                }
+            }
             let body = scope.child_by_field_name("body") == Some(current);
             match scope.kind() {
-                "module" => return Ok(Some(binding.name_start)),
+                "module" => return Ok(Some(ImportCallSlot::Import(binding.name_start))),
                 "function_definition" if body => {
                     cache.cache_locals(root, scope, cancel)?;
                     if !cache

@@ -237,9 +237,9 @@ impl ResolutionEngine {
         work: &mut ResolutionWorkBudget,
         cancellation: &Cancellation,
     ) -> Result<ResolutionDecision, ResolutionError> {
-        if let Some(&symbol) = index.python_import_calls.get(&occurrence.id) {
+        if let Some(call) = index.python_import_calls.get(&occurrence.id) {
             work.consume()?;
-            return python_imports::decision(occurrence, symbol);
+            return python_imports::decision(occurrence, call.target);
         }
         if let Some(target) = index.markdown.target(occurrence, index) {
             work.consume()?;
@@ -1167,7 +1167,7 @@ impl Default for ResolutionEngine {
 
 pub(crate) struct CandidateIndex<'a> {
     markdown: markdown::Documents<'a>,
-    python_import_calls: BTreeMap<FactId, SymbolId>,
+    python_import_calls: BTreeMap<FactId, python_imports::RecoveredCall>,
     pub(crate) classic: crate::classic::ClassicIndex<'a>,
     pub(crate) groovy: crate::groovy::GroovyIndex<'a>,
     pub(crate) perl: crate::perl::PerlIndex<'a>,
@@ -1425,6 +1425,7 @@ impl<'a> CandidateIndex<'a> {
             markdown,
             python_import_calls: python_imports::targets(
                 occurrence_records,
+                relation_records,
                 &entities,
                 &files,
                 &provenance,
@@ -1789,6 +1790,12 @@ impl<'a> CandidateIndex<'a> {
             .checked_add(bucket.map_or(0, |bucket| bucket.entries.len()))
             .map(Some)
             .ok_or(ResolutionError::CountOverflow)
+    }
+
+    pub(crate) fn retains_python_import_call(&self, occurrence: FactId, target: SymbolId) -> bool {
+        self.python_import_calls
+            .get(&occurrence)
+            .is_some_and(|call| call.target == target && call.retains_site_edge)
     }
 
     fn javascript_lexical_candidates(

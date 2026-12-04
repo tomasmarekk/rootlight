@@ -2599,7 +2599,10 @@ fn python_same_module_calls_resolve_to_the_declared_function() {
 
 #[test]
 fn python_call_geometry_retains_parenthesized_and_computed_callees() {
-    for (routine, registry) in [("prepare", "table"), ("assemble", "commands")] {
+    for (routine, registry, body) in [
+        ("prepare", "table", "lambda value: value + 1"),
+        ("assemble", "commands", "lambda item: item * 2"),
+    ] {
         let source = format!(
             concat!(
                 "def {routine}(item):\n    return item\n\n",
@@ -2607,11 +2610,13 @@ fn python_call_geometry_retains_parenthesized_and_computed_callees() {
                 "    plain = (({routine}))(1)\n",
                 "    chosen = {registry}[key]()\n",
                 "    returned = factory()()\n",
-                "    direct = (lambda value: value + 1)(2)\n",
+                "    direct = (({body}))(2)\n",
+                "    indirect = ((lambda value: value),)[key]()\n",
                 "    return (receiver.value)()\n",
             ),
             routine = routine,
             registry = registry,
+            body = body,
         );
         let fixture = ProjectFixture::new(
             ["scripts/entry.py"],
@@ -2636,7 +2641,8 @@ fn python_call_geometry_retains_parenthesized_and_computed_callees() {
             (selected.as_str(), true),
             ("factory", false),
             ("factory()", true),
-            ("lambda value: value + 1", false),
+            (body, false),
+            ("((lambda value: value),)[key]", true),
             ("receiver.value", false),
         ];
         let sites = published
@@ -2660,6 +2666,33 @@ fn python_call_geometry_retains_parenthesized_and_computed_callees() {
                     site.target,
                     OccurrenceTarget::Resolved { symbol: callee.id }
                 );
+            } else if text == body {
+                let lambda = published
+                    .entities
+                    .iter()
+                    .find(|entity| {
+                        entity.kind == EntityKind::Closure
+                            && entity.evidence.source.as_ref() == Some(&site.source)
+                    })
+                    .expect("written lambda");
+                assert_eq!(
+                    site.target,
+                    OccurrenceTarget::Resolved { symbol: lambda.id }
+                );
+                let edges: Vec<_> = published
+                    .relations
+                    .iter()
+                    .filter(|relation| {
+                        relation.subject == RelationEndpoint::Occurrence(site.id)
+                            && matches!(
+                                relation.predicate,
+                                RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                            )
+                    })
+                    .collect();
+                assert_eq!(edges.len(), 1);
+                assert_eq!(edges[0].predicate, RelationPredicate::Calls);
+                assert_eq!(edges[0].object, RelationEndpoint::Entity(lambda.id));
             } else if dynamic {
                 assert!(
                     matches!(site.target, OccurrenceTarget::Unresolved { .. }),

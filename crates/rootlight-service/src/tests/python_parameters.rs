@@ -410,6 +410,51 @@ fn python_supplemental_import_recovery_uses_the_retained_generation_quota() {
         .collect();
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0].object, RelationEndpoint::Entity(target));
+
+    let unresolved = retained
+        .occurrences
+        .iter()
+        .find(|site| site.syntax_kind == "python.from_import_call.call")
+        .unwrap();
+    let mut transferred = supplemental
+        .relations
+        .iter()
+        .find(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&unresolved.source)
+                && edge.object == RelationEndpoint::Entity(target)
+        })
+        .unwrap()
+        .clone();
+    assert_eq!(transferred.provenance, unresolved.provenance);
+    transferred.subject = RelationEndpoint::Occurrence(unresolved.id);
+    transferred.id = rootlight_ir::derive_relation_record_id(&transferred).unwrap();
+    let provenance = transferred.provenance;
+    retained.relations.push(transferred);
+    let resolved = resolve(retained);
+    let repaired = resolved
+        .occurrences
+        .iter()
+        .find(|site| site.syntax_kind == "python.from_import_call.call")
+        .unwrap();
+    assert_eq!(
+        repaired.target,
+        OccurrenceTarget::Resolved { symbol: target }
+    );
+    let edges: Vec<_> = resolved
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&repaired.source)
+        })
+        .collect();
+    let [edge] = edges.as_slice() else {
+        panic!("one transferred call after occurrence remapping");
+    };
+    assert_eq!(edge.provenance, provenance);
+    assert_eq!(edge.subject, RelationEndpoint::Occurrence(repaired.id));
+    assert_eq!(edge.object, RelationEndpoint::Entity(target));
 }
 
 fn assert_python_local_read_targets(
@@ -1100,8 +1145,15 @@ fn deep_python_from_import_calls_select_only_the_written_provider() {
     let source = concat!(
         "from math import floor\n",
         "from supplier import render as apply\n",
+        "operation = floor\n",
         "def execute(value):\n",
         "    return floor(value), apply(value)\n",
+        "class Typed[Value]:\n",
+        "    def convert(self, value: Value):\n",
+        "        return floor(value + 1), apply(value + 1)\n",
+        "class Shadowed[apply]:\n",
+        "    def blocked(self):\n",
+        "        return apply(19)\n",
         "def shadow(apply):\n",
         "    return apply(0)\n",
     );
@@ -1161,10 +1213,57 @@ fn deep_python_from_import_calls_select_only_the_written_provider() {
         })
         .unwrap()
         .id;
-    for (expression, owner, target, is_import) in [
-        ("floor(value)", "execute", None, true),
-        ("apply(value)", "execute", Some(written), true),
-        ("apply(0)", "shadow", None, false),
+    let occurrence_at = |offset, role| {
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.file == consumer
+                    && site.role == role
+                    && site.source.span().start_byte() == offset
+                    && site.source.span().end_byte() == offset + "floor".len() as u64
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("one {role:?} at {offset}");
+        };
+        *site
+    };
+    let alias = occurrence_at(
+        source.find("floor").unwrap() as u64,
+        OccurrenceRole::Definition,
+    );
+    let operand = occurrence_at(
+        (source.find("operation = floor").unwrap() + "operation = ".len()) as u64,
+        OccurrenceRole::Reference,
+    );
+    assert!(matches!(alias.target, OccurrenceTarget::Resolved { .. }));
+    assert_eq!(operand.target, alias.target);
+    for (expression, owner, kind, target, is_import) in [
+        ("floor(value)", "execute", EntityKind::Function, None, true),
+        (
+            "apply(value)",
+            "execute",
+            EntityKind::Function,
+            Some(written),
+            true,
+        ),
+        (
+            "floor(value + 1)",
+            "convert",
+            EntityKind::Method,
+            None,
+            true,
+        ),
+        (
+            "apply(value + 1)",
+            "convert",
+            EntityKind::Method,
+            Some(written),
+            true,
+        ),
+        ("apply(19)", "blocked", EntityKind::Method, None, false),
+        ("apply(0)", "shadow", EntityKind::Function, None, false),
     ] {
         let (spelling, _) = expression.split_once('(').unwrap();
         let start = source.find(expression).unwrap() as u64;
@@ -1190,13 +1289,20 @@ fn deep_python_from_import_calls_select_only_the_written_provider() {
                 .entities
                 .iter()
                 .any(|entity| Some(entity.id) == site.enclosing
-                    && entity.kind == EntityKind::Function
+                    && entity.kind == kind
                     && entity.canonical_name == owner)
         );
         if let Some(target) = target {
             assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
         } else {
-            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(
+                matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                "{expression}: {:?}",
+                site.target
+            );
+        }
+        if owner == "blocked" {
+            assert_eq!(site.syntax_kind, "python.module_call_unavailable.call");
         }
         let edges: Vec<_> = document
             .relations

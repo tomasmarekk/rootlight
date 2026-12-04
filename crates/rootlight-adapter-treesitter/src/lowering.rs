@@ -6402,7 +6402,13 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 }
                 // These calls and companion References have no generic name authority.
                 // Preserve their fenced labels for independent source proof.
+                let direct_lambda = entity_plan
+                    .python_scopes
+                    .direct_lambda(fact.local_id())
+                    .and_then(|local| materialized.get(&local))
+                    .filter(|target| target.record.kind == EntityKind::Closure);
                 if resolution_text.is_none()
+                    && direct_lambda.is_none()
                     && !unproved_ecmascript_invocation(fact)
                     && rootlight_adapter_sdk::python_receiver_field_role(
                         fact.syntax_kind().as_str(),
@@ -6886,6 +6892,18 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         .map_err(|_| provider_failure("python-module-read-occurrence-identity"))?;
                     let relation = lexical_reference_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
+                }
+                if let Some(target) = direct_lambda {
+                    let symbol = target.record.id;
+                    occurrence.target = OccurrenceTarget::Resolved { symbol };
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("python-direct-lambda-call-identity"))?;
+                    let mut edge = lexical_reference_relation(&occurrence, symbol)?;
+                    edge.predicate = RelationPredicate::Calls;
+                    edge.id = derive_relation_record_id(&edge).map_err(|_| {
+                        provider_failure("python-direct-lambda-call-relation-identity")
+                    })?;
+                    relations.insert(edge.id, edge);
                 }
                 if let Some(symbol) = python_doctest_calls
                     .as_ref()

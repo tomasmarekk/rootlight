@@ -2620,8 +2620,14 @@ impl<'source> CaptureCache<'source> {
         };
         let binding = scope.visible_from_import(self, root, node, cancel);
         self.conditional_scope = Some(scope);
-        let Some(start) = binding? else {
-            return Ok(false);
+        let start = match binding? {
+            Some(module_scope::ImportCallSlot::Import(start)) => start,
+            Some(module_scope::ImportCallSlot::TypeParameter) if role == StructuralRole::Call => {
+                candidate.syntax = "python.module_call_unavailable";
+                candidate.required = true;
+                return Ok(true);
+            }
+            _ => return Ok(false),
         };
         match role {
             StructuralRole::Scope => {

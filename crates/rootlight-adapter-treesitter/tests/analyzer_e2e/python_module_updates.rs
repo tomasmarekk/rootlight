@@ -38,6 +38,75 @@ fn output(bytes: &[u8]) -> AnalysisOutput {
 }
 
 #[test]
+fn python_direct_lambda_calls_keep_the_evaluation_owner_and_target() {
+    let source = concat!(
+        "result = ((lambda value: value + 1))(2)\n",
+        "def apply(index):\n",
+        "    direct = (lambda data=4: data * 3)()\n",
+        "    return ((lambda option: option),)[index](6)\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    for (text, owner) in [
+        ("lambda value: value + 1", EntityKind::Module),
+        ("lambda data=4: data * 3", EntityKind::Function),
+        ("((lambda option: option),)[index]", EntityKind::Function),
+    ] {
+        let start = source.find(text).unwrap() as u64;
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + text.len() as u64
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("expected one call at {text}");
+        };
+        assert!(
+            document
+                .entities
+                .iter()
+                .any(|entity| { Some(entity.id) == site.enclosing && entity.kind == owner })
+        );
+        let edges: Vec<_> = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && matches!(
+                        edge.predicate,
+                        RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                    )
+            })
+            .collect();
+        if text.starts_with("lambda ") {
+            let lambda = document
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Closure
+                        && entity.evidence.source.as_ref() == Some(&site.source)
+                })
+                .unwrap();
+            assert_ne!(Some(lambda.id), site.enclosing);
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: lambda.id }
+            );
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0].predicate, RelationPredicate::Calls);
+            assert_eq!(edges[0].object, RelationEndpoint::Entity(lambda.id));
+        } else {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(edges.is_empty());
+        }
+    }
+}
+
+#[test]
 fn python_from_import_call_witnesses_respect_written_shadowing() {
     let source = concat!(
         "from supplier import render as apply\n",
@@ -47,6 +116,12 @@ fn python_from_import_call_witnesses_respect_written_shadowing() {
         "    initial = apply(5)\n",
         "    def perform(self, value):\n",
         "        return apply(value + 1)\n",
+        "class Typed[Value]:\n",
+        "    def perform(self, value: Value):\n",
+        "        return apply(value + 2)\n",
+        "class Shadowed[apply]:\n",
+        "    def perform(self):\n",
+        "        return apply(19)\n",
         "results = [apply(item) for item in values]\n",
         "alternatives = [apply(3) for apply in callbacks]\n",
         "def outer(apply):\n",
@@ -73,6 +148,8 @@ fn python_from_import_call_witnesses_respect_written_shadowing() {
         ("apply(value)", "execute", EntityKind::Function, true),
         ("apply(5)", "Job", EntityKind::Class, true),
         ("apply(value + 1)", "perform", EntityKind::Method, true),
+        ("apply(value + 2)", "perform", EntityKind::Method, true),
+        ("apply(19)", "perform", EntityKind::Method, false),
         ("apply(item)", "<listcomp>", EntityKind::Closure, true),
         ("apply(3)", "<listcomp>", EntityKind::Closure, false),
         ("apply(0)", "inner", EntityKind::Function, false),

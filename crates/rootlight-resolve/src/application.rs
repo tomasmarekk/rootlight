@@ -3921,6 +3921,7 @@ fn apply_target(occurrence: &mut OccurrenceRecord, decision: &ResolutionDecision
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RelationSemantics {
     RoleOnly,
+    RetainedInvocation,
     ImplicitAccessor,
     Initializer(SymbolId),
 }
@@ -3933,6 +3934,11 @@ fn relation_semantics(
     let ResolutionOutcome::Resolved { symbol, .. } = decision.outcome else {
         return RelationSemantics::RoleOnly;
     };
+    if decision.explanation.rule == ResolutionRule::Import
+        && lookup.retains_python_import_call(occurrence.id, symbol)
+    {
+        return RelationSemantics::RetainedInvocation;
+    }
     if occurrence.id == decision.occurrence
         && decision.explanation.rule == ResolutionRule::ClassicProjectConstruction
         && let Some(initializer) = lookup.classic.initializer(occurrence)
@@ -3978,7 +3984,9 @@ fn append_relation_specs(
     };
     match &decision.outcome {
         ResolutionOutcome::Resolved { symbol, confidence } => {
-            if let Some(predicate) = relation_predicate(occurrence.role) {
+            if semantics != RelationSemantics::RetainedInvocation
+                && let Some(predicate) = relation_predicate(occurrence.role)
+            {
                 append(pending_relation(
                     occurrence,
                     *symbol,

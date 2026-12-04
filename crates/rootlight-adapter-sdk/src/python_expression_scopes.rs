@@ -10,6 +10,7 @@ use crate::{
 };
 
 const PYTHON_LAMBDA_DECLARATION: &str = "python.lambda.declaration";
+const COMPUTED_CALLEE: &str = "python.computed_callee.call";
 const FIRST_ITERABLE: &str = "python.first_comprehension_iterable.scope_type";
 const DOCTEST_BODY: &str = "python.doctest_body.scope_type";
 pub(crate) const DOCTEST_NAMESPACE: &str = "python.doctest_namespace.declaration";
@@ -35,6 +36,7 @@ pub struct PythonExpressionScope {
 pub struct PythonExpressionScopes {
     anonymous: BTreeMap<u64, PythonExpressionScope>,
     calls: BTreeMap<u64, Option<u64>>,
+    direct_lambdas: BTreeMap<u64, u64>,
     doctest_functions: BTreeMap<u64, [u8; 32]>,
     name_owners: BTreeMap<u64, Option<u64>>,
 }
@@ -54,6 +56,11 @@ impl PythonExpressionScopes {
     /// An admitted site with no local owner belongs to the file module.
     pub fn call_owner(&self, id: u64) -> Option<Option<u64>> {
         self.calls.get(&id).copied()
+    }
+
+    /// Fetch the native lambda declaration that forms this call's entire callee.
+    pub fn direct_lambda(&self, call: u64) -> Option<u64> {
+        self.direct_lambdas.get(&call).copied()
     }
 
     /// Return the witnessed owner of a written call or ordinary name use.
@@ -230,7 +237,7 @@ fn collect_scopes<'a>(
                 "python.call.call"
                     | "python.qualified_call.call"
                     | "python.written_class_method.call"
-                    | "python.computed_callee.call"
+                    | COMPUTED_CALLEE
                     | "python.module_call_unavailable.call"
                     | "python.from_import_call.call"
             )
@@ -279,6 +286,7 @@ fn collect_scopes<'a>(
     }
     anonymous.sort_by_key(|fact| (fact.span().start_byte(), fact.local_id()));
     let mut scopes = BTreeMap::new();
+    let mut lambda_extents = BTreeMap::<SourceSpan, Option<u64>>::new();
     let mut positions = BTreeMap::<(Option<u64>, &str), u64>::new();
     for fact in anonymous {
         cancellation.check()?;
@@ -306,6 +314,12 @@ fn collect_scopes<'a>(
             .try_reserve_exact(bounds.len())
             .map_err(|_| SinkError::AllocationFailed)?;
         owned_bounds.extend_from_slice(bounds);
+        if include_calls && label == PYTHON_LAMBDA_DECLARATION {
+            lambda_extents
+                .entry(fact.span())
+                .and_modify(|previous| *previous = None)
+                .or_insert(Some(fact.local_id()));
+        }
         scopes.insert(
             fact.local_id(),
             PythonExpressionScope {
@@ -317,10 +331,21 @@ fn collect_scopes<'a>(
         );
     }
     let mut call_owners = BTreeMap::new();
+    let mut direct_lambdas = BTreeMap::new();
     for call in calls {
         cancellation.check()?;
         if let Some(owner) = lexical_parent(call, &by_id, &boundaries, cancellation)? {
             call_owners.insert(call.local_id(), owner);
+            // The producer trims optional parentheses around the callee.
+            // A lambda contained in a larger expression cannot donate its target.
+            if call.syntax_kind().as_str() == COMPUTED_CALLEE
+                && let Some(Some(lambda)) = lambda_extents.get(&call.span())
+                && scopes
+                    .get(lambda)
+                    .is_some_and(|scope| scope.parent == owner)
+            {
+                direct_lambdas.insert(call.local_id(), *lambda);
+            }
         }
     }
     doctest_names.sort_by_key(|name| (name.span().start_byte(), name.local_id()));
@@ -399,6 +424,7 @@ fn collect_scopes<'a>(
     Ok(PythonExpressionScopes {
         anonymous: scopes,
         calls: call_owners,
+        direct_lambdas,
         doctest_functions,
         name_owners,
     })

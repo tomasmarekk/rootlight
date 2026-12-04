@@ -1,13 +1,18 @@
 //! Link a written Python call to an import recovered in the same generation.
 
 use super::*;
-use rootlight_ir::SourceSpan;
+use rootlight_ir::{EvidenceKind, RelationEndpoint, RelationPredicate, RelationRecord, SourceSpan};
 
 const CALL: &str = "python.from_import_call.call";
 const READ: &str = "python.from_import_value_read.reference";
 const REFERENCE: &str = "python.from_import_read.reference";
 const DECLARATION: &str = "python.module_context_variable_name.definition";
 const IMPORT: &str = "python.import_binding.reference";
+
+pub(super) struct RecoveredCall {
+    pub(super) target: SymbolId,
+    pub(super) retains_site_edge: bool,
+}
 
 pub(super) fn call(site: &OccurrenceRecord) -> bool {
     site.role == OccurrenceRole::CallSite && site.syntax_kind == CALL
@@ -54,14 +59,14 @@ fn owned_project_site(
 
 pub(super) fn targets(
     occurrences: &[OccurrenceRecord],
+    relations: &[RelationRecord],
     entities: &BTreeMap<SymbolId, &EntityRecord>,
     files: &BTreeMap<FileId, &FileRecord>,
     provenance: &BTreeMap<FactId, &ProvenanceRecord>,
     cancel: &Cancellation,
-) -> Result<BTreeMap<FactId, SymbolId>, ResolutionError> {
-    let mut selected = BTreeMap::new();
+) -> Result<BTreeMap<FactId, RecoveredCall>, ResolutionError> {
     if !files.values().any(|file| file.language == "python") {
-        return Ok(selected);
+        return Ok(BTreeMap::new());
     }
     let mut unresolved = Vec::new();
     for site in occurrences {
@@ -74,8 +79,9 @@ pub(super) fn targets(
         }
     }
     if unresolved.is_empty() {
-        return Ok(selected);
+        return Ok(BTreeMap::new());
     }
+    let mut selected = BTreeMap::new();
     let mut uses = BTreeMap::<(SourceSpan, OccurrenceRole), Option<&OccurrenceRecord>>::new();
     let mut definitions = BTreeMap::<SymbolId, Option<&OccurrenceRecord>>::new();
     for site in occurrences {
@@ -158,9 +164,39 @@ pub(super) fn targets(
         else {
             continue;
         };
-        selected.insert(site.id, provider.id);
+        selected.insert(
+            site.id,
+            (
+                site,
+                RecoveredCall {
+                    target: provider.id,
+                    retains_site_edge: false,
+                },
+            ),
+        );
     }
-    Ok(selected)
+
+    // Supplemental project output can already carry the exact call relation
+    // for a module-level site. Remapping the occurrence preserves that edge.
+    if !selected.is_empty() {
+        for relation in relations {
+            cancel.check()?;
+            if relation.predicate == RelationPredicate::Calls
+                && let RelationEndpoint::Occurrence(id) = relation.subject
+                && let Some((site, recovery)) = selected.get_mut(&id)
+                && relation.object == RelationEndpoint::Entity(recovery.target)
+                && relation.provenance == site.provenance
+                && relation.evidence_kind == EvidenceKind::Derived
+                && relation.evidence.source.as_ref() == Some(&site.source)
+            {
+                recovery.retains_site_edge = true;
+            }
+        }
+    }
+    Ok(selected
+        .into_iter()
+        .map(|(id, (_, call))| (id, call))
+        .collect())
 }
 
 pub(super) fn decision(

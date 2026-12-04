@@ -5503,6 +5503,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             enclosing,
                             source: source_for_span(input, fact.span()),
                         };
+                        if let Some(lambda) = python_scopes.direct_lambda(fact.local_id()) {
+                            self.python_scope_targets
+                                .insert((fact.span(), OccurrenceRole::CallSite), lambda);
+                        }
                         if let Some((_, imported)) = self.import_reference_names.get(&fact.span())
                             && ((role == OccurrenceRole::ImportUse
                                 && matches!(
@@ -6558,7 +6562,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 "python.parameter_callee.call" => {
                     Some("python-parameter-call-dispatch-unavailable")
                 }
-                "python.computed_callee.call" => Some("python-computed-call-target-unavailable"),
+                "python.computed_callee.call" if candidates.is_empty() => {
+                    Some("python-computed-call-target-unavailable")
+                }
                 "python.qualified_call.call" if candidates.is_empty() => {
                     Some("python-qualified-call-target-unavailable")
                 }
@@ -8464,6 +8470,21 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             });
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
+            && occurrence.syntax_kind == "python.computed_callee.call"
+        {
+            let target = self
+                .python_scope_targets
+                .get(&(occurrence.source.span(), OccurrenceRole::CallSite))
+                .and_then(|declaration| {
+                    self.symbol_by_declaration
+                        .get(&(occurrence.file, *declaration))
+                });
+            return Ok(ResolutionCandidates {
+                symbols: target.copied().into_iter().collect(),
+                kind: ResolutionKind::Binding,
+            });
+        }
+        if self.analyzer.language == SemanticProjectLanguage::Python
             && python_module_target_unavailable(&occurrence.syntax_kind)
         {
             return Ok(ResolutionCandidates {
@@ -8675,6 +8696,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             if self.rust_local_symbols.contains(&entity.symbol)
                 || self.python_local_symbols.contains(&entity.symbol)
             {
+                return false;
+            }
+            if self.analyzer.language == SemanticProjectLanguage::Python
+                && occurrence.role == OccurrenceRole::CallSite
+                && entity.kind == EntityKind::Variable
+            {
+                // The lexical slot can own a reference without proving its callable value.
                 return false;
             }
             if self.analyzer.language == SemanticProjectLanguage::Rust {
@@ -10454,7 +10482,6 @@ fn python_module_target_unavailable(label: &str) -> bool {
                 | "python.local_binding_unavailable.reference"
                 | "python.local_call_unavailable.call"
                 | "python.parameter_callee.call"
-                | "python.computed_callee.call"
                 | "python.doctest_callee.call"
         )
 }
