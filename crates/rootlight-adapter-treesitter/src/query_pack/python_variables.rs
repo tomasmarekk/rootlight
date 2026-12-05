@@ -1911,6 +1911,13 @@ impl<'source> CaptureCache<'source> {
             match parent.kind() {
                 "type" | "generic_type" | "type_parameter" | "union_type" | "member_type"
                 | "splat_type" => node = parent,
+                "binary_operator"
+                    if parent
+                        .child_by_field_name("operator")
+                        .is_some_and(|op| op.kind() == "|") =>
+                {
+                    node = parent;
+                }
                 "typed_parameter" | "typed_default_parameter"
                     if parent.child_by_field_name("type") == Some(node) =>
                 {
@@ -1934,6 +1941,58 @@ impl<'source> CaptureCache<'source> {
             }
         }
         Ok(None)
+    }
+
+    fn refine_union_annotation_import(
+        &mut self,
+        root: Node<'_>,
+        name: Node<'_>,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        if !self.complete || name.kind() != "identifier" {
+            return Ok(false);
+        }
+        let union_arm = name.parent().is_some_and(|parent| {
+            (parent.kind() == "type"
+                && parent
+                    .parent()
+                    .is_some_and(|node| node.kind() == "union_type"))
+                || (parent.kind() == "binary_operator"
+                    && parent
+                        .child_by_field_name("operator")
+                        .is_some_and(|op| op.kind() == "|"))
+        });
+        if !union_arm {
+            return Ok(false);
+        }
+        let Some(function) = self.annotation_header(name, cancel)? else {
+            return Ok(false);
+        };
+        if function.parent() != Some(root)
+            || function.child_by_field_name("type_parameters").is_some()
+            || self.stringified_annotations(root, cancel)?
+        {
+            return Ok(false);
+        }
+        let Some(key) = self.key(name, cancel)? else {
+            return Ok(false);
+        };
+        if self.conditional_scope.is_none() {
+            self.conditional_scope = Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+        }
+        let Some(start) = self
+            .conditional_scope
+            .as_ref()
+            .and_then(|scope| scope.preceding_import(key, name.start_byte()))
+        else {
+            return Ok(false);
+        };
+        candidate.role = StructuralRole::Signature;
+        candidate.syntax = "python.union_annotation_import_target";
+        candidate.start = start;
+        candidate.required = true;
+        Ok(true)
     }
 
     fn stringified_annotations(
@@ -3242,6 +3301,11 @@ impl<'source> CaptureCache<'source> {
         }
         if let Some(keep) = self.refine_import_annotation(root, node, role, candidate, cancel)? {
             return Ok(keep);
+        }
+        if role == StructuralRole::Scope
+            && self.refine_union_annotation_import(root, node, candidate, cancel)?
+        {
+            return Ok(true);
         }
         if let Some(keep) = self.refine_local(root, node, role, candidate, cancel)? {
             return Ok(keep);

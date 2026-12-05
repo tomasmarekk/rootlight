@@ -2382,6 +2382,63 @@ fn python_written_import_paths_keep_the_exact_package_root() {
 }
 
 #[test]
+fn python_written_receiver_union_excludes_unrelated_methods() {
+    let consumer = "from choices import First, Second\n\n\
+        def undecided(receiver: First | Second):\n    receiver.choose()\n\n\
+        def rebound(receiver: First | Second):\n    receiver = 7\n    receiver.choose()\n\n\
+        def untyped(receiver):\n    receiver.choose()\n";
+    let choices = "class First:\n    def choose(self):\n        return 1\n\n\
+        class Second:\n    def choose(self):\n        return 2\n\n\
+        class Unrelated:\n    def choose(self):\n        return 3\n";
+    let fixture = ProjectFixture::new(
+        ["consumer.py", "choices.py"],
+        [consumer, choices],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let owners: BTreeSet<_> = document
+        .entities
+        .iter()
+        .filter(|entity| matches!(entity.canonical_name.as_str(), "First" | "Second"))
+        .map(|entity| entity.id)
+        .collect();
+    let expected: BTreeSet<_> = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == EntityKind::Method
+                && entity.canonical_name == "choose"
+                && matches!(entity.container, Some(rootlight_ir::ContainerRef::Entity(owner)) if owners.contains(&owner))
+        })
+        .map(|entity| entity.id)
+        .collect();
+    assert_eq!(expected.len(), 2);
+
+    let mut calls: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "python.qualified_call.call")
+        .collect();
+    calls.sort_unstable_by_key(|site| site.source.span().start_byte());
+    let [typed, rebound, untyped] = calls.as_slice() else {
+        panic!("expected three written qualified calls");
+    };
+    let OccurrenceTarget::Candidates {
+        symbols,
+        total_count: 2,
+        completeness: CoverageStatus::Unknown,
+    } = &typed.target
+    else {
+        panic!("expected uncertain dispatch to both annotated classes");
+    };
+    assert_eq!(symbols.iter().copied().collect::<BTreeSet<_>>(), expected);
+    for site in [rebound, untyped] {
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    }
+}
+
+#[test]
 fn python_package_child_bindings_keep_the_written_alias_and_provider() {
     let consumer = concat!(
         "from chart import compass\n",

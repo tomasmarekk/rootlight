@@ -15,6 +15,7 @@ mod ecmascript;
 mod go;
 mod module_resolution;
 mod php;
+mod python_dispatch;
 mod rust_inherent_owners;
 mod rust_modules;
 mod rust_source;
@@ -2099,11 +2100,10 @@ fn is_python_class_base_import(fact: &SyntaxFact) -> bool {
 
 fn python_import_anchor<'src>(
     site: SourceSpan,
-    endpoint: u64,
-    markers: &BTreeMap<u64, Option<SourceSpan>>,
+    marker: Option<SourceSpan>,
     text: &impl Fn(SourceSpan) -> Option<&'src str>,
 ) -> Option<SourceSpan> {
-    let marker = markers.get(&endpoint).copied().flatten()?;
+    let marker = marker?;
     let start = marker.start_byte();
     let end = start.checked_add(site.end_byte().checked_sub(site.start_byte())?)?;
     let binder = SourceSpan::new(site.file(), start, end).ok()?;
@@ -2404,7 +2404,9 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     python_scope_targets: BTreeMap<(SourceSpan, OccurrenceRole), u64>,
     python_class_base_imports: BTreeMap<SourceSpan, SourceSpan>,
     python_from_call_imports: BTreeMap<SourceSpan, SourceSpan>,
+    python_union_imports: BTreeMap<(FileId, u64), Option<SourceSpan>>,
     python_module_member_imports: BTreeMap<SourceSpan, SourceSpan>,
+    python_method_owners: BTreeMap<SymbolId, SymbolId>,
     python_module_export_spans: BTreeSet<SourceSpan>,
     python_plain_classes: BTreeSet<SymbolId>,
     occurrences: Vec<OccurrenceDraft>,
@@ -2512,7 +2514,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             python_scope_targets: BTreeMap::new(),
             python_class_base_imports: BTreeMap::new(),
             python_from_call_imports: BTreeMap::new(),
+            python_union_imports: BTreeMap::new(),
             python_module_member_imports: BTreeMap::new(),
+            python_method_owners: BTreeMap::new(),
             python_module_export_spans: BTreeSet::new(),
             python_plain_classes: BTreeSet::new(),
             occurrences: Vec::new(),
@@ -3109,6 +3113,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             .entry(fact.span().end_byte())
                             .and_modify(|previous| *previous = None)
                             .or_insert(Some(fact.span()));
+                    } else if fact.kind() == SyntaxFactKind::Signature
+                        && fact.syntax_kind().as_str()
+                            == "python.union_annotation_import_target.signature"
+                    {
+                        self.python_union_imports
+                            .entry((fact.span().file(), fact.span().end_byte()))
+                            .and_modify(|previous| *previous = None)
+                            .or_insert(Some(fact.span()));
                     } else if fact.kind() == SyntaxFactKind::Occurrence
                         && fact.syntax_kind().as_str() == "python.from_import_call.call"
                     {
@@ -3204,21 +3216,25 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             for base in python_base_owners.keys().copied() {
                 if let Some(binder) = python_import_anchor(
                     base,
-                    base.end_byte(),
-                    &python_base_import_markers,
+                    python_base_import_markers
+                        .get(&base.end_byte())
+                        .copied()
+                        .flatten(),
                     &text_for,
                 ) {
                     self.python_class_base_imports.insert(base, binder);
                 }
             }
-            for call in python_from_calls {
+            for site in python_from_calls {
                 if let Some(binder) = python_import_anchor(
-                    call,
-                    call.end_byte(),
-                    &python_call_import_markers,
+                    site,
+                    python_call_import_markers
+                        .get(&site.end_byte())
+                        .copied()
+                        .flatten(),
                     &text_for,
                 ) {
-                    self.python_from_call_imports.insert(call, binder);
+                    self.python_from_call_imports.insert(site, binder);
                 }
             }
             for call in python_member_calls {
@@ -3240,8 +3256,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 };
                 if let Some(binder) = python_import_anchor(
                     receiver,
-                    call.end_byte(),
-                    &python_member_import_markers,
+                    python_member_import_markers
+                        .get(&call.end_byte())
+                        .copied()
+                        .flatten(),
                     &text_for,
                 ) {
                     self.python_module_member_imports.insert(call, binder);
@@ -5910,6 +5928,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 self.python_plain_classes.insert(symbol);
             }
             if self.analyzer.language == SemanticProjectLanguage::Python
+                && draft.kind == EntityKind::Method
+                && let Some(owner) = direct_parent
+            {
+                self.python_method_owners.insert(symbol, owner);
+            }
+            if self.analyzer.language == SemanticProjectLanguage::Python
                 && draft.parent_declaration.is_none()
                 && matches!(draft.kind, EntityKind::Function | EntityKind::Class)
             {
@@ -6307,17 +6331,24 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         let import_targets = self.import_target_index()?;
         let mut definition_occurrences = BTreeMap::new();
         let mut python_initializers = BTreeMap::new();
-        let mut python_bound_reads = BTreeSet::new();
+        let mut python_bound_reads = BTreeMap::new();
+        let mut python_formal_writes = BTreeSet::new();
         if self.analyzer.language == SemanticProjectLanguage::Python {
             for (index, definition) in self.occurrences.iter().enumerate() {
                 check_periodically(index, self.cancellation)?;
                 if definition.role == OccurrenceRole::Reference
                     && definition.syntax_kind == PYTHON_FORMAL_REFERENCE
-                    && self.python_formal_target(definition).is_some()
+                    && let Some(symbol) = self.python_formal_target(definition)
                 {
                     self.budget
                         .expand(1, self.request.limits(), self.cancellation)?;
-                    python_bound_reads.insert(definition.source.span());
+                    python_bound_reads.insert(definition.source.span(), symbol);
+                } else if definition.syntax_kind == PYTHON_FORMAL_WRITE
+                    && let Some(symbol) = self.python_formal_target(definition)
+                {
+                    self.budget
+                        .expand(1, self.request.limits(), self.cancellation)?;
+                    python_formal_writes.insert(symbol);
                 }
                 if definition.role != OccurrenceRole::Definition
                     || !matches!(
@@ -6349,7 +6380,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             if matches!(
                 draft.syntax_kind.as_str(),
                 PYTHON_WRITTEN_NAME_LOAD | PYTHON_AUGMENTED_TARGET_LOAD
-            ) && python_bound_reads.contains(&draft.source.span())
+            ) && python_bound_reads.contains_key(&draft.source.span())
             {
                 continue;
             }
@@ -6475,6 +6506,16 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     symbols: symbols.clone(),
                     kind: ResolutionKind::Binding,
                 }
+            } else if draft.syntax_kind == "python.qualified_call.call"
+                && let Some(candidates) = self.python_annotated_dispatch(
+                    &draft,
+                    &python_bound_reads,
+                    &python_formal_writes,
+                    &definitions,
+                    &import_targets,
+                )?
+            {
+                candidates
             } else {
                 self.resolve_occurrence(
                     &draft,
