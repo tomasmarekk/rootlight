@@ -32,7 +32,7 @@ struct Written<'a> {
 
 fn range(text: &str, fragment: &str) -> ByteRange {
     let start = text.find(fragment).unwrap();
-    assert!(text[start + fragment.len()..].find(fragment).is_none());
+    assert!(!text[start + fragment.len()..].contains(fragment));
     (start, start + fragment.len())
 }
 

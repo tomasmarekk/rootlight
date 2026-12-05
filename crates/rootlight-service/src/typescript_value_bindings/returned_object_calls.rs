@@ -305,10 +305,10 @@ impl<'a> Resolver<'a, '_> {
                 let Some(source) = &local.evidence.source else {
                     return Ok(None);
                 };
-                if !self
+                if self
                     .frame
                     .resolved(site, RelationPredicate::Calls)
-                    .is_some_and(|entity| entity.id == local.id)
+                    .is_none_or(|entity| entity.id != local.id)
                 {
                     return Ok(None);
                 }
@@ -318,10 +318,10 @@ impl<'a> Resolver<'a, '_> {
                 let Some(source) = &local.evidence.source else {
                     return Ok(None);
                 };
-                if !self
+                if self
                     .frame
                     .resolved(site, RelationPredicate::Calls)
-                    .is_some_and(|entity| entity.id == local.id)
+                    .is_none_or(|entity| entity.id != local.id)
                 {
                     return Ok(None);
                 }

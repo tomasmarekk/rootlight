@@ -36,8 +36,8 @@ impl FirstSliceProjectAnalyzer for SourceCallsProject {
                     .collect::<BTreeSet<_>>();
                 let before = document.relations.len();
                 document.relations.retain(|edge| {
-                    !matches!(edge.subject, RelationEndpoint::Occurrence(id) if removed.contains(&id))
-                        && !(edge.predicate == RelationPredicate::Calls
+                    !(matches!(edge.subject, RelationEndpoint::Occurrence(id) if removed.contains(&id))
+                        || edge.predicate == RelationPredicate::Calls
                             && edge.evidence.source.as_ref().is_some_and(|source| {
                                 removed_call_sources.contains(source)
                             }))
