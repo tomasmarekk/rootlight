@@ -1228,7 +1228,7 @@ fn utf16_member_sources_and_refusal_boundaries_keep_healthy_owners() {
             .entities
             .iter()
             .all(|entity| !(entity.kind == EntityKind::Class
-                && entity.canonical_name == "Duplicate")
-                && !(entity.kind == EntityKind::Field && entity.canonical_name == "same"))
+                && entity.canonical_name == "Duplicate"
+                || entity.kind == EntityKind::Field && entity.canonical_name == "same"))
     );
 }
