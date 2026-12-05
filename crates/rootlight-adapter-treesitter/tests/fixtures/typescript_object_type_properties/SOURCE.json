@@ -4,7 +4,7 @@
   "files": [
     {
       "original_path": "src/compiler/codegen/index.ts",
-      "fixture": "codegen-index.ts",
+      "fixture": "codegen-index.ts.fixture",
       "bytes": 19302,
       "sha256": "3148118baef527edf3fdd746411c75fbc8d82885123eb6ae30fdeb15fb68b6ca"
     },

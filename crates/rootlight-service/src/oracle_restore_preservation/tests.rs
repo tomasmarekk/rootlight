@@ -420,31 +420,16 @@ fn assert_selective_facts(
                     .iter()
                     .filter(|site| site.source.span().file() == file.id)
                     .count();
-                let first_gap = document
+                let gaps = document
                     .skipped_regions
                     .iter()
-                    .find(|gap| gap.source.span().file() == file.id)
-                    .map(|gap| gap.detail.as_str());
-                let latest_preview = OBSERVED.with(|values| {
-                    values
-                        .borrow()
-                        .iter()
-                        .rev()
-                        .find(|(id, _)| *id == file.id)
-                        .map(|(_, bytes)| *bytes)
-                });
-                (
-                    file.path.as_str(),
-                    file.id,
-                    entities,
-                    occurrences,
-                    first_gap,
-                    latest_preview,
-                )
+                    .filter(|gap| gap.source.span().file() == file.id)
+                    .count();
+                (entities, occurrences, gaps)
             })
             .collect();
         format!(
-            "stage={stage} generation={generation} calibration_observed={calibration_observed} ceiling={ceiling} files=(path,id,entities,occurrences,first_gap,latest_recorded_file_preview){files:?}"
+            "stage={stage} generation={generation} calibration_observed={calibration_observed} ceiling={ceiling} file_counts=(entities,occurrences,gaps){files:?}"
         )
     };
     assert!(

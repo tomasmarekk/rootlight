@@ -6772,7 +6772,7 @@ fn typescript_codegen_object_property_keeps_its_type_alias_in_durable_service() 
     const PATH: &str = "src/compiler/codegen/index.ts";
     const ORIGINAL: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../rootlight-adapter-treesitter/tests/fixtures/typescript_object_type_properties/codegen-index.ts"
+        "/../rootlight-adapter-treesitter/tests/fixtures/typescript_object_type_properties/codegen-index.ts.fixture"
     ));
     assert_eq!(ORIGINAL.len(), 19_302);
     assert_eq!(

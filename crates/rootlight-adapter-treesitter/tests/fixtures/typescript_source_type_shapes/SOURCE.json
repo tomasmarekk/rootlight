@@ -5,7 +5,7 @@
   "files": [
     {
       "original_path": "packages/compiler-sfc/src/compileScript.ts",
-      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/packages/compiler-sfc/src/compileScript.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/packages/compiler-sfc/src/compileScript.ts.fixture",
       "bytes": 59528,
       "sha256": "971ab16b13a522b99bcd15bbe0b5e0fe60ce99b3a0171046bb4b5e5aed33c9a8",
       "retained_in_this_directory": true

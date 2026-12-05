@@ -176,7 +176,7 @@ const ORIGINALS: &[Original] = &[
     Original {
         path: "packages/compiler-sfc/src/compileScript.ts",
         raw: include_bytes!(
-            "../fixtures/typescript_source_type_shapes/packages/compiler-sfc/src/compileScript.ts"
+            "../fixtures/typescript_source_type_shapes/packages/compiler-sfc/src/compileScript.ts.fixture"
         ),
     },
     Original {

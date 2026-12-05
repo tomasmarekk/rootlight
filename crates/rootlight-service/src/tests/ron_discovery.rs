@@ -237,10 +237,6 @@ fn assert_noop(
         commit.written_bytes()
     );
     assert_eq!(payload_hashes(&payload), before);
-    println!(
-        "RON no-op: rebuilt_files=0 rebuilt_facts=0 reused_files=2 activation_bytes={}",
-        commit.written_bytes()
-    );
 }
 
 #[test]

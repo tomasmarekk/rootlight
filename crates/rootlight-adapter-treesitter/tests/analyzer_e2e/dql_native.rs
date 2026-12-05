@@ -333,7 +333,7 @@ fn canonical_payload_and_required_record_limits_are_atomic() {
         let result = frontend.analyze(&input, &mut sink, &deadline());
         assert!(
             matches!(result, Err(AdapterError::Sink(SinkError::StreamLimit { resource: actual, .. })) if actual == resource),
-            "{result:?}"
+            "expected the stream limit for dimension {dimension}"
         );
         assert_eq!(
             sink.staged_usage().records(),

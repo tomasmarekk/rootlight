@@ -7,7 +7,7 @@ const ORIGINALS: &[(&str, &[u8])] = &[
     (
         "packages/compiler-sfc/src/compileScript.ts",
         include_bytes!(
-            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/packages/compiler-sfc/src/compileScript.ts"
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/packages/compiler-sfc/src/compileScript.ts.fixture"
         ),
     ),
     (

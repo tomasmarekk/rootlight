@@ -5,7 +5,7 @@
 use super::*;
 use rootlight_adapter_sdk::{ParseOutput, SyntaxFact, testkit::MockParseProvider};
 
-const ORIGINAL: &[u8] = include_bytes!("../fixtures/html_closing_tags/respond-proxy.html");
+const ORIGINAL: &[u8] = include_bytes!("../fixtures/html_closing_tags/respond-proxy.html.fixture");
 const LABEL: &str = "html.closing_tag.reference";
 const MARKER: &str = "html.closing_tag_context.signature";
 const SIMPLE: &str = "<main><part>value</part></main>";

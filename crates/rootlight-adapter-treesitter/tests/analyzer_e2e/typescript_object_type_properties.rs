@@ -11,7 +11,7 @@ use std::{
 use tree_sitter::{Node, ParseOptions, Parser, Tree};
 
 const ORIGINAL: &[u8] =
-    include_bytes!("../fixtures/typescript_object_type_properties/codegen-index.ts");
+    include_bytes!("../fixtures/typescript_object_type_properties/codegen-index.ts.fixture");
 const ALIAS: (usize, usize) = (1613, 1690);
 const ALIAS_NAME: (usize, usize) = (1618, 1631);
 const BODY: (usize, usize) = (1634, 1690);
