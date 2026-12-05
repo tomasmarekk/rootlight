@@ -23,39 +23,81 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  quick:
+    name: formatting and workflow contracts / linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
+      - name: Check formatting with the pinned toolchain
+        run: |
+          rustup show active-toolchain
+          cargo fmt -- --check
+          cargo fmt --manifest-path tests/native-grammars/Cargo.toml --check
+      - name: Check workflow and release contracts
+        run: |
+          python -B scripts/test_workflow_checkout_paths.py
+          python -B scripts/test_workflow_quality_gates.py
+          python -B scripts/test_codeql_workflow.py
+          python -B scripts/test_orchestrate_release.py
+          python -B scripts/test_release_signing_workflow.py
+          python -B scripts/test_resolve_workflow_artifacts.py
+
   fast:
-    name: fast / pinned / linux
+    name: workspace / pinned / linux
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Restore authenticated Cargo archive members
         run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Restore exact Rust build inputs
+        id: pinned-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rootlight-ci-fast-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-all-features-devtest0-inc0-v2
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+            target/native-grammars/debug/build
+            target/native-grammars/debug/deps
+            target/native-grammars/debug/.fingerprint
+          key: rootlight-ci-pinned-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tests/native-grammars/Cargo.lock', '.cargo/config.toml') }}-all-features-devtest0-inc0-v3
+      - name: Report pinned workspace cache inputs
+        env:
+          CACHE_HIT: ${{ steps.pinned-cache.outputs.cache-hit }}
+        run: |
+          {
+            printf 'Pinned workspace cache hit: %s\n\n' "${CACHE_HIT:-false}"
+            for directory in target/debug target/native-grammars/debug; do
+              if test -d "$directory"; then
+                du -sh "$directory"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Fetch locked dependencies
         run: cargo fetch --locked
-      - name: Format
-        # Workspace targets are checked; authenticated upstream bindings retain their bytes.
-        run: cargo fmt -- --check
+      - name: Check all workspace targets and features
+        run: cargo check --workspace --all-targets --all-features --locked
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --all-features --locked --no-fail-fast
+      - name: Durable workspace scale contract
+        run: >-
+          cargo test --locked --package rootlight-bench
+          workspace_scale::tests::one_repository_exercises_durable_restart_and_isolation
+          -- --ignored --exact --test-threads=1
       - name: Native scanner state contracts
         run: |
-          cargo fmt --manifest-path tests/native-grammars/Cargo.toml --check
           cargo clippy --manifest-path tests/native-grammars/Cargo.toml --target-dir target/native-grammars --all-targets --locked -- -D warnings
           cargo test --manifest-path tests/native-grammars/Cargo.toml --target-dir target/native-grammars --locked
       - name: Architecture and contracts
@@ -72,10 +114,6 @@ jobs:
           python scripts/test_generate_release_sboms.py
           python scripts/test_download_osv_database.py
           python scripts/test_audit_registry_status.py
-          python scripts/test_orchestrate_release.py
-          python scripts/test_release_signing_workflow.py
-          python -B scripts/test_workflow_checkout_paths.py
-          python -B scripts/test_codeql_workflow.py
           python scripts/test_prepare_npm_packages.py
           python scripts/test_publish_npm_packages.py
           python scripts/test_verify_installed_web.py
@@ -104,6 +142,8 @@ jobs:
           python -B scripts/verify_lightning_yarn_sources.py --project .
           python -B scripts/verify_lightning_security_sources.py --project .
           python -B scripts/test_install_frontend_from_archives.py
+          python -B scripts/test_build_frontend_from_sources.py
+          python -B scripts/test_build_lightning_native.py
           # Report creation is exclusive; keep reports outside the restored Cargo cache.
           npm_source_report_dir="$(mktemp -d "$RUNNER_TEMP/npm-source-closure.XXXXXX")"
           python -B scripts/verify_local_npm_sources.py \
@@ -218,6 +258,10 @@ jobs:
     defaults:
       run:
         working-directory: apps/rootlight-web/frontend
+    outputs:
+      artifact-id: ${{ steps.web-upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.web-upload.outputs.artifact-digest }}
+      artifact-attempt: ${{ steps.web-identity.outputs.attempt }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -312,6 +356,7 @@ jobs:
             "$GITHUB_WORKSPACE/artifacts/web-release/rootlight-web-third-party-notices-offline.txt" \
             "$GITHUB_WORKSPACE/artifacts/web-release/web-release-offline.json"
       - name: Upload immutable target-neutral web release assets
+        id: web-upload
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rootlight-web-release-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -320,6 +365,10 @@ jobs:
           retention-days: 7
           overwrite: false
           include-hidden-files: false
+      - name: Record web artifact producer attempt
+        id: web-identity
+        run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
 
   web-e2e:
     name: web-e2e / browser quality matrix / linux
@@ -340,13 +389,38 @@ jobs:
           cache: npm
           cache-dependency-path: apps/rootlight-web/frontend/package-lock.json
           package-manager-cache: false
+      - name: Download the verified production web bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.web-build.outputs.artifact-id }}
+          digest-mismatch: error
+          path: artifacts/web-release
       - name: Run browser acceptance, accessibility, performance, and fallback tests
         env:
           SOURCE_REVISION: ${{ github.sha }}
+          ROOTLIGHT_E2E_PREBUILT: "1"
+          WEB_ARTIFACT_DIGEST: ${{ needs.web-build.outputs.artifact-digest }}
+          WEB_ARTIFACT_ATTEMPT: ${{ needs.web-build.outputs.artifact-attempt }}
         run: |
           test "$(node --version)" = "v24.11.1"
           test "$(npm --version)" = "11.6.2"
           npm ci --ignore-scripts --offline --audit=false --fund=false
+          web_release="$GITHUB_WORKSPACE/artifacts/web-release"
+          verification="$(mktemp -d "$RUNNER_TEMP/web-e2e.XXXXXX")"
+          npm run release:verify -- \
+            --assets-dir "$web_release/dist" \
+            --notices "$web_release/rootlight-web-third-party-notices.txt" \
+            --npm-version 11.6.2 \
+            --output "$verification/web-release.json" \
+            --source-revision "$SOURCE_REVISION" \
+            --version 0.0.0
+          cmp "$web_release/web-release.json" "$verification/web-release.json"
+          [[ "$WEB_ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$WEB_ARTIFACT_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          printf 'Verified web artifact SHA-256 `%s` from attempt %s.\n' \
+            "$WEB_ARTIFACT_DIGEST" "$WEB_ARTIFACT_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          test ! -e dist
+          cp -R "$web_release/dist" dist
           npx playwright install --with-deps chromium firefox webkit
           npm run test:e2e
       - name: Upload source-free browser quality evidence
@@ -437,7 +511,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+        os: [windows-2025, macos-15, macos-15-intel]
     steps:
       - name: Enable long Git paths on Windows
         if: runner.os == 'Windows'
@@ -477,12 +551,18 @@ jobs:
           cargo test --locked --package rootlight-sandbox --lib
           platform::unix::tests::macos_profile_compiles_in_fresh_process
           -- --exact --nocapture --test-threads=1
-      - name: Platform contract suite
+      - name: Check platform workspace targets
+        shell: bash
+        run: cargo check --workspace --all-targets --all-features --locked
+      - name: Test platform workspace and documentation
+        shell: bash
+        run: cargo test --workspace --all-features --locked
+      - name: Test platform native grammar contracts
+        shell: bash
+        run: cargo test --manifest-path tests/native-grammars/Cargo.toml --target-dir target/native-grammars --locked
+      - name: Check platform architecture and compatibility
         shell: bash
         run: |
-          cargo check --workspace --all-targets --all-features --locked
-          cargo test --workspace --all-features --locked
-          cargo test --manifest-path tests/native-grammars/Cargo.toml --target-dir target/native-grammars --locked
           cargo run --locked --quiet --package xtask -- architecture-check
           cargo run --locked --quiet --package xtask -- generate --check
           cargo run --locked --quiet --package xtask -- compatibility-check
@@ -685,13 +765,16 @@ jobs:
           name: rootlight-durability-platform-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/durability-platform/${{ matrix.platform }}.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
           overwrite: false
           include-hidden-files: false
 
   durability-evidence:
     name: durability evidence / linux
     needs: [durability-platform]
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -703,10 +786,24 @@ jobs:
         run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
+      - name: Resolve successful platform artifact identities
+        id: durability-artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_RUN_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python -B scripts/resolve_workflow_artifacts.py \
+            --artifact 'durable catalog / linux|rootlight-durability-platform-linux' \
+            --artifact 'durable catalog / windows|rootlight-durability-platform-windows' \
+            --artifact 'durable catalog / macos-x86_64|rootlight-durability-platform-macos-x86_64' \
+            --artifact 'durable catalog / macos-aarch64|rootlight-durability-platform-macos-aarch64'
       - name: Download cross-platform durability results
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rootlight-durability-platform-*-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ steps.durability-artifacts.outputs.artifact-ids }}
+          digest-mismatch: error
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
           path: artifacts/durability-platform
           merge-multiple: true
       - name: Validate platform results and restart lineage
@@ -844,39 +941,19 @@ jobs:
       - name: Download exact target-neutral web release assets
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: rootlight-web-release-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.web-build.outputs.artifact-id }}
+          digest-mismatch: error
           path: artifacts/web-release
       - name: Acquire audit inputs
-        run: |
-          python scripts/audit_registry_status.py acquire --output artifacts/registry-status
-          bash scripts/download-rustsec-database.sh artifacts/rustsec-db
-          bash scripts/download-osv-database.sh artifacts/osv-db
+        run: bash scripts/check-dependency-audits.sh acquire
       - name: Dependency, license, source, and advisory policy
-        run: |
-          python scripts/test_cargo_deny_policy.py
-          bash scripts/check-cargo-deny.sh
-          python scripts/audit_registry_status.py verify --input artifacts/registry-status
-          # Complete registry withdrawal checks above replace cargo-audit's cache-only lookups.
-          cargo audit --db artifacts/rustsec-db --no-fetch --no-yanked -D warnings
-          cargo audit --file tests/native-grammars/Cargo.lock --db artifacts/rustsec-db --no-fetch --no-yanked -D warnings
-          cargo tree --manifest-path fuzz/Cargo.toml --locked --offline --depth 1
-          cargo audit --file fuzz/Cargo.lock --db artifacts/rustsec-db --no-fetch --no-yanked -D warnings
-          cargo audit --file source-inputs/producer-security/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/overlays/Cargo.lock --db artifacts/rustsec-db --no-fetch --no-yanked -D warnings
-          OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="$PWD/artifacts/osv-db" \
-            osv-scanner scan source --offline --format json --lockfile Cargo.lock \
-            --lockfile tests/native-grammars/Cargo.lock \
-            --lockfile fuzz/Cargo.lock \
-            --lockfile source-inputs/producer-security/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/overlays/Cargo.lock \
-            > artifacts/osv-report.json
+        run: bash scripts/check-dependency-audits.sh verify
       - name: Secret scan
         run: gitleaks git --redact=100 --no-banner --no-color --log-level warn .
       - name: Verify exact upstream secret exceptions
         run: python scripts/test_gitleaks_policy.py
       - name: Security negative controls
         run: bash scripts/policy-negative-controls.sh
-      - name: Unsafe inventory
-        shell: bash
-        run: bash scripts/run-geiger.sh "$HOME/.local/bin/cargo-geiger" artifacts/geiger
       - name: Generate deterministic SBOM inputs
         env:
           SOURCE_REVISION: ${{ github.sha }}
@@ -935,6 +1012,30 @@ jobs:
           retention-days: 7
           overwrite: false
           include-hidden-files: false
+
+  unsafe-inventory-linux:
+    name: unsafe inventory / linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
+      - name: Install pinned Rust
+        run: rustup show active-toolchain
+      - name: Install checksum-verified cargo-geiger
+        run: bash scripts/install-geiger.sh "$HOME/.local/bin"
+      - name: Inventory workspace unsafe boundaries
+        run: bash scripts/run-geiger.sh "$HOME/.local/bin/cargo-geiger" artifacts/geiger
+      - name: Upload Linux unsafe inventory
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rootlight-unsafe-linux-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/geiger
+          if-no-files-found: error
+          retention-days: 7
 
   unsafe-inventory-windows:
     name: unsafe inventory / windows
@@ -2358,7 +2459,8 @@ jobs:
       - name: Download exact target-neutral web release assets
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: rootlight-web-release-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.web-build.outputs.artifact-id }}
+          digest-mismatch: error
           path: artifacts/web-release
       - name: Build, install, and exercise the native package
         shell: bash
@@ -2483,7 +2585,7 @@ jobs:
   ci-required:
     name: ci-required
     if: ${{ always() && !cancelled() }}
-    needs: [fast, web-build, web-e2e, msrv, current-stable, platform, daemon-lifecycle, vertical-slice, durability-platform, durability-evidence, incident-evidence, dataset-evidence, supply-chain, unsafe-inventory-windows, unsafe-inventory-macos, offline, parser-evidence, semantic-evidence, language-workspace-evidence, capability-evidence, adapter-isolation, budget-evidence, agent-workflow-quality, installed-package]
+    needs: [quick, fast, web-build, web-e2e, msrv, current-stable, platform, daemon-lifecycle, vertical-slice, durability-platform, durability-evidence, incident-evidence, dataset-evidence, supply-chain, unsafe-inventory-linux, unsafe-inventory-windows, unsafe-inventory-macos, offline, parser-evidence, semantic-evidence, language-workspace-evidence, capability-evidence, adapter-isolation, budget-evidence, agent-workflow-quality, installed-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -2496,9 +2598,12 @@ jobs:
           import os
           import sys
 
+          results = json.loads(os.environ["NEEDS_JSON"])
+          if not results:
+              raise SystemExit("CI required job results are missing")
           failed = {
               name: result.get("result")
-              for name, result in json.loads(os.environ["NEEDS_JSON"]).items()
+              for name, result in results.items()
               if result.get("result") != "success"
           }
           if failed:

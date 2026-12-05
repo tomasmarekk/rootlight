@@ -119,6 +119,7 @@ def orchestrate(
         aggregate_name="release-candidate-required",
         allowed_events={"workflow_dispatch"},
     )
+    require_complete_candidate_attempt(repository, candidate_run)
 
     return {
         "ci_run_id": int(ci_run["id"]),
@@ -156,6 +157,25 @@ def require_codeql(repository: str, source_revision: str) -> dict[str, Any]:
         allowed_events={"push"},
     )
     return run
+
+
+def require_complete_candidate_attempt(repository: str, run: dict[str, Any]) -> None:
+    run_id = validated_run_id(str(run.get("id")))
+    response = gh_json(f"/repos/{repository}/actions/runs/{run_id}/jobs?filter=all&per_page=100")
+    jobs = response.get("jobs", [])
+    current = [job for job in jobs if job.get("run_attempt") == run["run_attempt"]]
+    names = {job.get("name") for job in current}
+    if (
+        not names
+        or len(names) != len(current)
+        or response.get("total_count", 0) != len(jobs)
+        or names != {job.get("name") for job in jobs}
+        or any(
+            job.get("head_sha") != run["head_sha"] or job.get("conclusion") != "success"
+            for job in current
+        )
+    ):
+        raise ReleaseGateError("release needs one complete candidate attempt; re-run all candidate jobs")
 
 
 def validate_inputs(

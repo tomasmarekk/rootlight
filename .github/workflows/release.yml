@@ -63,6 +63,7 @@ jobs:
     outputs:
       candidate_run_attempt: ${{ steps.gates.outputs.candidate_run_attempt }}
       candidate_run_id: ${{ steps.gates.outputs.candidate_run_id }}
+      unsigned_update_id: ${{ steps.unsigned-update.outputs.artifact-id }}
       npm_tag: ${{ steps.plan.outputs.npm_tag }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
       tag: ${{ steps.plan.outputs.tag }}
@@ -405,6 +406,7 @@ jobs:
             find artifacts/update-release -type f | wc -l
           )" -eq 10
       - name: Upload exact unsigned update inputs
+        id: unsigned-update
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rootlight-update-release-unsigned-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -422,11 +424,14 @@ jobs:
       contents: none
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      signed_update_id: ${{ steps.signed-update.outputs.artifact-id }}
     steps:
       - name: Download unsigned update inputs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: rootlight-update-release-unsigned-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.prepare.outputs.unsigned_update_id }}
+          digest-mismatch: error
           path: artifacts/update-release
       - name: Sign exact metadata and artifact identities outside repository-built code
         shell: bash
@@ -526,6 +531,7 @@ jobs:
             find artifacts/update-release -type f | wc -l
           )" -eq 21
       - name: Upload signed update release assets
+        id: signed-update
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rootlight-update-release-signed-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -578,7 +584,8 @@ jobs:
       - name: Download protected update signatures
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: rootlight-update-release-signed-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.sign-update-metadata.outputs.signed_update_id }}
+          digest-mismatch: error
           path: artifacts/update-release
       - name: Publish exact native packages through npm trusted publishing
         env:

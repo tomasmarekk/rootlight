@@ -14,15 +14,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  analyze-upload:
-    name: full source / ${{ matrix.language }}
+  analyze:
+    name: full source analysis / ${{ matrix.language }}
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: ${{ matrix.language == 'javascript-typescript' && 300 || 180 }}
     permissions:
       actions: read
       contents: read
-      security-events: write
     strategy:
       fail-fast: false
       matrix:
@@ -61,12 +60,49 @@ jobs:
       - name: Retain complete-source results before upload
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: codeql-full-${{ matrix.language }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: codeql-full-${{ matrix.language }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/codeql-results/*.sarif
           if-no-files-found: error
           retention-days: 7
+  upload:
+    name: full source processing / ${{ matrix.language }}
+    needs: [analyze]
+    if: always() && !cancelled() && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, javascript-typescript]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Resolve retained results from the successful analysis
+        id: sarif
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANGUAGE: ${{ matrix.language }}
+        run: |
+          python -B scripts/resolve_workflow_artifacts.py \
+            --artifact "full source analysis / $LANGUAGE|codeql-full-$LANGUAGE"
+      - name: Download exact complete-source SARIF
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ steps.sarif.outputs.artifact-ids }}
+          digest-mismatch: error
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: ${{ runner.temp }}/codeql-results
+      - name: Summarize file-level extractor diagnostics
+        run: python -B scripts/report_codeql_full.py --sarif "$RUNNER_TEMP/codeql-results"
       - name: Upload and require processed results
-        timeout-minutes: 5
+        timeout-minutes: 15
+        id: processed
         uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
         with:
           sarif_file: ${{ runner.temp }}/codeql-results
@@ -74,3 +110,10 @@ jobs:
           sha: ${{ github.sha }}
           ref: ${{ github.ref }}
           wait-for-processing: true
+      - name: Report complete-source processing
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANGUAGE: ${{ matrix.language }}
+          RESULT: ${{ steps.processed.outcome }}
+        run: python -B scripts/report_codeql_full.py "$LANGUAGE" "$RESULT"

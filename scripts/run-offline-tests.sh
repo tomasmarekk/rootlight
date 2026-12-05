@@ -47,10 +47,13 @@ if [[ "${REQUIRE_BLOCKED_EGRESS:-0}" == "1" ]]; then
         exit 1
     fi
 fi
-python3 scripts/prepare_rust_source_bundle.py --destination "$PWD" --verify-only
+printf 'Offline source and dependency verification\n'
+time python3 scripts/prepare_rust_source_bundle.py --destination "$PWD" --verify-only
 cargo metadata --locked --offline --format-version 1 > /dev/null
-cargo test --workspace --all-features --locked --offline
-cargo test --manifest-path tests/native-grammars/Cargo.toml --locked --offline
+printf 'Offline workspace build and tests\n'
+time cargo test --workspace --all-features --locked --offline
+printf 'Offline native grammar build and tests\n'
+time cargo test --manifest-path tests/native-grammars/Cargo.toml --locked --offline
 cargo metadata --manifest-path fuzz/Cargo.toml --locked --offline \
     --format-version 1 > /dev/null
 run_xtask architecture-check
@@ -80,4 +83,5 @@ if [[ -e "$CARGO_HOME/git" || -L "$CARGO_HOME/git" || -L "$registry" ]] || \
     printf 'the build populated an external-source cache\n' >&2
     exit 1
 fi
-python3 scripts/prepare_rust_source_bundle.py --destination "$PWD" --verify-only
+printf 'Offline final source verification\n'
+time python3 scripts/prepare_rust_source_bundle.py --destination "$PWD" --verify-only

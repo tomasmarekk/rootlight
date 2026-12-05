@@ -18,6 +18,11 @@ started manually. It uses the same authenticated scanners and full query suites,
 without source-path exclusions. Its separate analysis categories preserve full
 source findings when routine scans run, and its independent concurrency group
 allows a scheduled scan to finish while development continues.
+The Full workflow retains each language's SARIF separately from upload. When
+GitHub processing fails, re-run the failed processing jobs. The workflow
+resolves the successful producer attempt, checks the artifact digest, and waits
+for GitHub to process the same revision and category. The processing job summary
+includes the previous successful processing date when a result fails.
 
 Pull requests have read-only repository permissions and retain analysis results
 without a privileged upload. Main-branch analyses retain SARIF before upload and

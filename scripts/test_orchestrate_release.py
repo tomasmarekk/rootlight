@@ -22,6 +22,7 @@ class OrchestrationTests(unittest.TestCase):
                 "orchestrate_release.latest_successful_run", side_effect=[ci_run, codeql_run]
             ) as latest,
             patch("orchestrate_release.require_run") as require,
+            patch("orchestrate_release.require_complete_candidate_attempt") as cohort,
             patch("orchestrate_release.dispatch_workflow") as dispatch,
             patch("orchestrate_release.discover_run", return_value=candidate_run),
             patch(
@@ -55,6 +56,7 @@ class OrchestrationTests(unittest.TestCase):
             ],
         )
         self.assertEqual(require.call_count, 3)
+        cohort.assert_called_once_with("tomasmarekk/rootlight", candidate_run)
         self.assertEqual(require.call_args_list[1].kwargs["aggregate_name"], "codeql-required")
         self.assertEqual(
             require.call_args_list[0].kwargs,
@@ -176,6 +178,19 @@ class OrchestrationTests(unittest.TestCase):
             codeql.side_effect = orchestrate_release.ReleaseGateError("CodeQL rejected")
             with patch("sys.stderr"):
                 self.assertEqual(orchestrate_release.main(arguments), 1)
+
+    def test_release_refuses_an_incomplete_candidate_retry(self) -> None:
+        run = {"id": 13, "head_sha": REVISION, "run_attempt": 2}
+        package = {"name": "release package / x86_64-apple-darwin", "head_sha": REVISION,
+                   "conclusion": "success", "run_attempt": 1}
+        gate = package | {"name": "release-candidate-required", "run_attempt": 2}
+        with patch("orchestrate_release.gh_json", return_value={"total_count": 2, "jobs": [package, gate]}):
+            with self.assertRaisesRegex(orchestrate_release.ReleaseGateError, "one complete candidate attempt"):
+                orchestrate_release.require_complete_candidate_attempt("tomasmarekk/rootlight", run)
+        with patch("orchestrate_release.gh_json", return_value={
+            "total_count": 3, "jobs": [package, package | {"run_attempt": 2}, gate],
+        }):
+            orchestrate_release.require_complete_candidate_attempt("tomasmarekk/rootlight", run)
 
     def test_inputs_reject_noncanonical_identity(self) -> None:
         orchestrate_release.validate_inputs(

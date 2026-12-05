@@ -18,6 +18,7 @@ import textwrap
 import tomllib
 import unittest
 
+from report_codeql_full import extraction_diagnostics
 from test_workflow_checkout_paths import workflow_jobs
 
 
@@ -113,6 +114,30 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self.jobs = workflow_jobs(self.workflow)
         self.full_jobs = workflow_jobs(self.full)
 
+    def test_extraction_diagnostics_group_and_deduplicate_files(self) -> None:
+        def notice(kind, locations):
+            return {
+                "descriptor": {"id": f"rust/diagnostics/{kind}"},
+                "locations": [
+                    {"physicalLocation": {"artifactLocation": location}} for location in locations
+                ],
+            }
+
+        crates = {"uri": "crates/rootlight-vfs/src/lib.rs"}
+        upstream = {"index": 0}
+        fixture = {"uri": "crates/rootlight-vfs/tests/fixtures/source.rs"}
+        extracted, warned = extraction_diagnostics({
+            "artifacts": [{"location": {"uri": "source-inputs/cargo/example.rs"}}],
+            "invocations": [{"toolExecutionNotifications": [
+                notice("successfully-extracted-files", [crates, crates, upstream]),
+                notice("extraction-warnings", [fixture, upstream]),
+                notice("unresolved-macro-calls", [crates]),
+            ]}],
+        })
+        self.assertEqual(len(extracted["Maintained sources"]), 1)
+        self.assertEqual(len(extracted["Upstream sources"]), 1)
+        self.assertEqual(set(warned), {"Test inputs", "Upstream sources"})
+
     def test_required_gate_executes_the_complete_result_truth_table(self) -> None:
         gate = self.jobs["codeql-required"]
         self.assertEqual(_fields(gate, 4)["if"], "${{ always() && !cancelled() }}")
@@ -150,7 +175,7 @@ class CodeQLWorkflowTests(unittest.TestCase):
 
     def test_language_matrix_preserves_analysis_identity_and_real_tool_selection(self) -> None:
         self.assertEqual(set(self.jobs), {"analyze-upload", "analyze-pull-request", "codeql-required"})
-        self.assertEqual(set(self.full_jobs), {"analyze-upload"})
+        self.assertEqual(set(self.full_jobs), {"analyze", "upload"})
         expected_matrix = """\
         include:
           - language: rust
@@ -158,7 +183,7 @@ class CodeQLWorkflowTests(unittest.TestCase):
           - language: javascript-typescript
             build-mode: none
 """
-        for job in (self.jobs["analyze-upload"], self.jobs["analyze-pull-request"], self.full_jobs["analyze-upload"]):
+        for job in (self.jobs["analyze-upload"], self.jobs["analyze-pull-request"], self.full_jobs["analyze"]):
             with self.subTest(job=_fields(job, 4)["name"]):
                 self.assertEqual(_block(job, "matrix", 6), expected_matrix)
                 self.assertEqual(_fields(_block(job, "strategy", 4), 6)["fail-fast"], "false")
@@ -189,19 +214,32 @@ class CodeQLWorkflowTests(unittest.TestCase):
         analysis = _inputs(_action(pr, "github/codeql-action/analyze"))
         self.assertEqual(analysis["upload"], "never")
         self.assertEqual(analysis["upload-database"], "false")
-        for job in (self.jobs["analyze-upload"], self.full_jobs["analyze-upload"]):
-            self.assertEqual(_fields(job, 4)["if"], "github.event_name != 'pull_request'")
-            self.assertEqual(_fields(_block(job, "permissions", 4), 6), {"actions": "read", "contents": "read", "security-events": "write"})
+        job = self.jobs["analyze-upload"]
+        self.assertEqual(_fields(job, 4)["if"], "github.event_name != 'pull_request'")
+        self.assertEqual(_fields(_block(job, "permissions", 4), 6), {"actions": "read", "contents": "read", "security-events": "write"})
+        self.assertEqual(_fields(_block(self.full_jobs["analyze"], "permissions", 4), 6), {"actions": "read", "contents": "read"})
+        upload = self.full_jobs["upload"]
+        self.assertEqual(_fields(upload, 4)["if"], "always() && !cancelled() && github.event_name != 'pull_request'")
+        self.assertEqual(_fields(_block(upload, "permissions", 4), 6), {"actions": "read", "contents": "read", "security-events": "write"})
         self.assertNotIn("continue-on-error:", self.workflow + self.full)
 
     def test_successful_sarif_is_retained_before_same_identity_processed_upload(self) -> None:
-        for workflow, category in ((self.workflow, "/language:${{ matrix.language }}"), (self.full, "/scope:full/language:${{ matrix.language }}")):
-            job = workflow_jobs(workflow)["analyze-upload"]
+        for job, upload_job, category in (
+            (self.jobs["analyze-upload"], self.jobs["analyze-upload"], "/language:${{ matrix.language }}"),
+            (self.full_jobs["analyze"], self.full_jobs["upload"], "/scope:full/language:${{ matrix.language }}"),
+        ):
             analysis = _action(job, "github/codeql-action/analyze")
             retained = _action(job, "actions/upload-artifact")
-            upload = _action(job, "github/codeql-action/upload-sarif")
+            upload = _action(upload_job, "github/codeql-action/upload-sarif")
             self.assertLess(job.index(analysis), job.index(retained))
-            self.assertLess(job.index(retained), job.index(upload))
+            if job == upload_job:
+                self.assertLess(job.index(retained), job.index(upload))
+            else:
+                self.assertEqual(_fields(upload_job, 4)["needs"], "[analyze]")
+                download = _action(upload_job, "actions/download-artifact")
+                self.assertLess(upload_job.index(download), upload_job.index(upload))
+                self.assertEqual(_inputs(download)["digest-mismatch"], "error")
+                self.assertIn("scripts/resolve_workflow_artifacts.py", upload_job)
             for step in (analysis, retained, upload):
                 self.assertNotIn("if", _fields(step, 8))
             self.assertEqual(_inputs(analysis)["upload"], "never")
@@ -255,7 +293,7 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self.assertNotEqual(main_concurrency["group"], full_concurrency["group"])
         self.assertEqual(main_concurrency["cancel-in-progress"], "true")
         self.assertEqual(full_concurrency["cancel-in-progress"], "false")
-        initialization = _inputs(_action(self.full_jobs["analyze-upload"], "github/codeql-action/init"))
+        initialization = _inputs(_action(self.full_jobs["analyze"], "github/codeql-action/init"))
         self.assertEqual(initialization, {"tools": "${{ env.CODEQL_BUNDLE }}", "languages": "${{ matrix.language }}", "build-mode": "${{ matrix.build-mode }}", "queries": "security-extended"})
         for forbidden in ("paths:", "paths-ignore:", "query-filters:", "disable-default-queries:"):
             self.assertNotIn(forbidden, self.full)
@@ -273,14 +311,17 @@ class CodeQLWorkflowTests(unittest.TestCase):
             self.assertRegex(helper, r"'[0-9a-f]{64}' \"\$archive\" \| sha256sum --check --strict")
             self.assertLess(helper.index("sha256sum --check --strict"), helper.index("tar --extract"))
             self.assertLess(helper.index("tar --extract"), helper.index('>> "$GITHUB_ENV"'))
-        for workflow in ("codeql.yml", "codeql-full.yml"):
+        for workflow, job, condition in (
+            ("codeql.yml", "analyze-upload", "github.event_name != 'pull_request'"),
+            ("codeql-full.yml", "upload", "always() && !cancelled() && github.event_name != 'pull_request'"),
+        ):
             writes = [entry for entry in policy["write_permission_jobs"] if entry["workflow"] == f".github/workflows/{workflow}"]
-            self.assertEqual(writes, [{"workflow": f".github/workflows/{workflow}", "job": "analyze-upload", "condition": "github.event_name != 'pull_request'", "permissions": ["actions=read", "contents=read", "security-events=write"]}])
+            self.assertEqual(writes, [{"workflow": f".github/workflows/{workflow}", "job": job, "condition": condition, "permissions": ["actions=read", "contents=read", "security-events=write"]}])
 
-    def test_fast_ci_executes_this_contract_suite(self) -> None:
+    def test_quick_ci_executes_this_contract_suite(self) -> None:
         ci = (REPOSITORY / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        fast = workflow_jobs(ci)["fast"]
-        contracts = [step for step in _steps(fast) if "- name: Architecture and contracts\n" in step]
+        quick = workflow_jobs(ci)["quick"]
+        contracts = [step for step in _steps(quick) if "- name: Check workflow and release contracts\n" in step]
         self.assertEqual(len(contracts), 1)
         self.assertEqual(_script(contracts[0]).splitlines().count("python -B scripts/test_codeql_workflow.py"), 1)
 

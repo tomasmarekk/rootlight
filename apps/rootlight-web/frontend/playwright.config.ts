@@ -18,7 +18,10 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "npm run build && node tests/e2e/serve-dist.mjs",
+    command:
+      process.env.ROOTLIGHT_E2E_PREBUILT === "1"
+        ? "node tests/e2e/serve-dist.mjs"
+        : "npm run build && node tests/e2e/serve-dist.mjs",
     port: 4173,
     reuseExistingServer: false,
     timeout: 45_000,

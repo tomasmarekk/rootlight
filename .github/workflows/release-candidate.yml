@@ -92,6 +92,10 @@ jobs:
     defaults:
       run:
         working-directory: apps/rootlight-web/frontend
+    outputs:
+      artifact-id: ${{ steps.web-upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.web-upload.outputs.artifact-digest }}
+      artifact-attempt: ${{ steps.web-identity.outputs.attempt }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -113,7 +117,7 @@ jobs:
           test "$(npm --version)" = "11.6.2"
           npm ci --ignore-scripts --offline --audit=false --fund=false
           npm run release:dependencies
-          npm audit --omit=dev --audit-level=moderate
+          python -B ../../../scripts/audit_npm_dependencies.py --project ../../..
           npm run check
           mkdir -p "$GITHUB_WORKSPACE/artifacts/web-release/dist"
           cp -R dist/. "$GITHUB_WORKSPACE/artifacts/web-release/dist/"
@@ -132,6 +136,7 @@ jobs:
             "$GITHUB_WORKSPACE/artifacts/web-release/dist" \
             dist
       - name: Upload the immutable target-neutral asset set
+        id: web-upload
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rootlight-web-release-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -140,6 +145,10 @@ jobs:
           retention-days: 90
           overwrite: false
           include-hidden-files: false
+      - name: Record web artifact producer attempt
+        id: web-identity
+        run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
 
   release-package-candidate:
     name: release package / ${{ matrix.target }}
@@ -177,7 +186,8 @@ jobs:
       - name: Download exact target-neutral web release assets
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: rootlight-web-release-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.web-release-assets.outputs.artifact-id }}
+          digest-mismatch: error
           path: artifacts/web-release
       - name: Build native release package from two clean build directories
         shell: bash
@@ -499,10 +509,18 @@ jobs:
         run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
+      - name: Require immutable candidates from this complete attempt
+        id: candidates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B scripts/resolve_workflow_artifacts.py --release-candidates --same-attempt
       - name: Download exact candidate set
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rootlight-release-candidate-*-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ steps.candidates.outputs.artifact-ids }}
+          digest-mismatch: error
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
           path: artifacts/release-candidates
           merge-multiple: true
       - name: Independently validate all native candidates
@@ -666,22 +684,17 @@ jobs:
       - name: Download exact target-neutral web release assets
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: rootlight-web-release-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.web-release-assets.outputs.artifact-id }}
+          digest-mismatch: error
           path: artifacts/web-release
       - name: Acquire audit inputs
-        run: |
-          cargo fetch --locked
-          bash scripts/download-rustsec-database.sh artifacts/rustsec-db
-          bash scripts/download-osv-database.sh artifacts/osv-db
+        run: bash scripts/check-dependency-audits.sh acquire
       - name: Dependency, license, source, and advisory policy
-        run: |
-          cargo deny check bans licenses sources
-          cargo audit --db artifacts/rustsec-db --no-fetch -D warnings
-          OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="$PWD/artifacts/osv-db" \
-            osv-scanner scan source --offline --format json --lockfile Cargo.lock \
-            > artifacts/osv-report.json
+        run: bash scripts/check-dependency-audits.sh verify
       - name: Secret scan
         run: gitleaks git --redact=100 --no-banner --no-color --log-level warn .
+      - name: Verify exact upstream secret exceptions
+        run: python -B scripts/test_gitleaks_policy.py
       - name: Security negative controls
         run: bash scripts/policy-negative-controls.sh
       - name: Unsafe inventory
@@ -762,6 +775,10 @@ jobs:
             "$HOME/.local/bin/cargo-geiger.exe" \
             artifacts/geiger \
             rootlight-sandbox
+          bash scripts/run-geiger.sh \
+            "$HOME/.local/bin/cargo-geiger.exe" \
+            artifacts/geiger/rootlight-vfs \
+            rootlight-vfs
       - name: Upload Windows unsafe inventory
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -810,6 +827,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
+      actions: read
       artifact-metadata: write
       attestations: write
       contents: read
@@ -822,10 +840,28 @@ jobs:
         run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
+      - name: Require signing inputs from this complete attempt
+        id: candidates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEB_ARTIFACT_ATTEMPT: ${{ needs.web-release-assets.outputs.artifact-attempt }}
+          WEB_ARTIFACT_DIGEST: ${{ needs.web-release-assets.outputs.artifact-digest }}
+        run: |
+          if [ "$WEB_ARTIFACT_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
+            echo "Signing requires a single candidate attempt. Re-run all candidate jobs." >&2
+            exit 1
+          fi
+          [[ "$WEB_ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          printf 'Candidate web artifact SHA-256 `%s` from attempt %s.\n' \
+            "$WEB_ARTIFACT_DIGEST" "$WEB_ARTIFACT_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          python -B scripts/resolve_workflow_artifacts.py --release-candidates --same-attempt
       - name: Download exact release candidates
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rootlight-release-candidate-*-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ steps.candidates.outputs.artifact-ids }}
+          digest-mismatch: error
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
           path: artifacts/release-candidates
           merge-multiple: true
       - name: Download exact target-specific SBOMs
@@ -836,7 +872,8 @@ jobs:
       - name: Download exact target-neutral web release evidence
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: rootlight-web-release-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.web-release-assets.outputs.artifact-id }}
+          digest-mismatch: error
           path: artifacts/web-release
       - name: Validate candidate and SBOM set before identity acquisition
         env:
@@ -1362,9 +1399,12 @@ jobs:
           import os
           import sys
 
+          results = json.loads(os.environ["NEEDS_JSON"])
+          if not results:
+              raise SystemExit("release candidate required job results are missing")
           failed = {
               name: result.get("result")
-              for name, result in json.loads(os.environ["NEEDS_JSON"]).items()
+              for name, result in results.items()
               if result.get("result") != "success"
           }
           if failed:
