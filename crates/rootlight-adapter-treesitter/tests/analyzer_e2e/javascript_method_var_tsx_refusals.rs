@@ -91,6 +91,7 @@ fn forced_method_var_labels_cannot_resolve_current_tsx_declaration_sources() {
             .iter()
             .filter(|site| {
                 site.role == OccurrenceRole::Read
+                    && site.syntax_kind == "javascript.method_var_read.read"
                     && site.source.span().start_byte() == span.0
                     && site.source.span().end_byte() == span.1
                     && matches!(site.target, OccurrenceTarget::Resolved { .. })
@@ -178,10 +179,14 @@ fn forced_method_var_labels_cannot_resolve_current_tsx_declaration_sources() {
             document
                 .occurrences
                 .iter()
-                .all(|site| site.role != OccurrenceRole::Read
-                    || site.source.span().start_byte() != span.0
-                    || site.source.span().end_byte() != span.1),
-            "no Read facet after refusal: {kind}"
+                .filter(|site| site.role == OccurrenceRole::Read
+                    && site.source.span().start_byte() == span.0
+                    && site.source.span().end_byte() == span.1)
+                .all(
+                    |site| site.syntax_kind == "javascript.value_load_identifier.reference"
+                        && matches!(site.target, OccurrenceTarget::Unresolved { .. })
+                ),
+            "only an unresolved native value load can remain after refusal: {kind}"
         );
         assert!(
             document

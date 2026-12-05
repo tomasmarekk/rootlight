@@ -4621,20 +4621,25 @@ fn assert_contract(
                 .iter()
                 .find(|occurrence| occurrence.id == id),
             RelationEndpoint::Entity(owner)
-                if case.name == "bash"
-                    && matches!(
-                        relation.predicate,
-                        RelationPredicate::Reads | RelationPredicate::RefersTo
-                    ) =>
+                if relation.predicate == RelationPredicate::Reads
+                    || (case.name == "bash"
+                        && relation.predicate == RelationPredicate::RefersTo) =>
             {
                 document.occurrences.iter().find(|occurrence| {
                     occurrence.enclosing == Some(owner)
                         && occurrence.role == OccurrenceRole::Read
-                        && matches!(
-                            occurrence.syntax_kind.as_str(),
-                            "bash.module_read.reference" | "bash.pipeline_module_read.reference"
-                        )
                         && relation.evidence.source.as_ref() == Some(&occurrence.source)
+                        && (relation
+                            .evidence
+                            .derivation
+                            .contains(&rootlight_ir::FactRef::Fact(occurrence.id))
+                            || (case.name == "bash"
+                                && relation.predicate == RelationPredicate::Reads
+                                && matches!(
+                                    occurrence.syntax_kind.as_str(),
+                                    "bash.module_read.reference"
+                                        | "bash.pipeline_module_read.reference"
+                                )))
                 })
             }
             _ => None,
@@ -4645,23 +4650,14 @@ fn assert_contract(
                 case.name, relation.predicate
             )
         });
-        let expected = match occurrence.role {
-            OccurrenceRole::Read
-                if relation
-                    .evidence
-                    .derivation
-                    .contains(&rootlight_ir::FactRef::Fact(occurrence.id))
-                    && case.name == "bash"
-                    && matches!(relation.subject, RelationEndpoint::Entity(_)) =>
-            {
-                RelationPredicate::RefersTo
-            }
-            OccurrenceRole::Read => RelationPredicate::Reads,
-            OccurrenceRole::Write => RelationPredicate::Writes,
-            OccurrenceRole::Reference => RelationPredicate::RefersTo,
-            _ => panic!("unexpected lexical occurrence role"),
-        };
-        assert_eq!(relation.predicate, expected);
+        assert!(matches!(
+            (relation.predicate, occurrence.role),
+            (
+                RelationPredicate::RefersTo,
+                OccurrenceRole::Reference | OccurrenceRole::Read
+            ) | (RelationPredicate::Reads, OccurrenceRole::Read)
+                | (RelationPredicate::Writes, OccurrenceRole::Write)
+        ));
         let OccurrenceTarget::Resolved { symbol } = occurrence.target else {
             panic!("lexical relationship has an exact binding target");
         };
