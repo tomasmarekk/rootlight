@@ -18,6 +18,11 @@ $sources = @(
         Sha256 = '2f239196ef3b5b61db5cc476e9bd80f534d15aa1b74e1be1dea5d042a344c85f'
     },
     @{
+        Uri = 'https://www.unicode.org/Public/17.0.0/ucd/SpecialCasing.txt'
+        Name = 'SpecialCasing-17.0.0.txt'
+        Sha256 = 'efc25faf19de21b92c1194c111c932e03d2a5eaf18194e33f1156e96de4c9588'
+    },
+    @{
         Uri = 'https://www.unicode.org/Public/17.0.0/ucd/NormalizationTest.txt'
         Name = 'NormalizationTest-17.0.0.txt'
         Sha256 = '5019ffd530751a741900c849c0e010332f142a3612234639bd200b82138a87db'

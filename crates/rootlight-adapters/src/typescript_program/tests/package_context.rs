@@ -880,11 +880,12 @@ fn package_context_uses_utf16_inventory_order_and_accepts_all_declaration_suffix
 #[test]
 fn package_context_unicode_uppercase_and_utf16_order_match_pinned_node_26() {
     assert_eq!(rootlight_unicode::NORMALIZATION_UNICODE_VERSION, (17, 0, 0));
-    assert_eq!(std::char::UNICODE_VERSION, (17, 0, 0));
+    assert_eq!(rootlight_unicode::UPPERCASE_UNICODE_VERSION, (17, 0, 0));
     let mut hasher = Sha256::new();
     for code in 0..=0x10ffffu32 {
         if let Some(scalar) = char::from_u32(code) {
-            let upper = scalar.to_uppercase().collect::<String>();
+            let mut encoding = [0; 4];
+            let upper = rootlight_unicode::uppercase(scalar.encode_utf8(&mut encoding));
             hasher.update(code.to_le_bytes());
             hasher.update(u32::try_from(upper.len()).unwrap().to_le_bytes());
             hasher.update(upper.as_bytes());
@@ -903,11 +904,11 @@ fn package_context_unicode_uppercase_and_utf16_order_match_pinned_node_26() {
     names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     assert_eq!(names, ["😀", "\u{e000}", "\u{fffd}"]);
     assert_eq!(
-        rootlight_unicode::normalize_nfc("e\u{301}").to_uppercase(),
+        rootlight_unicode::uppercase(&rootlight_unicode::normalize_nfc("e\u{301}")),
         "É"
     );
-    assert_eq!("ı".to_uppercase(), "i".to_uppercase());
-    assert_eq!("ß".to_uppercase(), "SS");
+    assert_eq!(rootlight_unicode::uppercase("ı"), "I");
+    assert_eq!(rootlight_unicode::uppercase("ß"), "SS");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Regenerates the checked-in canonical normalization tables from Unicode 17.
+//! Regenerates the checked-in normalization and uppercase tables from Unicode 17.
 //!
 //! Run this standalone std-only tool from the `crates/rootlight-unicode`
 //! directory, then format `src/normalization_data.rs` with rustfmt. Cargo
@@ -13,11 +13,13 @@ use std::{
 
 const UNICODE_DATA: &str = "data/UnicodeData-17.0.0.txt";
 const COMPOSITION_EXCLUSIONS: &str = "data/CompositionExclusions-17.0.0.txt";
+const SPECIAL_CASING: &str = "data/SpecialCasing-17.0.0.txt";
 const GENERATED: &str = "src/normalization_data.rs";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut classes = BTreeMap::new();
     let mut decompositions = BTreeMap::new();
+    let mut uppercase = BTreeMap::new();
     for (line_index, line) in fs::read_to_string(UNICODE_DATA)?.lines().enumerate() {
         let fields = line.split(';').collect::<Vec<_>>();
         if fields.len() != 15 {
@@ -34,6 +36,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         if class != 0 && classes.insert(source, class).is_some() {
             return Err("duplicate combining class".into());
         }
+        if !source.is_ascii() && !fields[12].is_empty() {
+            uppercase.insert(source, vec![scalar(fields[12])?]);
+        }
         let decomposition = fields[5];
         if decomposition.is_empty() || decomposition.starts_with('<') {
             continue;
@@ -47,6 +52,40 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         if decompositions.insert(source, mapping).is_some() {
             return Err("duplicate canonical decomposition".into());
+        }
+    }
+
+    let special_casing = fs::read_to_string(SPECIAL_CASING)?;
+    if special_casing.lines().next() != Some("# SpecialCasing-17.0.0.txt") {
+        return Err("unexpected special-casing version".into());
+    }
+    for line in special_casing.lines() {
+        let record = line.split('#').next().unwrap_or_default().trim();
+        if record.is_empty() {
+            continue;
+        }
+        let fields = record
+            .split_terminator(';')
+            .map(str::trim)
+            .collect::<Vec<_>>();
+        match fields.as_slice() {
+            [source, _, _, mapping] => {
+                let source = scalar(source)?;
+                let mapping = mapping
+                    .split_whitespace()
+                    .map(scalar)
+                    .collect::<Result<Vec<_>, _>>()?;
+                if mapping.is_empty() {
+                    return Err("empty unconditional uppercase mapping".into());
+                }
+                if mapping.as_slice() != [source] {
+                    uppercase.insert(source, mapping);
+                } else {
+                    uppercase.remove(&source);
+                }
+            }
+            [_, _, _, _, _condition] => continue,
+            _ => return Err("invalid special-casing record".into()),
         }
     }
 
@@ -124,7 +163,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (decomposition_page_map, decomposition_pages) = compress_pages(&decomposition_values)?;
 
     let mut output = String::from(
-        "// Generated from the pinned Unicode 17 canonical normalization data.\n\
+        "// Generated from the pinned Unicode 17 normalization and uppercase data.\n\
          pub(crate) const DECOMPOSITION: &[(char, &[char])] = &[\n",
     );
     for (source, mapping) in &decompositions {
@@ -167,6 +206,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         &decomposition_page_map,
     )?;
     write_pages(&mut output, "DECOMPOSITION_PAGES", &decomposition_pages)?;
+    output.push_str("\npub(crate) const UPPERCASE: &[(char, &[char])] = &[\n");
+    for (source, mapping) in &uppercase {
+        let parts = mapping.iter().copied().map(literal).collect::<Vec<_>>();
+        writeln!(
+            output,
+            "    ({}, &[{}]),",
+            literal(*source),
+            parts.join(", ")
+        )?;
+    }
+    output.push_str("];\n");
     fs::write(GENERATED, output)?;
     println!(
         "canonical decompositions: {}, combining classes: {}, compositions: {}, non-NFC: {}, starter suffixes: {}, starter-to-nonstarter: {}, class pages: {}, decomposition pages: {}",

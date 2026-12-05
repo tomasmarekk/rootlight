@@ -4,7 +4,7 @@
 
 use super::*;
 use rootlight_crypto::Sha256;
-use rootlight_unicode::normalize_nfc;
+use rootlight_unicode::{normalize_nfc, uppercase};
 use std::cmp::Ordering;
 
 use TypeScriptProgramPackageEntryKind as EntryKind;
@@ -548,7 +548,7 @@ pub(super) fn js_compare(left: &str, right: &str) -> Ordering {
 
 fn alias(path: &str) -> String {
     // The driver uses NFC followed by full uppercase, not Unicode case folding.
-    normalize_nfc(path).to_uppercase()
+    uppercase(&normalize_nfc(path))
 }
 
 fn claim<'a>(

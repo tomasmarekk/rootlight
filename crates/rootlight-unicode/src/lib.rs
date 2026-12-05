@@ -1,7 +1,7 @@
 //! First-party Unicode properties for repository and query identity.
 //!
 //! Case folding uses Unicode 9 to preserve existing index keys, canonical
-//! normalization uses Unicode 17, and source-language general categories use
+//! normalization and uppercase mappings use Unicode 17, and source-language general categories use
 //! Unicode 16, including XID identifier properties. The implementations are
 //! first-party; checked-in character data
 //! retains its Unicode provenance and terms.
@@ -21,7 +21,8 @@ pub use general_category::{
     GENERAL_CATEGORY_UNICODE_VERSION, GeneralCategory, get_general_category,
 };
 pub use normalization::{
-    NORMALIZATION_UNICODE_VERSION, canonical_case_fold, normalize_nfc, normalize_nfd,
+    NORMALIZATION_UNICODE_VERSION, UPPERCASE_UNICODE_VERSION, canonical_case_fold, normalize_nfc,
+    normalize_nfd, uppercase,
 };
 pub use xid16::{XID_UNICODE_VERSION, is_xid_continue, is_xid_start};
 

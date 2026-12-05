@@ -4,6 +4,8 @@ use crate::{UnicodeCaseFold as _, normalization_data};
 
 /// Unicode data version used for canonical decomposition and composition.
 pub const NORMALIZATION_UNICODE_VERSION: (u8, u8, u8) = (17, 0, 0);
+/// Unicode data version used for locale-independent uppercase conversion.
+pub const UPPERCASE_UNICODE_VERSION: (u8, u8, u8) = (17, 0, 0);
 
 const HANGUL_S_BASE: u32 = 0xAC00;
 const HANGUL_L_BASE: u32 = 0x1100;
@@ -29,6 +31,26 @@ pub fn normalize_nfc(value: &str) -> String {
         return value.to_owned();
     }
     compose(decompose(value.chars()))
+}
+
+/// Returns the Unicode 17 default full uppercase mapping for `value`.
+pub fn uppercase(value: &str) -> String {
+    if value.is_ascii() {
+        return value.to_ascii_uppercase();
+    }
+    let mut output = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character.is_ascii() {
+            output.push(character.to_ascii_uppercase());
+        } else if let Ok(index) =
+            normalization_data::UPPERCASE.binary_search_by_key(&character, |entry| entry.0)
+        {
+            output.extend(normalization_data::UPPERCASE[index].1);
+        } else {
+            output.push(character);
+        }
+    }
+    output
 }
 
 /// Preserves Rootlight's Unicode 9 case-folded, Unicode 17 composed key form.
