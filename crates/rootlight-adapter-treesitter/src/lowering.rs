@@ -25985,11 +25985,8 @@ mod python_parameter_qualification_tests {
         assert_eq!(reads.len(), 1);
         assert_eq!(reads[0].span().start_byte(), 1020);
         assert_eq!(reads[0].span().end_byte(), 1025);
-        let relations = facts
-            .iter()
-            .filter(|fact| structural_entity_kind(fact).is_some())
-            .count()
-            + reads.len();
+        let baseline = lower(&analyzer, &request, parse_output, &Cancellation::new()).unwrap();
+        let relations = baseline.document().relations.len();
         assert!(relations > 1);
 
         for exact in [false, true] {

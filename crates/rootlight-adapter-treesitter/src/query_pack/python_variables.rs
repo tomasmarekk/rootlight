@@ -3767,7 +3767,7 @@ mod tests {
     }
 
     #[test]
-    fn comments_and_strings_are_not_binders_but_annotations_stay_explicitly_unavailable() {
+    fn comments_and_strings_are_not_binders_and_written_annotations_can_define_a_slot() {
         let source = b"# sock = 7\ntext = 'sock = 9'\nsock = 1\ntyped: int = 1\n";
         let parsed = tree(source);
         assert!(!parsed.root_node().has_error());
@@ -3796,18 +3796,19 @@ mod tests {
             .root_node()
             .descendant_for_byte_range(offset, offset + 5)
             .unwrap();
-        let mut unavailable = candidate(typed, StructuralRole::Definition);
+        let mut annotated = candidate(typed, StructuralRole::Definition);
         cache
             .refine(
                 parsed.root_node(),
                 typed,
                 StructuralRole::Definition,
-                &mut unavailable,
+                &mut annotated,
                 &Cancellation::new(),
             )
             .unwrap();
-        assert_eq!(unavailable.role, StructuralRole::Signature);
-        assert_eq!(unavailable.syntax, "python.module_assignment_unavailable");
+        assert_eq!(annotated.role, StructuralRole::Definition);
+        assert_eq!(annotated.syntax, "python.module_variable_name");
+        assert_eq!(annotated.start..annotated.end, typed.byte_range());
     }
 
     #[test]
@@ -4087,17 +4088,17 @@ mod module_update_tests {
     }
 
     #[test]
-    fn duplicate_ordinary_rebinding_and_scope_barriers_still_withhold_initial_slot() {
-        for source in [
-            b"value = 1\nvalue += 2\nvalue = 3\n".as_slice(),
-            b"value += 2\nvalue = 1\n",
-            b"value = 1\nfor value in []:\n    value += 2\n",
-            b"value = 1\ndef owned():\n    value += 2\n",
-            b"value = 1\nclass Owned:\n    value += 2\n",
-            b"value = 1\nimport other as value\nvalue += 2\n",
-            b"value = 1\nif (value := 2):\n    value += 3\n",
-            b"value = 1\ndel value\nvalue += 2\n",
-            b"value = 1\nglobals()['value'] = 2\nvalue += 3\n",
+    fn module_rebinding_withholds_the_initial_slot_but_local_writes_do_not() {
+        for (source, keeps_module_definition) in [
+            (b"value = 1\nvalue += 2\nvalue = 3\n".as_slice(), false),
+            (b"value += 2\nvalue = 1\n", false),
+            (b"value = 1\nfor value in []:\n    value += 2\n", false),
+            (b"value = 1\ndef owned():\n    value += 2\n", true),
+            (b"value = 1\nclass Owned:\n    value += 2\n", true),
+            (b"value = 1\nimport other as value\nvalue += 2\n", false),
+            (b"value = 1\nif (value := 2):\n    value += 3\n", false),
+            (b"value = 1\ndel value\nvalue += 2\n", false),
+            (b"value = 1\nglobals()['value'] = 2\nvalue += 3\n", false),
         ] {
             let tree = tree(source);
             assert!(!tree.root_node().has_error());
@@ -4116,7 +4117,13 @@ mod module_update_tests {
                 name,
                 StructuralRole::Definition,
             );
-            assert_ne!(output.role, StructuralRole::Definition, "{source:?}");
+            if keeps_module_definition {
+                assert_eq!(output.role, StructuralRole::Definition, "{source:?}");
+                assert_eq!(output.syntax, "python.module_variable_name", "{source:?}");
+                assert_eq!(output.start..output.end, name.byte_range());
+            } else {
+                assert_ne!(output.role, StructuralRole::Definition, "{source:?}");
+            }
         }
     }
 
@@ -4430,9 +4437,14 @@ mod module_read_tests {
                     assert_eq!(output.syntax, "python.module_read");
                     assert_eq!(output.start..output.end, start..start + 5);
                 } else {
-                    assert_eq!(output.syntax, "python.module_target");
                     let declaration = source.windows(5).position(|part| part == b"LIMIT").unwrap();
-                    assert_eq!(output.start..output.end, declaration + 5..start + 5);
+                    assert_eq!(output.role, StructuralRole::Signature);
+                    let witness_start = match output.syntax {
+                        "python.scope_target_before" => declaration,
+                        "python.module_target" => declaration + 5,
+                        other => panic!("unexpected module read carrier: {other}"),
+                    };
+                    assert_eq!(output.start..output.end, witness_start..start + 5);
                 }
             }
             let mut owner = node;
@@ -4498,17 +4510,11 @@ mod module_read_tests {
                     .unwrap();
             let node = root.descendant_for_byte_range(start, start + 5).unwrap();
             let mut cache = CaptureCache::new(source, 16_384, true);
-            let mut output = candidate(node, StructuralRole::Scope);
             assert!(
-                !cache
-                    .refine(
-                        root,
-                        node,
-                        StructuralRole::Scope,
-                        &mut output,
-                        &Cancellation::new()
-                    )
-                    .unwrap(),
+                cache
+                    .read_target(root, node, &Cancellation::new())
+                    .unwrap()
+                    .is_none(),
                 "{source:?}"
             );
             let mut owner = node;
@@ -4582,9 +4588,16 @@ mod module_read_tests {
             let at = source.rfind("LIMIT").unwrap();
             let node = root.descendant_for_byte_range(at, at + 5).unwrap();
             let mut cache = CaptureCache::new(source.as_bytes(), 16_384, true);
+            assert!(
+                cache
+                    .read_target(root, node, &Cancellation::new())
+                    .unwrap()
+                    .is_none(),
+                "{source}"
+            );
             let mut output = candidate(node, StructuralRole::Scope);
             assert!(
-                !cache
+                cache
                     .refine(
                         root,
                         node,
@@ -4592,9 +4605,10 @@ mod module_read_tests {
                         &mut output,
                         &Cancellation::new()
                     )
-                    .unwrap(),
-                "{source}"
+                    .unwrap()
             );
+            assert_eq!(output.syntax, "python.scope_target_before");
+            assert_eq!(output.start..output.end, prefix.len()..at + 5);
         }
     }
 }

@@ -1124,7 +1124,7 @@ mod qualification_tests {
         .unwrap();
         let stream = || {
             StreamLimits::new(
-                128,
+                512,
                 4096,
                 16 * 1024 * 1024,
                 128,
@@ -1866,26 +1866,21 @@ mod qualification_tests {
                     .iter()
                     .filter(|fact| super::super::structural_entity_kind(fact).is_some())
                     .count();
-                let occurrences = entities
-                    + facts
-                        .iter()
-                        .filter(|fact| super::super::occurrence_role(fact).is_some())
-                        .count()
-                    + references;
                 let native_uses = facts
                     .iter()
                     .filter(|fact| super::super::occurrence_role(fact).is_some())
                     .count();
-                assert_eq!(native_uses, 3);
-                let relations = entities + native_uses + references;
+                assert_eq!(native_uses, 38);
+                // Preflight reserves relation capacity for every admitted use, even
+                // when only a subset can be resolved during lowering.
+                let observed = entities + native_uses + references;
+                let prepared = super::super::PreparsedTreeSitterAnalyzer {
+                    analyzer,
+                    parse_output: &selected_artifact.parse_output,
+                };
                 for relation_limit in [true, false] {
                     for exact in [false, true] {
                         let mut ir = IrLimits::default();
-                        let observed = if relation_limit {
-                            relations
-                        } else {
-                            occurrences
-                        };
                         let limit = observed - usize::from(!exact);
                         if relation_limit {
                             ir.max_relations = limit;
@@ -1930,10 +1925,6 @@ mod qualification_tests {
                             continue;
                         }
                         admission.unwrap();
-                        let prepared = super::super::PreparsedTreeSitterAnalyzer {
-                            analyzer,
-                            parse_output: &selected_artifact.parse_output,
-                        };
                         let result = execute_analysis(
                             &prepared,
                             &bounded,

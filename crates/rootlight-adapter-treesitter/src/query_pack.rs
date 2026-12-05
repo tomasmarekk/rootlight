@@ -9356,7 +9356,10 @@ mod tests {
                 }
                 if matches!(
                     family,
-                    GrammarFamily::Perl | GrammarFamily::Groovy | GrammarFamily::Sql
+                    GrammarFamily::Perl
+                        | GrammarFamily::Groovy
+                        | GrammarFamily::Sql
+                        | GrammarFamily::Python
                 ) {
                     expected.push("expression");
                 }
