@@ -17,7 +17,7 @@ use std::{
 
 use rootlight_crypto::Sha256;
 use serde::{Deserialize, Serialize};
-use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, System, ZipWriter, write::SimpleFileOptions};
 
 /// Frozen support-bundle schema used by protocol 1.3 clients.
 pub const SUPPORT_BUNDLE_SCHEMA_VERSION: u32 = 1;
@@ -3006,6 +3006,7 @@ fn encode_zip(entries: &[SupportEntry]) -> Result<Vec<u8>, SupportBundleError> {
     let output = Cursor::new(Vec::new());
     let mut writer = ZipWriter::new(output);
     let options = SimpleFileOptions::default()
+        .system(System::Unix)
         .compression_method(CompressionMethod::Stored)
         .unix_permissions(0o600);
     for entry in entries {

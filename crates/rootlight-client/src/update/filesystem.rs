@@ -3090,7 +3090,7 @@ mod tests {
     use std::io::Cursor;
 
     use ed25519_compact::{KeyPair, Seed};
-    use zip::{ZipWriter, write::SimpleFileOptions};
+    use zip::{System, ZipWriter, write::SimpleFileOptions};
 
     use super::*;
 
@@ -3263,6 +3263,7 @@ mod tests {
                 .start_file(
                     path,
                     SimpleFileOptions::default()
+                        .system(System::Unix)
                         .compression_method(CompressionMethod::Stored)
                         .unix_permissions(mode),
                 )
@@ -3273,6 +3274,7 @@ mod tests {
             .start_file(
                 PACKAGE_MANIFEST_NAME,
                 SimpleFileOptions::default()
+                    .system(System::Unix)
                     .compression_method(CompressionMethod::Stored)
                     .unix_permissions(0o644),
             )
@@ -3463,7 +3465,12 @@ mod tests {
             "licenses/tree-sitter-typescript-LICENSE",
         ] {
             writer
-                .start_file(name, SimpleFileOptions::default().unix_permissions(0o644))
+                .start_file(
+                    name,
+                    SimpleFileOptions::default()
+                        .system(System::Unix)
+                        .unix_permissions(0o644),
+                )
                 .expect("license entry starts");
             writer
                 .write_all(b"test license\n")

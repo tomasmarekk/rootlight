@@ -31,7 +31,7 @@ use rootlight_crypto::Sha256;
 use rootlight_runtime::typescript_package;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, System, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const SPEC_PATH: &str = "packaging/package.toml";
 const SPEC_SCHEMA: &str = "rootlight.package-spec/2";
@@ -1187,6 +1187,7 @@ fn encode_zip(entries: &[ArchiveEntry]) -> Result<Vec<u8>, PackageError> {
     let mut writer = ZipWriter::new(output);
     for entry in entries {
         let options = SimpleFileOptions::default()
+            .system(System::Unix)
             .compression_method(CompressionMethod::Stored)
             .unix_permissions(entry.mode);
         writer
@@ -1842,6 +1843,7 @@ fn lifecycle_license_bundle(archive_path: &Path) -> Result<Vec<u8>, PackageError
             .start_file(
                 &name,
                 SimpleFileOptions::default()
+                    .system(System::Unix)
                     .compression_method(CompressionMethod::Stored)
                     .unix_permissions(0o644),
             )
@@ -2957,14 +2959,16 @@ mod tests {
         let mut archive = ZipArchive::new(Cursor::new(first_bytes)).expect("ZIP parses");
         let names = (0..archive.len())
             .map(|index| {
-                archive
-                    .by_index(index)
-                    .expect("entry")
-                    .name()
-                    .expect("entry name")
-                    .into_owned()
+                let entry = archive.by_index(index).expect("entry");
+                assert_eq!(entry.system(), System::Unix);
+                entry.name().expect("entry name").into_owned()
             })
             .collect::<Vec<_>>();
+        let launcher_mode = archive
+            .by_name("launcher/rootlight-launcher")
+            .expect("launcher exists")
+            .unix_mode();
+        assert_eq!(launcher_mode.map(|mode| mode & 0o777), Some(0o755));
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(names, sorted);
