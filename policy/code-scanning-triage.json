@@ -6188,6 +6188,86 @@
       "disposition": "false_positive",
       "analysis_id": 2001913404,
       "github_dismissed_reason": "false positive"
+    },
+    {
+      "number": 294,
+      "rule": "rust/access-invalid-pointer",
+      "source_commit": "b60817079bb77bbb59227dd7802b4c1ba252c479",
+      "path": "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/libflux/flux-core/src/errors.rs",
+      "source_lines": {
+        "start": 129,
+        "end": 129
+      },
+      "function": "Errors<T>::into_iter",
+      "source_sha256": "1f3e5b22c8ae21cd8b224a87193cf2939345ca634bd726de6fb996c731264603",
+      "source_hash_basis": "git_blob_at_source_commit",
+      "current_source_commit": "b697a77d36190586668674bac66f740ed791d410",
+      "current_source_sha256": "1f3e5b22c8ae21cd8b224a87193cf2939345ca634bd726de6fb996c731264603",
+      "evidence": [
+        "The operation consumes self.errors, which is declared as Vec<T>, through Vec's safe owning IntoIterator implementation. This is the preserved original Flux runtime. The workspace selects the separate Rust parser."
+      ],
+      "disposition": "false_positive",
+      "github_dismissed_reason": "false positive"
+    },
+    {
+      "number": 295,
+      "rule": "rust/access-invalid-pointer",
+      "source_commit": "b60817079bb77bbb59227dd7802b4c1ba252c479",
+      "path": "source-inputs/cargo/syn-2.0.111/src/error.rs",
+      "source_lines": {
+        "start": 418,
+        "end": 418
+      },
+      "function": "Error::into_iter",
+      "source_sha256": "cbf06fb7b000f2e6444fa224a062c493911a8f9fc5d386be6e52dadbb7658f34",
+      "source_hash_basis": "git_blob_at_source_commit",
+      "current_source_commit": "b697a77d36190586668674bac66f740ed791d410",
+      "current_source_sha256": "cbf06fb7b000f2e6444fa224a062c493911a8f9fc5d386be6e52dadbb7658f34",
+      "evidence": [
+        "The operation consumes the Vec<ErrorMessage> owned by self. The resulting Vec iterator owns the buffer and yields values without borrowing an invalid pointer."
+      ],
+      "disposition": "false_positive",
+      "github_dismissed_reason": "false positive"
+    },
+    {
+      "number": 296,
+      "rule": "rust/access-invalid-pointer",
+      "source_commit": "b60817079bb77bbb59227dd7802b4c1ba252c479",
+      "path": "source-inputs/cargo/proc-macro2-1.0.103/src/rcvec.rs",
+      "source_lines": {
+        "start": 129,
+        "end": 129
+      },
+      "function": "RcVecBuilder<T>::into_iter",
+      "source_sha256": "a159d246cac59aae2d51b899471ce34766f51f3c11c376ac36ee501ee3f12a7a",
+      "source_hash_basis": "git_blob_at_source_commit",
+      "current_source_commit": "b697a77d36190586668674bac66f740ed791d410",
+      "current_source_sha256": "a159d246cac59aae2d51b899471ce34766f51f3c11c376ac36ee501ee3f12a7a",
+      "evidence": [
+        "The builder's inner field is Vec<T>. This call moves that owned vector into its safe IntoIterator implementation. RcVec's separate Rc-backed storage is not the receiver."
+      ],
+      "disposition": "false_positive",
+      "github_dismissed_reason": "false positive"
+    },
+    {
+      "number": 297,
+      "rule": "rust/access-invalid-pointer",
+      "source_commit": "b60817079bb77bbb59227dd7802b4c1ba252c479",
+      "path": "source-inputs/cargo/derive_more-2.0.1/tests/into.rs",
+      "source_lines": {
+        "start": 26,
+        "end": 26
+      },
+      "function": "tests/into.rs::transmute",
+      "source_sha256": "8f9edbffb534d09a160e1df7842448bf22e6532961fd36a1b71bae2e47eaf7bf",
+      "source_hash_basis": "git_blob_at_source_commit",
+      "current_source_commit": "b697a77d36190586668674bac66f740ed791d410",
+      "current_source_sha256": "8f9edbffb534d09a160e1df7842448bf22e6532961fd36a1b71bae2e47eaf7bf",
+      "evidence": [
+        "The transmute_copy helper is defined only in the registry package's integration test crate. The selected Rootlight Cargo workspace uses the dependency as a library and does not compile or run its upstream integration tests."
+      ],
+      "disposition": "not_used",
+      "github_dismissed_reason": "used in tests"
     }
   ],
   "follow_up_reviews": [
@@ -6263,6 +6343,21 @@
         "fixed_in_source": 1
       },
       "scope": "All 61 open code-scanning alerts retrieved on this date. Earlier entries retain their original source-specific review scope. Genuine unused upstream defects remain unchanged and require a fresh review before their scripts, documentation or superseded grammars are made executable. No scanner path, query or test was disabled."
+    },
+    {
+      "review_date": "2026-12-05",
+      "source_correspondence_commit": "b697a77d36190586668674bac66f740ed791d410",
+      "alert_numbers": [
+        294,
+        295,
+        296,
+        297
+      ],
+      "dispositions": {
+        "false_positive": 3,
+        "not_used": 1
+      },
+      "scope": "Exact locations of the four full-scan Rust pointer findings. The reported byte sources were independently checked against the current Git revision."
     }
   ]
 }
