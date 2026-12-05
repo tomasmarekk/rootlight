@@ -2306,7 +2306,9 @@ jobs:
     name: installed package / ${{ matrix.target }}
     needs: [web-build]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    # A cold Intel release build can consume most of the package job budget
+    # before installation and lifecycle assertions run.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 120 || 75 }}
     strategy:
       fail-fast: false
       matrix:
