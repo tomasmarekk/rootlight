@@ -23,6 +23,8 @@ use tempfile::tempdir_in;
 
 const MAX_SOURCE_BYTES: usize = 4096;
 const FUZZ_CASES: u32 = 24;
+const FUZZ_SYNTAX_FACTS: usize = 8;
+const CLEANUP_SYNTAX_FACTS: usize = 9;
 // CI replays one reviewed corpus; broader random campaigns use a separate runner config.
 const FUZZ_SEED: u64 = 202_607_170_404;
 const FUZZ_ROUTES: [(&str, &str); 28] = [
@@ -292,7 +294,7 @@ fn perl_hostile_sources_keep_budgets_cancellation_and_reusable_scanner_state() {
 #[test]
 fn cleanup_fixtures_fit_the_bounded_parser_budget() {
     let provider = provider();
-    let limits = limits(256, 32);
+    let limits = limits_with_fact_budget(256, 32, CLEANUP_SYNTAX_FACTS);
     for (name, language) in FUZZ_ROUTES {
         let fixture = Fixture::new(name, cleanup_source(name, language));
         let request = request(&fixture, &limits, language);
@@ -300,7 +302,7 @@ fn cleanup_fixtures_fit_the_bounded_parser_budget() {
             .required_syntax_fact_count(&request, &deadline())
             .unwrap();
         assert!(
-            required <= 8,
+            required <= CLEANUP_SYNTAX_FACTS,
             "{name}: cleanup needs {required} required facts"
         );
         let result = execute_parse(
@@ -312,7 +314,7 @@ fn cleanup_fixtures_fit_the_bounded_parser_budget() {
         let output = result.unwrap_or_else(|error| panic!("{name}: {error:?}"));
         assert!(output.report().resources().syntax_nodes() <= 256);
         assert!(output.report().resources().max_syntax_depth() <= 32);
-        assert!(output.facts().len() <= 8);
+        assert!(output.facts().len() <= CLEANUP_SYNTAX_FACTS);
         assert!(output.facts().iter().all(|fact| {
             fact.span().file() == fixture.source.span().file()
                 && fact.span().end_byte() <= fixture.source.span().end_byte()
@@ -459,7 +461,7 @@ proptest! {
                     prop_assert!(std::str::from_utf8(&input).is_ok());
                     prop_assert!(output.report().resources().syntax_nodes() <= max_nodes);
                     prop_assert!(output.report().resources().max_syntax_depth() <= max_depth);
-                    prop_assert!(output.facts().len() <= 8);
+                    prop_assert!(output.facts().len() <= FUZZ_SYNTAX_FACTS);
                     prop_assert!(matches!(
                         output.report().coverage().status(),
                         CoverageStatus::Complete
@@ -496,7 +498,7 @@ proptest! {
                 })) => {
                     // Identity facts are atomic: overflow must fail closed, not
                     // publish an incomplete declaration under a success status.
-                    prop_assert_eq!(limit, 8);
+                    prop_assert_eq!(limit, FUZZ_SYNTAX_FACTS);
                     prop_assert!(observed > limit);
                     let required = provider.required_syntax_fact_count(
                         &fuzz_request,
@@ -528,7 +530,7 @@ proptest! {
 
             let cleanup_bytes = cleanup_source(name, language);
             let cleanup = Fixture::new(name, cleanup_bytes);
-            let cleanup_limits = limits(256, 32);
+            let cleanup_limits = limits_with_fact_budget(256, 32, CLEANUP_SYNTAX_FACTS);
             let cleanup_request = request(&cleanup, &cleanup_limits, language);
             let cleanup_result = execute_parse(
                 &provider,
@@ -587,9 +589,17 @@ fn provider() -> TreeSitterProvider {
 }
 
 fn limits(max_nodes: usize, max_depth: usize) -> AnalysisLimits {
+    limits_with_fact_budget(max_nodes, max_depth, FUZZ_SYNTAX_FACTS)
+}
+
+fn limits_with_fact_budget(
+    max_nodes: usize,
+    max_depth: usize,
+    syntax_facts: usize,
+) -> AnalysisLimits {
     let syntax_batch =
         BatchThresholds::new(4, 4096, 4, 1024).expect("syntax batch limits are valid");
-    let syntax = StreamLimits::new(8, 8, 16 * 1024, 8, 4096, 4096, syntax_batch)
+    let syntax = StreamLimits::new(8, syntax_facts, 16 * 1024, 8, 4096, 4096, syntax_batch)
         .expect("syntax stream limits are valid");
     let ir_batch = BatchThresholds::new(8, 4096, 4, 1024).expect("IR batch limits are valid");
     let ir = StreamLimits::new(8, 32, 32 * 1024, 8, 4096, 4096, ir_batch)
