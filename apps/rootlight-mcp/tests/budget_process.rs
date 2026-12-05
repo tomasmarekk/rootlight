@@ -30,7 +30,7 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_RESPONSE_TOKEN_LIMIT: u64 = 100;
 const MIN_CONTEXT_TOKEN_LIMIT: u64 = 500;
-const EXPECTED_TOOLS: [&str; 15] = [
+const EXPECTED_TOOLS: [&str; 17] = [
     "code.locate",
     "symbol.explain",
     "symbol.relationships",
@@ -46,6 +46,8 @@ const EXPECTED_TOOLS: [&str; 15] = [
     "source.read",
     "source.find",
     "query.advanced",
+    "code.occurrences",
+    "source.editorconfig",
 ];
 
 #[test]
@@ -90,7 +92,26 @@ fn all_budget_tools_enforce_hard_limits_across_daemon_and_mcp_processes() {
         "setup-helper",
         &["src/lib.rs"],
     );
-    let cases = tool_cases(&first, &second, &entry, &helper);
+    let source =
+        fs::read_to_string(repository_root.join("src/lib.rs")).expect("indexed fixture source");
+    let declaration = "fn budget_entry(";
+    let (offset, _) = source
+        .match_indices(declaration)
+        .next()
+        .expect("written entry function");
+    assert_eq!(source.matches(declaration).count(), 1);
+    let start = offset + "fn ".len();
+    let end = start + "budget_entry".len();
+    let mut occurrence_source = entry.file_source_ref.clone();
+    occurrence_source["span"]["start_byte"] = json!(start);
+    occurrence_source["span"]["end_byte"] = json!(end);
+    let mut cases = tool_cases(&first, &second, &entry, &helper);
+    cases.extend([
+        ToolCase::new("code.occurrences", json!({
+            "source": occurrence_source, "roles": ["definition"], "budget": {"max_tokens": 16_000}
+        })),
+        ToolCase::new("source.editorconfig", json!({"source": entry.file_source_ref})),
+    ]);
     assert_eq!(
         cases.iter().map(|case| case.tool).collect::<Vec<_>>(),
         EXPECTED_TOOLS
@@ -105,6 +126,20 @@ fn all_budget_tools_enforce_hard_limits_across_daemon_and_mcp_processes() {
             case.arguments.clone(),
         );
         let baseline_measurement = measure_success(case.tool, &baseline, &tokenizer);
+        let data = &baseline["result"]["structuredContent"]["data"];
+        match case.tool {
+            "code.occurrences" => {
+                let occurrences = data["occurrences"]
+                    .as_array()
+                    .expect("retained occurrences");
+                assert!(occurrences.iter().any(|row| row["role"] == "definition"));
+            }
+            "source.editorconfig" => {
+                assert_eq!(data["outcome"]["status"], "effective");
+                assert!(data["outcome"]["settings"]["properties"]["indent_size"].is_object());
+            }
+            _ => {}
+        }
 
         let (limited_arguments, trigger, limit, expected_error) = limited_arguments(
             case.tool,
@@ -777,6 +812,7 @@ fn located_function(
     LocatedSymbol {
         symbol_id,
         source_ref: source.clone(),
+        file_source_ref: file_source.clone(),
     }
 }
 
@@ -1169,6 +1205,7 @@ struct IndexReceipt {
 struct LocatedSymbol {
     symbol_id: String,
     source_ref: Value,
+    file_source_ref: Value,
 }
 
 #[derive(Serialize)]

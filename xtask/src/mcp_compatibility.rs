@@ -1695,7 +1695,7 @@ mod tests {
     fn checked_in_fixture_tree_verifies_offline() {
         let fixture = prepared_fixture();
         let summary = verify(&fixture.root).expect("fresh fixture verifies");
-        assert_eq!(summary.tool_count, 21);
+        assert_eq!(summary.tool_count, 22);
         assert_eq!(summary.required_prior_minors, 0);
     }
 

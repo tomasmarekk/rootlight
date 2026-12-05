@@ -41,11 +41,11 @@ const EXPECTED_DATASET_RECORD_SHA256: &str =
     "990f996b75507cd26bef61dbaeace8975bb7e5b81113de74a623448f926dc074";
 const EXPECTED_SAMPLE_RECORD_BYTES: u64 = 7_211;
 const EXPECTED_SAMPLE_RECORD_SHA256: &str =
-    "919e9ed35514090576db95c82cdc257c3cb9a2e2c8fea00e1cc36a9b9614f046";
+    "ddd6962b6ea20b566b5e23add6f7195e88958f3ef5e0998a97c7c6430461c390";
 const EXPECTED_TOTAL_SOURCE_BYTES: u64 = 2_497;
 const EXPECTED_TOTAL_PHYSICAL_LINES: u64 = 121;
 const EXPECTED_TOTAL_SYNTAX_NODES: u64 = 1_287;
-const EXPECTED_TOTAL_SYNTAX_FACTS: u64 = 638;
+const EXPECTED_TOTAL_SYNTAX_FACTS: u64 = 748;
 
 const EXPECTED_DATASET: [ExpectedDatasetRecord; EXPECTED_DATASET_RECORDS] = [
     ExpectedDatasetRecord {
@@ -1005,8 +1005,8 @@ mod tests {
                 let dataset = EXPECTED_DATASET[dataset_index];
                 let (syntax_nodes, syntax_facts) = match dataset_index {
                     0 => (37, 14),
-                    1 => (24, 14),
-                    2 => (29, 17),
+                    1 => (24, 17),
+                    2 => (29, 24),
                     3 => (27, 13),
                     _ => unreachable!("the fixed schedule uses four datasets"),
                 };

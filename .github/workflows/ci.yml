@@ -151,13 +151,13 @@ jobs:
               "schema": "rootlight.mcp-capability-parity/1",
               "sourceRevision": revision,
               "status": "passed",
-              "toolCount": 21,
-              "reviewedInputFields": 577,
-              "schemaGoldenPairs": 21,
+              "toolCount": 22,
+              "reviewedInputFields": 597,
+              "schemaGoldenPairs": 22,
               "profileCounts": {
-                  "scout": 8,
-                  "analysis": 15,
-                  "developer": 21,
+                  "scout": 9,
+                  "analysis": 16,
+                  "developer": 22,
               },
               "blockedGaps": 0,
           }
@@ -170,7 +170,7 @@ jobs:
           if (
               registry.get("schema") != "rootlight.mcp-capability-registry/1"
               or registry.get("sourceRevision") != revision
-              or len(registry.get("tools", [])) != 21
+              or len(registry.get("tools", [])) != 22
           ):
               raise SystemExit("capability registry artifact differs")
 
@@ -1106,8 +1106,8 @@ jobs:
               "sample_record_count": 44,
               "sample_record_bytes": 7211,
               "sample_record_sha256": (
-                  "919e9ed35514090576db95c82cdc257c3"
-                  "cb9a2e2c8fea00e1cc36a9b9614f046"
+                  "ddd6962b6ea20b566b5e23add6f7195e8"
+                  "8958f3ef5e0998a97c7c6430461c390"
               ),
           }
           observed = {key: envelope.get(key) for key in expected}
@@ -1941,15 +1941,15 @@ jobs:
                   raise SystemExit(f"{name} revision differs")
               if (root / name).stat().st_size > ceiling:
                   raise SystemExit(f"{name} exceeds its byte ceiling")
-          if len(runtime.get("cases", [])) != 15:
-              raise SystemExit("runtime evidence does not cover all 15 budget tools")
+          if len(runtime.get("cases", [])) != 17:
+              raise SystemExit("runtime evidence does not cover all 17 budget tools")
           if len(cancellation.get("cases", [])) != 2:
               raise SystemExit("cancellation evidence differs")
           measured = [
               tool for tool in conformance.get("tools", [])
               if tool.get("runtime_trigger_coverage") == "covered_real_process"
           ]
-          if len(measured) != 15:
+          if len(measured) != 17:
               raise SystemExit("conformance report does not accept all runtime cases")
           if any(
               tool.get("runtime_trigger_coverage") == "not_measured"
