@@ -826,12 +826,8 @@ fn vbp_presence_stays_strict_across_snapshot_and_streamed_source_lanes() {
 #[test]
 fn unavailable_competing_source_withholds_generic_singleton_resolution() {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
-    fs::write(
-        root.path().join("target.ts"),
-        b"function selectTarget() {}\n",
-    )
-    .unwrap();
-    let caller = b"function invoke() { selectTarget(); }\n";
+    fs::write(root.path().join("target.ts"), b"class SelectionTarget {}\n").unwrap();
+    let caller = b"let slot: SelectionTarget;\n";
     fs::write(root.path().join("caller.ts"), caller).unwrap();
     let cancellation = Cancellation::new();
     let mut service = FirstSliceService::new(3).unwrap();
@@ -844,23 +840,23 @@ fn unavailable_competing_source_withholds_generic_singleton_resolution() {
     let first_lease = service
         .generation_lease(first.generation, &cancellation)
         .unwrap();
-    let first_call = first_lease
+    let first_use = first_lease
         .generation()
         .document()
         .occurrences
         .iter()
         .find(|occurrence| {
             occurrence.file == caller_file
-                && occurrence.role == rootlight_ir::OccurrenceRole::CallSite
-                && occurrence.syntactic_text_hash == content_hash(b"selectTarget")
+                && occurrence.role == rootlight_ir::OccurrenceRole::TypeUse
+                && occurrence.syntactic_text_hash == content_hash(b"SelectionTarget")
         })
         .unwrap();
     assert!(
-        matches!(&first_call.target, rootlight_ir::OccurrenceTarget::Candidates {
+        matches!(&first_use.target, rootlight_ir::OccurrenceTarget::Candidates {
         symbols, total_count: 1, completeness: CoverageStatus::Complete,
     } if symbols.len() == 1),
         "the control must exercise actual generic singleton selection: {:?}",
-        first_call.target
+        first_use.target
     );
     drop(first_lease);
     // Bounded sibling fanout avoids unrelated quadratic native parent lookup.
@@ -875,7 +871,7 @@ fn unavailable_competing_source_withholds_generic_singleton_resolution() {
         parent.push(b'}');
         branch = parent;
     }
-    let mut unavailable = b"function selectTarget() {}\n".to_vec();
+    let mut unavailable = b"class SelectionTarget {}\n".to_vec();
     for _ in 0..32 {
         unavailable.extend_from_slice(&branch);
     }
@@ -901,39 +897,39 @@ fn unavailable_competing_source_withholds_generic_singleton_resolution() {
         document
             .entities
             .iter()
-            .filter(|entity| entity.canonical_name == "selectTarget")
+            .filter(|entity| entity.canonical_name == "SelectionTarget")
             .count(),
         1
     );
-    let call = document
+    let reference = document
         .occurrences
         .iter()
         .find(|occurrence| {
             occurrence.file == caller_file
-                && occurrence.role == rootlight_ir::OccurrenceRole::CallSite
-                && occurrence.syntactic_text_hash == content_hash(b"selectTarget")
+                && occurrence.role == rootlight_ir::OccurrenceRole::TypeUse
+                && occurrence.syntactic_text_hash == content_hash(b"SelectionTarget")
         })
         .unwrap();
     assert!(
         matches!(
-            call.target,
+            reference.target,
             rootlight_ir::OccurrenceTarget::Unresolved { .. }
         ),
         "missing declarations must not yield a generic complete singleton: {:?}",
-        call.target
+        reference.target
     );
     let source = caller
-        .windows(b"selectTarget".len())
-        .position(|part| part == b"selectTarget")
+        .windows(b"SelectionTarget".len())
+        .position(|part| part == b"SelectionTarget")
         .unwrap();
     assert_eq!(
         (
-            call.source.span().start_byte(),
-            call.source.span().end_byte()
+            reference.source.span().start_byte(),
+            reference.source.span().end_byte()
         ),
-        (source as u64, (source + b"selectTarget".len()) as u64)
+        (source as u64, (source + b"SelectionTarget".len()) as u64)
     );
-    assert_eq!(call.source.content_hash(), content_hash(caller));
+    assert_eq!(reference.source.content_hash(), content_hash(caller));
 }
 // Public source preservation for a genuine native census refusal.
 // Native limits and native proof requirements stay unchanged throughout.

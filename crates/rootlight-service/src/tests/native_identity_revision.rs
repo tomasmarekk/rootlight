@@ -2807,6 +2807,11 @@ fn written_fields_analyzer_change_reaches_both_deep_project_contexts() {
             LANGUAGE_DISPOSITION_PROVIDER_SEED,
             SOURCE_FILE_FALLBACK_PROVIDER_SEED,
             container_sources::REVISION,
+            commonjs_sources::REVISION,
+            html_script_sources::REVISION,
+            typescript_star_exports::REVISION,
+            typescript_value_bindings::REVISION,
+            ecmascript_argument_calls::REVISION,
         ])
         .unwrap()
     };
@@ -3527,6 +3532,11 @@ fn native_refusal_recognition_invalidates_immediate_host_admission_identity() {
             LANGUAGE_DISPOSITION_PROVIDER_SEED,
             SOURCE_FILE_FALLBACK_PROVIDER_SEED,
             container_sources::REVISION,
+            commonjs_sources::REVISION,
+            html_script_sources::REVISION,
+            typescript_star_exports::REVISION,
+            typescript_value_bindings::REVISION,
+            ecmascript_argument_calls::REVISION,
         ])
         .unwrap()
     };

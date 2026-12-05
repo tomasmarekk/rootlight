@@ -246,15 +246,17 @@ impl FirstSliceProjectAnalyzer for SourceBackedCProjectAnalyzer {
             parser_config(64 * 1024).map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
         )
         .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
-        let limits = provider_analysis_limits(
+        let provider_limits = provider_analysis_limits(
             &analysis_limits(64 * 1024).map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
             parser.capabilities(),
         )
-        .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?
-        .with_project_limits(
-            ProjectAnalysisLimits::new(1, 256 * 1024, 64 * 1024, 16, 128 * 1024, 128, 128)
-                .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
-        );
+        .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
+        let limits = analysis_limits_with_syntax_records(&provider_limits, 128)
+            .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?
+            .with_project_limits(
+                ProjectAnalysisLimits::new(1, 256 * 1024, 64 * 1024, 16, 128 * 1024, 128, 128)
+                    .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?,
+            );
         let build_context = BuildContextIdentity::new(request.build_context());
         let config = content_hash(request.context_manifest());
         let producer = ProducerIdentity::new("rootlight-c-project-test", "1.0.0", config)
@@ -306,7 +308,7 @@ fn body_preprocessor_context_keeps_one_c_symbol_after_semantic_refinement() {
         let fixture = TempDir::new().unwrap();
         let source = format!(
             "struct heap {{ int value; }};\nstatic struct heap *timer_heap(const void* loop) {{\n{}{condition}\n  return (struct heap*) loop;\n#else\n  return (struct heap*) loop;\n#endif\n}}\nint invoke_heap(void) {{ return timer_heap(0) != 0; }}\n",
-            "  (void) loop;\n".repeat(300),
+            "  /* optional parser fact */\n".repeat(800),
         );
         fs::write(fixture.path().join("timer.c"), &source).unwrap();
         let analyzer = Arc::new(SourceBackedCProjectAnalyzer {
@@ -360,10 +362,11 @@ fn body_preprocessor_context_keeps_one_c_symbol_after_semantic_refinement() {
             .unwrap();
         let document = snapshot.document();
         assert!(
-            document.diagnostics.iter().any(|diagnostic| {
-                diagnostic.code == rootlight_adapters::PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC
-            }),
-            "the real project producer must exercise bounded optional reference retention"
+            document
+                .diagnostics
+                .iter()
+                .any(|diagnostic| { diagnostic.code == "syntax-extraction-limit" }),
+            "semantic refinement must exercise bounded native syntax extraction"
         );
         let entities = document
             .entities
