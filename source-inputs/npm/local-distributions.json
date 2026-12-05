@@ -1,14 +1,14 @@
 {
   "schema": "rootlight.npm-local-distributions/1",
-  "upstream_lock_sha256": "cb7ae1a32580c301e2c0cadd985ae0c658fec61fc8ed3dd929104dc1c8b81dfc",
+  "upstream_lock_sha256": "4144a22a1770d91124d4aa6fb65b56d0add6d003abc3dd55f265a22ad4f0d110",
   "variants": [
     {
       "name": "zod",
-      "version": "4.4.3",
-      "archive_path": "source-inputs/npm/local-distributions/zod-4.4.3-fixture-sanitized.tgz",
-      "archive_sha256": "560989a9728a3dcd3baaa867be5ee23a5457eadf375a814557f0528a34093f5a",
-      "provenance_path": "source-inputs/npm/local-distributions/zod-4.4.3-fixture-sanitized.provenance.json",
-      "provenance_sha256": "edc84632093efd955b11352b9c5252f169682bdd6e17cfc0172599af24225620"
+      "version": "4.6.7",
+      "archive_path": "source-inputs/npm/local-distributions/zod-4.6.7-fixture-sanitized.tgz",
+      "archive_sha256": "747e991b04e7380e45067ced23da7947592aaf6c2067364eed60fdf34270b036",
+      "provenance_path": "source-inputs/npm/local-distributions/zod-4.6.7-fixture-sanitized.provenance.json",
+      "provenance_sha256": "4656eae86583557b159d966529252fc092f3d764516f6e7b0a80a475085fff53"
     }
   ]
 }
