@@ -175,8 +175,9 @@ fn search(generation: rootlight_ids::GenerationId) -> FakeSearch {
 
 #[test]
 fn logical_rdf_retention_pins_reader_and_reloads_without_owned_snapshot_authority() {
-    let directory = tempdir_in(std::env::temp_dir()).unwrap();
-    let canonical_directory = tempdir_in(std::env::temp_dir()).unwrap();
+    let temp_root = std::env::temp_dir().canonicalize().unwrap();
+    let directory = tempdir_in(&temp_root).unwrap();
+    let canonical_directory = tempdir_in(&temp_root).unwrap();
     let cancellation = Cancellation::new();
     let context = GenerationContext::new(&cancellation, GenerationBudget::default());
     let (metadata, statement) = write_logical_rdf_fixture(directory.path(), &context);
