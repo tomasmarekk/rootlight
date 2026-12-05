@@ -51,10 +51,7 @@ fn jsonnet_policy_invalidates_preceding_analyzer_discovery_and_disposition_input
         .unwrap();
         assert_ne!(first_slice_provider_set_hash().unwrap(), previous);
     }
-    assert_eq!(
-        ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
-    );
+    assert_eq!(ANALYZER_BINARY_SEED, EXPECTED_ANALYZER_BINARY_SEED);
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,

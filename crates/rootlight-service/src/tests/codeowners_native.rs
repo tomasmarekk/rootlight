@@ -305,12 +305,9 @@ fn codeowners_native_invalidates_exact_preceding_parser_and_discovery_contexts()
         first_slice_provider_set_hash().unwrap(),
         preceding_discovery
     );
-    assert_eq!(
-        ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
-    );
+    assert_eq!(ANALYZER_BINARY_SEED, EXPECTED_ANALYZER_BINARY_SEED);
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/179");
+    assert_eq!(RESOLVER_BINARY_SEED, EXPECTED_RESOLVER_BINARY_SEED);
 }
 
 #[test]

@@ -113,10 +113,7 @@ fn llvm_written_owners_invalidate_only_the_preceding_analyzer_input() {
         first_slice_provider_set_hash().unwrap(),
         provider_hash(previous_parser, LANGUAGE_DISPOSITION_PROVIDER_SEED)
     );
-    assert_eq!(
-        ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
-    );
+    assert_eq!(ANALYZER_BINARY_SEED, EXPECTED_ANALYZER_BINARY_SEED);
 }
 
 #[test]
