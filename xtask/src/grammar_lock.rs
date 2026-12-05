@@ -19,7 +19,7 @@ const GRAMMAR_LOCK_PATH: &str = "adapters/grammars.lock";
 const CARGO_LOCK_PATH: &str = "Cargo.lock";
 const ADAPTER_PACKAGE: &str = "rootlight-adapter-treesitter";
 const GRAMMAR_LOCK_SHA256: &str =
-    "f7a372f5bcee2c1a5de79ec61159f3a26d032b49833572bae08283a25a0583ee";
+    "faa4afb8ad697829257eff5e3c5657845b1a51d546a07f6973c59da84fbf6005";
 const JAVA_LICENSE_PATH: &str = "adapters/licenses/tree-sitter-java-0.23.5-LICENSE";
 const JAVA_LICENSE_SHA256: &str =
     "52ed137b039cd9c46409bc22e89938af911c95b157feae2d040b51e6084369a7";
@@ -232,7 +232,7 @@ const EXPECTED_LOCAL_PACKAGES: [(&str, &str, &str, &str); 83] = [
         "tree-sitter-slang",
         "0.3.1",
         "third_party/tree-sitter-slang-0.3.1",
-        "aed2c983b8e262e2f244c97b07509b7365fded0b380a84232403f973d7e267c3",
+        "6d5ffd99423cb4b217fd2f73a5b263c7e9df39cdde7120f511048eebb81c7a6d",
     ),
     (
         "tree-sitter-svelte-ng",
