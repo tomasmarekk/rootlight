@@ -12,8 +12,8 @@ maximum_depth = 32
 [[datasets]]
 id = "agent-budget-v1"
 source = "tests/fixtures/mcp/budget-runtime/repository"
-pin = "tree-sha256:edfaf7127fab8d69ad72ed405929be187d40a188fb25655c3980359863db790f"
-tree_sha256 = "edfaf7127fab8d69ad72ed405929be187d40a188fb25655c3980359863db790f"
+pin = "tree-sha256:5e566b9d3330661385e0b341f6b6180a9bd9bad88bd910b6bdf30ff1b1fa1bf4"
+tree_sha256 = "5e566b9d3330661385e0b341f6b6180a9bd9bad88bd910b6bdf30ff1b1fa1bf4"
 license = "AGPL-3.0-only"
 scope = "bounded_mcp_agent_workflow"
 generated_policy = "exclude_generated_files"
