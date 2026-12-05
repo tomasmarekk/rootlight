@@ -3544,7 +3544,8 @@ mod tests {
                     .by_index(index)
                     .expect("entry opens")
                     .name()
-                    .to_owned()
+                    .expect("entry name decodes")
+                    .into_owned()
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -3893,7 +3894,8 @@ mod tests {
                     .by_index(index)
                     .expect("entry opens")
                     .name()
-                    .to_owned()
+                    .expect("entry name decodes")
+                    .into_owned()
             })
             .collect::<Vec<_>>();
         assert_eq!(names, SUPPORT_ENTRY_NAMES_V2);
@@ -3994,7 +3996,8 @@ mod tests {
                     .by_index(index)
                     .expect("entry opens")
                     .name()
-                    .to_owned()
+                    .expect("entry name decodes")
+                    .into_owned()
             })
             .collect::<Vec<_>>();
         assert_eq!(names, SUPPORT_ENTRY_NAMES_V4);

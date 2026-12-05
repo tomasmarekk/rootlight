@@ -8784,7 +8784,10 @@ fn validate_support_archive(
         let mut entry = zip
             .by_index(index)
             .map_err(|_| ClientError::InvalidSupportBundle)?;
-        if entry.name() != expected_name
+        if entry
+            .name()
+            .map_err(|_| ClientError::InvalidSupportBundle)?
+            != expected_name
             || entry.is_dir()
             || entry.compression() != CompressionMethod::Stored
             || entry.size() > maximum
@@ -21676,7 +21679,10 @@ mod tests {
         (0..archive.len())
             .map(|index| {
                 let mut entry = archive.by_index(index).expect("test ZIP entry opens");
-                let name = entry.name().to_owned();
+                let name = entry
+                    .name()
+                    .expect("test ZIP entry name decodes")
+                    .into_owned();
                 let mut contents = Vec::new();
                 entry
                     .read_to_end(&mut contents)

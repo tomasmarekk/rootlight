@@ -876,14 +876,16 @@ fn validate_license_bundle(bytes: &[u8]) -> Result<(), UpdateError> {
         let entry = archive
             .by_index(index)
             .map_err(|_| UpdateError::InvalidLicenseBundle)?;
-        let name = entry.name();
+        let name = entry
+            .name()
+            .map_err(|_| UpdateError::InvalidLicenseBundle)?;
         if name.is_empty()
             || name.contains('\\')
             || name.starts_with('/')
             || name
                 .split('/')
                 .any(|component| component.is_empty() || matches!(component, "." | ".."))
-            || !names.insert(name.to_owned())
+            || !names.insert(name.into_owned())
         {
             return Err(UpdateError::InvalidLicenseBundle);
         }

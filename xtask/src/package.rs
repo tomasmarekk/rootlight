@@ -1801,7 +1801,11 @@ fn lifecycle_license_bundle(archive_path: &Path) -> Result<Vec<u8>, PackageError
     );
     let compiler_members = typescript_package::entries();
     let compiler_manifest = format!("{}/compiler-manifest.json", typescript_package::DESTINATION);
-    if archive.file_names().any(|name| name == compiler_manifest) {
+    let has_compiler = archive.file_names().try_fold(false, |found, name| {
+        let name = name.map_err(PackageError::Zip)?;
+        Ok::<_, PackageError>(found || name == compiler_manifest)
+    })?;
+    if has_compiler {
         names.extend(compiler_members.into_iter().filter_map(|file| {
             (file.role == typescript_package::Role::Notice).then(|| {
                 (
@@ -2952,7 +2956,14 @@ mod tests {
 
         let mut archive = ZipArchive::new(Cursor::new(first_bytes)).expect("ZIP parses");
         let names = (0..archive.len())
-            .map(|index| archive.by_index(index).expect("entry").name().to_owned())
+            .map(|index| {
+                archive
+                    .by_index(index)
+                    .expect("entry")
+                    .name()
+                    .expect("entry name")
+                    .into_owned()
+            })
             .collect::<Vec<_>>();
         let mut sorted = names.clone();
         sorted.sort();

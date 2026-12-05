@@ -2178,9 +2178,9 @@ fn validate_archive_inventory(
         let entry = archive
             .by_index(index)
             .map_err(FilesystemUpdateError::Zip)?;
-        let name = entry.name();
-        if !valid_relative_path(name)
-            || !observed.insert(name.to_owned())
+        let name = entry.name().map_err(FilesystemUpdateError::Zip)?;
+        if !valid_relative_path(name.as_ref())
+            || !observed.insert(name.to_string())
             || entry.is_dir()
             || entry.compression() != CompressionMethod::Stored
             || entry.compressed_size() != entry.size()
@@ -2194,7 +2194,7 @@ fn validate_archive_inventory(
             continue;
         }
         let declared = expected
-            .get(name)
+            .get(name.as_ref())
             .ok_or(FilesystemUpdateError::InvalidArchive)?;
         if entry.size() != declared.bytes
             || entry.unix_mode().is_some_and(|mode| {
@@ -2227,7 +2227,10 @@ fn extract_package(
         let mut entry = archive
             .by_index(index)
             .map_err(FilesystemUpdateError::Zip)?;
-        let name = entry.name().to_owned();
+        let name = entry
+            .name()
+            .map_err(FilesystemUpdateError::Zip)?
+            .into_owned();
         if name == manifest.launcher_binary
             || manifest
                 .mcp_launcher_binary
@@ -2463,7 +2466,9 @@ fn find_archive_entry(
         let entry = archive
             .by_index(index)
             .map_err(FilesystemUpdateError::Zip)?;
-        if entry.name() == expected && found.replace(index).is_some() {
+        if entry.name().map_err(FilesystemUpdateError::Zip)? == expected
+            && found.replace(index).is_some()
+        {
             return Err(FilesystemUpdateError::InvalidArchive);
         }
     }
