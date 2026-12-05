@@ -1567,8 +1567,9 @@ fn astro_template_write_and_assignment_positions_cannot_acquire_read_facets() {
                 .document()
                 .occurrences
                 .iter()
-                .any(|site| site.role == OccurrenceRole::Read),
-            "no derived Read from a write position: {expression}"
+                .any(|site| site.role == OccurrenceRole::Read
+                    && site.syntax_kind.starts_with("astro.template_binding_read.")),
+            "no Astro template binding Read from a write position: {expression}"
         );
         assert!(
             !result

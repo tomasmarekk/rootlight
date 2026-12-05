@@ -28,6 +28,7 @@ struct Original {
     crlf_pairs: usize,
     name: &'static str,
     alias: (usize, usize),
+    native_alias_end: Option<usize>,
     alias_name: (usize, usize),
     value: (usize, usize),
     local: bool,
@@ -44,6 +45,7 @@ const ORIGINALS: &[Original] = &[
         crlf_pairs: 134,
         name: "RenderState",
         alias: (123, 625),
+        native_alias_end: None,
         alias_name: (128, 139),
         value: (145, 625),
         local: false,
@@ -170,6 +172,7 @@ const ORIGINALS: &[Original] = &[
         crlf_pairs: 349,
         name: "EsModule",
         alias: (1017, 1054),
+        native_alias_end: None,
         alias_name: (1022, 1030),
         value: (1036, 1054),
         local: false,
@@ -195,6 +198,7 @@ const ORIGINALS: &[Original] = &[
         crlf_pairs: 397,
         name: "Steps",
         alias: (9195, 9237),
+        native_alias_end: None,
         alias_name: (9200, 9205),
         value: (9208, 9237),
         local: true,
@@ -225,6 +229,7 @@ const ORIGINALS: &[Original] = &[
         crlf_pairs: 91,
         name: "Steps",
         alias: (2029, 2071),
+        native_alias_end: None,
         alias_name: (2034, 2039),
         value: (2042, 2071),
         local: true,
@@ -254,7 +259,8 @@ const ORIGINALS: &[Original] = &[
         length: 685,
         crlf_pairs: 26,
         name: "AsyncComponentResolveResult",
-        alias: (64, 146),
+        alias: (64, 132),
+        native_alias_end: Some(146),
         alias_name: (69, 96),
         value: (114, 132),
         local: false,
@@ -356,7 +362,15 @@ fn geometry(info: &Original) {
         info.crlf_pairs
     );
     let tree = direct_tree(info.bytes);
-    let alias = node(&tree, info.alias, "type_alias_declaration");
+    let alias = node(
+        &tree,
+        (info.alias.0, info.native_alias_end.unwrap_or(info.alias.1)),
+        "type_alias_declaration",
+    );
+    if let Some(native_end) = info.native_alias_end {
+        let trailing = &info.bytes[info.alias.1..native_end];
+        assert!(trailing.starts_with(b" //"));
+    }
     let name = node(&tree, info.alias_name, "type_identifier");
     let value = node(&tree, info.value, "union_type");
     assert_eq!(alias.child_by_field_name("name"), Some(name));
@@ -547,15 +561,15 @@ fn original_union_aliases_retain_all_written_property_definitions() {
             .facts()
             .iter()
             .filter(|fact| {
-                fact.kind() == SyntaxFactKind::Declaration
-                    && fact.syntax_kind().as_str() == "typescript.type_alias.declaration"
+                rootlight_adapter_sdk::structural_entity_kind(fact) == Some(EntityKind::TypeAlias)
                     && fact.span() == span(&fixture, info.alias)
             })
             .collect::<Vec<_>>();
         assert_eq!(
             aliases.len(),
             1,
-            "existing exact native TypeAlias declaration"
+            "exact native TypeAlias declaration for {}",
+            info.name
         );
         let label = if info.local {
             "typescript.local_type_alias.type_identifier.definition"
