@@ -17474,6 +17474,22 @@ fn internal_error() -> PublicError {
 }
 
 #[cfg(test)]
+fn durable_test_tempdir() -> tempfile::TempDir {
+    #[cfg(target_os = "macos")]
+    {
+        // Avoid the default `/var` alias rejected by repository-root VFS checks.
+        tempfile::Builder::new()
+            .prefix("rl-daemon-durable-")
+            .tempdir_in("/private/tmp")
+            .expect("durable daemon test directory is available")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tempfile::TempDir::new().expect("durable daemon test directory is available")
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rootlight_daemon_core::{ControlService, DaemonLimits, JournalActor};
@@ -18187,21 +18203,6 @@ mod tests {
                 );
             }
             Ok(FirstSliceProjectAnalysis::new(document, true))
-        }
-    }
-
-    fn durable_test_tempdir() -> TempDir {
-        #[cfg(target_os = "macos")]
-        {
-            // Avoid the default `/var` alias rejected by repository-root VFS checks.
-            tempfile::Builder::new()
-                .prefix("rl-daemon-durable-")
-                .tempdir_in("/private/tmp")
-                .expect("durable daemon test directory is available")
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            TempDir::new().expect("durable daemon test directory is available")
         }
     }
 

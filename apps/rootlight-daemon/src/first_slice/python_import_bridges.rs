@@ -151,6 +151,7 @@ pub(super) fn for_each_wave(
 
 #[cfg(test)]
 mod tests {
+    use super::super::durable_test_tempdir;
     use super::*;
     use rootlight_ids::{ContentHash, content_hash};
     use rootlight_ir::SourceSpan;
@@ -163,7 +164,6 @@ mod tests {
         fs,
         sync::{Arc, Mutex},
     };
-    use tempfile::TempDir;
 
     const CONSUMER: &str = "chart/reader.py";
     const IMPORT: &[u8] = b"from . import compass";
@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn python_import_wave_keeps_one_exact_package_and_its_child() {
-        let fixture = TempDir::new().unwrap();
+        let fixture = durable_test_tempdir();
         for directory in ["chart", "middle", "unrelated"] {
             fs::create_dir(fixture.path().join(directory)).unwrap();
         }
@@ -244,7 +244,7 @@ mod tests {
             )
             .unwrap();
         }
-        let storage = TempDir::new().unwrap();
+        let storage = durable_test_tempdir();
         let paths = RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime"))
             .unwrap();
         paths.prepare_owner().unwrap();

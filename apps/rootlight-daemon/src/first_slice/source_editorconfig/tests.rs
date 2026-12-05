@@ -1,5 +1,6 @@
 //! Exercise daemon projection and retained-generation admission over durable fixture data.
 
+use super::super::durable_test_tempdir;
 use super::*;
 use rootlight_ids::{FileIdentity, derive_file};
 use rootlight_runtime::RuntimePaths;
@@ -65,8 +66,8 @@ fn source_editorconfig_retains_empty_target_cross_file_authority_and_private_rea
         source_editor_config_value::Kind as Value,
     };
 
-    let fixture = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
+    let fixture = durable_test_tempdir();
+    let state = durable_test_tempdir();
     let paths =
         RuntimePaths::new(state.path().join("state"), state.path().join("runtime")).unwrap();
     paths.prepare_owner().unwrap();

@@ -3,7 +3,6 @@
 
 use super::*;
 use std::fs;
-use tempfile::TempDir;
 
 const PROVIDER_PATH: &str = "src/engine/origin.ts";
 const OTHER_PROVIDER_PATH: &str = "src/unrelated/origin.ts";
@@ -260,7 +259,7 @@ fn top_level_configured_bridge_reaches_named_type_import_after_discovery_window(
 }
 
 fn assert_configured_bridge_after_discovery_window(provider: &str, consumer_source: &str) {
-    let fixture = TempDir::new().unwrap();
+    let fixture = durable_test_tempdir();
     let noise_bytes = PROJECT_ADAPTER_PARTITION_CONTEXT_BYTES / 16;
     let noise = format!("/*{}*/\n", " ".repeat(noise_bytes));
     let consumer = format!("{consumer_source}/*{}*/\n", " ".repeat(noise.len() * 2));
@@ -281,7 +280,7 @@ fn assert_configured_bridge_after_discovery_window(provider: &str, consumer_sour
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, source).unwrap();
     }
-    let storage = TempDir::new().unwrap();
+    let storage = durable_test_tempdir();
     let paths = rootlight_runtime::RuntimePaths::new(
         storage.path().join("state"),
         storage.path().join("runtime"),
@@ -619,7 +618,7 @@ fn typescript_reexport_bridges_retain_complete_split_inputs() {
         ReexportPartitionLayout::CoarseSplit,
         ReexportPartitionLayout::AdaptiveSplit,
     ] {
-        let fixture = TempDir::new().unwrap();
+        let fixture = durable_test_tempdir();
         for (path, source) in REEXPORT_SOURCES {
             let path = fixture.path().join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -636,7 +635,7 @@ fn typescript_reexport_bridges_retain_complete_split_inputs() {
                 .unwrap();
             }
         }
-        let storage = TempDir::new().unwrap();
+        let storage = durable_test_tempdir();
         let paths = rootlight_runtime::RuntimePaths::new(
             storage.path().join("state"),
             storage.path().join("runtime"),
@@ -780,7 +779,7 @@ impl FirstSliceProjectAnalyzer for StreamProbe {
 }
 
 fn observe_stream(files: &[(String, String)], mode: EmitMode) -> StreamObservation {
-    let fixture = TempDir::new().unwrap();
+    let fixture = durable_test_tempdir();
     for (path, source) in files
         .iter()
         .map(|(path, source)| (path.as_str(), source.as_str()))
@@ -793,7 +792,7 @@ fn observe_stream(files: &[(String, String)], mode: EmitMode) -> StreamObservati
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, source).unwrap();
     }
-    let storage = TempDir::new().unwrap();
+    let storage = durable_test_tempdir();
     let paths = rootlight_runtime::RuntimePaths::new(
         storage.path().join("state"),
         storage.path().join("runtime"),
