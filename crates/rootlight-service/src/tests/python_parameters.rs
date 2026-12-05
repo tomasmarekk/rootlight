@@ -788,6 +788,96 @@ fn python_guarded_import_and_iteration_preserve_only_written_bindings() {
     }
 }
 
+#[test]
+fn python_members_and_keyword_labels_do_not_borrow_lexical_targets() {
+    let fixture = TempDir::new().unwrap();
+    let source = concat!(
+        "from math import prod as option\n\n",
+        "def unrelated(size):\n    return size + 1\n\n",
+        "def use(value, option):\n",
+        "    return value.size + remote(option=option)\n",
+    );
+    write_language_fixture(fixture.path(), &[("consumer.py", source)]);
+    let mut service = FirstSliceService::new(2).unwrap();
+    let receipt = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let file = document
+        .files
+        .iter()
+        .find(|file| file.path == "consumer.py")
+        .unwrap();
+    let span = |needle: &str, displacement: usize, length: u64| {
+        let start = u64::try_from(source.find(needle).unwrap() + displacement).unwrap();
+        SourceSpan::new(file.id, start, start + length).unwrap()
+    };
+    for (field, syntax) in [
+        (span("value.size", 6, 4), "python.attribute_name.reference"),
+        (
+            span("option=option", 0, 6),
+            "python.keyword_argument_name.reference",
+        ),
+    ] {
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| site.source.span() == field && site.role == OccurrenceRole::Reference)
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("expected one written name at {field:?}")
+        };
+        assert_eq!(site.syntax_kind, syntax);
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    }
+    let definition = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.source.span() == span("value, option", 7, 6)
+                && site.role == OccurrenceRole::Definition
+        })
+        .unwrap();
+    let value = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.source.span() == span("option=option", 7, 6)
+                && site.role == OccurrenceRole::Reference
+        })
+        .unwrap();
+    assert!(matches!(
+        definition.target,
+        OccurrenceTarget::Resolved { .. }
+    ));
+    assert_eq!(value.target, definition.target);
+    let alias = span("as option", 3, 6);
+    let imported: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.source.span() == alias
+                && matches!(
+                    site.role,
+                    OccurrenceRole::ImportUse | OccurrenceRole::Reference
+                )
+        })
+        .collect();
+    let [site] = imported.as_slice() else {
+        panic!("expected one import occurrence at the written alias: {imported:?}")
+    };
+    assert_eq!(site.role, OccurrenceRole::ImportUse);
+    assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    assert!(document.occurrences.iter().any(|site| {
+        site.source.span() == alias
+            && site.role == OccurrenceRole::Definition
+            && matches!(site.target, OccurrenceTarget::Resolved { .. })
+    }));
+}
+
 fn assert_python_local_read_targets(
     document: &rootlight_ir::NormalizedIrDocument,
     raw: &[u8],

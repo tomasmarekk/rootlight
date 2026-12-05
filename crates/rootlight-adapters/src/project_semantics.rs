@@ -10606,6 +10606,8 @@ fn python_module_target_unavailable(label: &str) -> bool {
         || matches!(
             label,
             "python.module_binding_unavailable.reference"
+                | "python.attribute_name.reference"
+                | "python.keyword_argument_name.reference"
                 | "python.module_call_unavailable.call"
                 | "python.local_binding_unavailable.reference"
                 | "python.local_call_unavailable.call"

@@ -3202,15 +3202,22 @@ impl<'source> CaptureCache<'source> {
             return Ok(true);
         }
         if role == StructuralRole::Reference
-            && let Some(attribute) = node.parent().filter(|attribute| {
-                attribute.kind() == "attribute"
-                    && attribute.child_by_field_name("attribute") == Some(node)
-            })
-            && self
-                .receiver_field_binding(root, attribute, cancel)?
-                .is_some()
+            && let Some(parent) = node.parent()
         {
-            return Ok(false);
+            if parent.kind() == "attribute" && parent.child_by_field_name("attribute") == Some(node)
+            {
+                if self.receiver_field_binding(root, parent, cancel)?.is_some() {
+                    return Ok(false);
+                }
+                candidate.syntax = "python.attribute_name";
+                return Ok(true);
+            }
+            if parent.kind() == "keyword_argument"
+                && parent.child_by_field_name("name") == Some(node)
+            {
+                candidate.syntax = "python.keyword_argument_name";
+                return Ok(true);
+            }
         }
         if let Some(keep) = self.refine_directive(root, node, role, candidate, cancel)? {
             return Ok(keep);

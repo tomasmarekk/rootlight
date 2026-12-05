@@ -1211,6 +1211,7 @@ fn golden_label_counts(language: &str) -> BTreeMap<String, usize> {
             ("python.plain_class.signature", 1),
             ("python.string.documentation", 3),
             ("python.string.string", 5),
+            ("python.written_module_export.signature", 1),
             ("python.written_name_load.reference", 2),
             ("python.written_store.reference", 1),
         ],
@@ -1801,6 +1802,12 @@ fn assert_python_parameter_bindings(output: &ParseOutput, source: &[u8]) {
     assert_eq!(body_references, [(211, 215, "name")]);
     assert_eq!(spans("python.import_binding.reference"), [(45, 47, "os")]);
     assert_eq!(spans("python.identifier.reference"), [(205, 210, "print")]);
+    let exports = spans("python.written_module_export.signature");
+    assert_eq!(exports, spans("python.class.declaration"));
+    assert_eq!(
+        exports.first().map(|(low, high, _)| (*low, *high)),
+        Some((51, 289))
+    );
     assert_eq!(
         spans("python.local_variable_name.definition"),
         [(176, 180, "text")]

@@ -5187,7 +5187,12 @@ impl QueryPack {
                     if !keep {
                         continue;
                     }
-                    if comprehension.is_some() {
+                    if comprehension.is_some()
+                        || matches!(
+                            candidate.syntax,
+                            "python.attribute_name" | "python.keyword_argument_name"
+                        )
+                    {
                         retain(candidate)?;
                         continue;
                     }

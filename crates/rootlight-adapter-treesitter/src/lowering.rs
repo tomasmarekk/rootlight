@@ -20428,6 +20428,7 @@ fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
             return Some(role);
         }
         match fact.syntax_kind().as_str() {
+            "python.import_binding.reference" => return Some(OccurrenceRole::ImportUse),
             "python.written_store.reference" | python_parameters::WRITE => {
                 return Some(OccurrenceRole::Write);
             }
