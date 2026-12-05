@@ -315,6 +315,8 @@ struct LoadingSite {
     ordered_classic: bool,
 }
 
+type LoadingSites = Vec<Vec<Option<LoadingSite>>>;
+
 fn classic_prefix(page: &[Option<LoadingSite>]) -> impl Iterator<Item = &LoadingSite> {
     page.iter()
         .map_while(Option::as_ref)
@@ -502,7 +504,7 @@ fn latest_plan(
     document: &NormalizedIrDocument,
     sources: &[RustSourceInput],
     cancellation: &Cancellation,
-) -> Result<(NormalizedIrDocument, Vec<Vec<Option<LoadingSite>>>), FirstSliceError> {
+) -> Result<(NormalizedIrDocument, LoadingSites), FirstSliceError> {
     let mut plan = NormalizedIrDocument::empty(document.repository, document.generation);
     plan.version = document.version;
     let mut snapshots = BTreeMap::new();

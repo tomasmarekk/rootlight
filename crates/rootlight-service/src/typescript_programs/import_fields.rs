@@ -23,7 +23,7 @@ const PROJECT: &str = "/__rootlight_project__/";
 
 enum RouteEvidence {
     Explicit,
-    Assignment(export_assignment::Owner),
+    Assignment(Box<export_assignment::Owner>),
     Wildcard(wildcard::Closure),
     Augmented(Vec<augmentation::Contribution>),
 }
@@ -72,9 +72,7 @@ struct Source<'a> {
 
 impl Source<'_> {
     fn reference(&self, range: TypeScriptProgramRange) -> Option<SourceRef> {
-        if self.text.get(range.start..range.end).is_none() {
-            return None;
-        }
+        self.text.get(range.start..range.end)?;
         let offset = |i| match &self.offsets {
             None => u64::try_from(i).ok(),
             Some(table) => table.get(&i).copied(),

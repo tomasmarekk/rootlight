@@ -31,7 +31,7 @@ enum ReturnedCallable<'a> {
     Boolean {
         argument: usize,
         selector: [SourceRef; 2],
-        alternatives: [WrittenCallable<'a>; 2],
+        alternatives: Box<[WrittenCallable<'a>; 2]>,
     },
 }
 
@@ -131,7 +131,7 @@ impl<'a> Resolver<'a, '_> {
                     binding.callable =
                         Callable::Uncertain("typescript.conditional-factory-target-unavailable/1");
                     binding.sources.extend(selector);
-                    for value in alternatives {
+                    for value in *alternatives {
                         binding.sources.insert(value.body);
                         binding.parents.insert(FactRef::Entity(value.entity.id));
                     }
@@ -143,7 +143,7 @@ impl<'a> Resolver<'a, '_> {
                 };
                 binding.sources.extend(selector);
                 binding.sources.insert(site);
-                let [no, yes] = alternatives;
+                let [no, yes] = *alternatives;
                 if selected { yes } else { no }
             }
         };
@@ -507,10 +507,10 @@ impl<'a> Resolver<'a, '_> {
                     self.frame.physical(declaration)?,
                     self.frame.physical(test)?,
                 ],
-                alternatives: [
+                alternatives: Box::new([
                     self.frame.written_callable(no, None)?,
                     self.frame.written_callable(yes, None)?,
-                ],
+                ]),
             })
         })())
     }

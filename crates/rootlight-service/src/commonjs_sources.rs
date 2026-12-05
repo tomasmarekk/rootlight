@@ -179,17 +179,30 @@ fn vitest_importer<'a>(
     Ok(None)
 }
 
+struct TypeScriptAuthorityInputs<'a> {
+    document: &'a NormalizedIrDocument,
+    files: &'a BTreeMap<&'a str, &'a FileRecord>,
+    files_by_id: &'a BTreeMap<FileId, &'a FileRecord>,
+    snapshots: &'a BTreeMap<FileId, &'a SourceSnapshot>,
+    packages: &'a BTreeMap<&'a str, Option<Package>>,
+    limits: &'a IrLimits,
+    cancellation: &'a Cancellation,
+}
+
 fn typescript_authorities(
-    document: &NormalizedIrDocument,
+    inputs: &TypeScriptAuthorityInputs<'_>,
     file: &FileRecord,
-    files: &BTreeMap<&str, &FileRecord>,
-    files_by_id: &BTreeMap<FileId, &FileRecord>,
-    snapshots: &BTreeMap<FileId, &SourceSnapshot>,
-    packages: &BTreeMap<&str, Option<Package>>,
     enclosing: Option<SymbolId>,
-    limits: &IrLimits,
-    cancellation: &Cancellation,
 ) -> Result<Option<Vec<SourceRef>>, FirstSliceError> {
+    let &TypeScriptAuthorityInputs {
+        document,
+        files,
+        files_by_id,
+        snapshots,
+        packages,
+        limits,
+        cancellation,
+    } = inputs;
     let Some(types_package) = package_for(&file.path, packages, |package| package.node_types)
     else {
         return Ok(None);
@@ -711,18 +724,16 @@ pub(super) fn bind(
         let enclosing = host_modules.get(&file.id).copied().flatten();
         let typescript = file.language == "typescript";
         let mut host_authorities = if typescript {
-            let Some(authorities) = typescript_authorities(
+            let inputs = TypeScriptAuthorityInputs {
                 document,
-                file,
-                &files,
-                &languages,
-                &snapshots,
-                &packages,
-                enclosing,
+                files: &files,
+                files_by_id: &languages,
+                snapshots: &snapshots,
+                packages: &packages,
                 limits,
                 cancellation,
-            )?
-            else {
+            };
+            let Some(authorities) = typescript_authorities(&inputs, file, enclosing)? else {
                 continue;
             };
             authorities

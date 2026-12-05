@@ -5,6 +5,11 @@ use rootlight_adapters::typescript_program::{
     TypeScriptProgramDefaultFunctionSite, TypeScriptProgramDirectImportedFunctionCall,
 };
 
+struct InstallationEvidence {
+    inputs: Vec<SourceRef>,
+    evidence: Vec<SourceRef>,
+}
+
 pub(in crate::typescript_programs::import_fields) fn boundaries<'a>(
     result: &'a TypeScriptProgramResult,
     review: &ReviewedVueCompilerExecution,
@@ -163,8 +168,10 @@ impl Roots<'_, '_> {
                 let Some(function) = provider.reference(row.target.declaration) else {
                     continue;
                 };
-                let Some((mut inputs, mut evidence)) =
-                    self.terminal_installation(row, calls, provider, &function, syntax, work)?
+                let Some(InstallationEvidence {
+                    mut inputs,
+                    mut evidence,
+                }) = self.terminal_installation(row, calls, provider, &function, syntax, work)?
                 else {
                     continue;
                 };
@@ -223,10 +230,13 @@ impl Roots<'_, '_> {
         function: &SourceRef,
         syntax: &mut prototype_fields::Syntax,
         work: &mut usize,
-    ) -> Result<Option<(Vec<SourceRef>, Vec<SourceRef>)>, FirstSliceError> {
+    ) -> Result<Option<InstallationEvidence>, FirstSliceError> {
         let mut found = self
             .factory(provider, function, syntax, work)?
-            .map(|witness| (vec![provider.full.clone()], witness));
+            .map(|evidence| InstallationEvidence {
+                inputs: vec![provider.full.clone()],
+                evidence,
+            });
         let body = row.target.body;
         for call in calls.iter().filter(|call| {
             call.source == row.target.path
@@ -248,7 +258,13 @@ impl Roots<'_, '_> {
             };
             if let Some(mut evidence) = self.factory(leaf, &declaration, syntax, work)? {
                 evidence.extend([inline, declaration]);
-                if found.replace((vec![leaf.full.clone()], evidence)).is_some() {
+                if found
+                    .replace(InstallationEvidence {
+                        inputs: vec![leaf.full.clone()],
+                        evidence,
+                    })
+                    .is_some()
+                {
                     return Ok(None);
                 }
             }
