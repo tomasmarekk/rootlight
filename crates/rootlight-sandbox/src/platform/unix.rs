@@ -657,8 +657,7 @@ pub(crate) fn enter_isolated_adapter_launcher(
     establish_linux_resource_limits(memory_bytes, cpu_seconds, descriptor_limit)?;
     setsid().map_err(|error| nix_error("create adapter process session", error))?;
     establish_linux_platform_isolation()?;
-    let never = enter_verified_adapter(&executable, adapter_arguments)?;
-    match never {}
+    enter_verified_adapter(&executable, adapter_arguments).map(|never| match never {})
 }
 
 #[cfg(target_os = "macos")]
@@ -704,10 +703,9 @@ fn enter_macos_resource_stage(
     // SETEXEC applies the fatal ledger without creating a descendant. The next
     // trusted stage enters Seatbelt in-process, completes the unlink protocol,
     // and returns directly into dispatch with both fork and exec still denied.
-    let never =
-        macos::replace_process_with_memory_limit(&executable, &sandbox_arguments, memory_bytes)
-            .map_err(|error| ProcessError::io("enter hard-limited Darwin adapter stage", error))?;
-    match never {}
+    macos::replace_process_with_memory_limit(&executable, &sandbox_arguments, memory_bytes)
+        .map(|never| match never {})
+        .map_err(|error| ProcessError::io("enter hard-limited Darwin adapter stage", error))
 }
 
 #[cfg(target_os = "macos")]
