@@ -4,9 +4,6 @@
 
 use super::*;
 
-#[path = "../../examples/reopen_query/paged_source.rs"]
-mod paged_source;
-
 #[test]
 fn xliff_routing_requires_content_and_preserves_configuration() {
     let service = FirstSliceService::new(1).unwrap();
@@ -108,33 +105,55 @@ fn original_xliff_sources_publish_markup_and_exact_bytes_after_reopen() {
             assert_eq!(file.language, "xml", "{path}");
             assert_eq!(file.content_hash, content_hash(bytes), "{path}");
             let budget = FirstSliceBudget::default();
-            let maximum_page_bytes = budget
-                .query()
-                .max_source_bytes()
-                .min(u64::try_from(budget.source().max_source_bytes).unwrap());
-            let plan = paged_source::SourcePagePlan::new(
-                file.evidence.source.clone().unwrap(),
-                maximum_page_bytes,
-            )
-            .unwrap();
-            let pages = paged_source::read_source_pages(&plan, |reference| {
-                let read = service.source_read_with_options_and_budget(
-                    receipt.generation,
-                    vec![reference.clone()],
-                    SourceReadOptions::new()
-                        .with_context_lines_before(0)
-                        .with_context_lines_after(0)
-                        .with_encoding(rootlight_source::SourceEncoding::Bytes),
-                    budget,
-                    &deadline(),
-                )?;
-                let range = usize::try_from(reference.span().start_byte()).unwrap()
-                    ..usize::try_from(reference.span().end_byte()).unwrap();
-                assert_eq!(read.data.chunks[0].bytes, bytes[range], "{path}");
-                Ok(read)
-            })
-            .unwrap();
-            assert_eq!(pages.page_count(), plan.page_count());
+            let maximum_page_bytes = usize::try_from(budget.query().max_source_bytes())
+                .unwrap()
+                .min(budget.source().max_source_bytes);
+            let full = file.evidence.source.as_ref().unwrap();
+            assert_eq!(full.span().file(), file.id);
+            assert_eq!(full.span().start_byte(), 0);
+            assert_eq!(full.span().end_byte(), u64::try_from(bytes.len()).unwrap());
+            let mut offset = 0;
+            for expected in bytes.chunks(maximum_page_bytes) {
+                let start_byte = u64::try_from(offset).unwrap();
+                offset += expected.len();
+                let end_byte = u64::try_from(offset).unwrap();
+                let reference = SourceRef::new(
+                    full.repository(),
+                    full.generation(),
+                    SourceSpan::new(file.id, start_byte, end_byte).unwrap(),
+                    full.content_hash(),
+                    None,
+                );
+                let read = service
+                    .source_read_with_options_and_budget(
+                        receipt.generation,
+                        vec![reference.clone()],
+                        SourceReadOptions::new()
+                            .with_context_lines_before(0)
+                            .with_context_lines_after(0)
+                            .with_encoding(rootlight_source::SourceEncoding::Bytes),
+                        budget,
+                        &deadline(),
+                    )
+                    .unwrap();
+                let [chunk] = read.data.chunks.as_slice() else {
+                    panic!("one exact source chunk per request");
+                };
+                assert!(read.data.execution.is_complete());
+                assert_eq!(read.data.generation, receipt.generation);
+                assert_eq!(read.usage.source_bytes, end_byte - start_byte);
+                assert_eq!(read.usage.results, 1);
+                assert_eq!(chunk.reference, reference);
+                assert_eq!((chunk.start_byte, chunk.end_byte), (start_byte, end_byte));
+                assert_eq!(chunk.content_hash, full.content_hash());
+                assert_eq!(chunk.encoding, rootlight_query::SourceChunkEncoding::Bytes);
+                assert!(chunk.start_line.is_none() && chunk.end_line.is_none());
+                assert_eq!(&chunk.path, path);
+                assert_eq!(chunk.language, file.language);
+                assert_eq!(chunk.generated, file.generated);
+                assert_eq!(chunk.bytes, expected, "{path}");
+            }
+            assert_eq!(offset, bytes.len());
             let root = doc
                 .entities
                 .iter()
