@@ -256,18 +256,18 @@ fn tools_list_payloads_match_all_profile_goldens_across_the_process_boundary() {
     let expected = [
         (
             ExposureProfile::Scout,
-            277_180,
-            "17ed95b5fa9ac1f10f684dea14bd5b6fcdab1ee2dad019018ab6d9942055947b",
+            345_114,
+            "a070275a0c23cc2d4ed02a20258bf5a5889875bdbaba58f1fc5ab0056999c171",
         ),
         (
             ExposureProfile::Analysis,
-            546_939,
-            "18b1695040e3c86e696f82076fb400374106bce4c4c71b6d1db206fa19a4cdce",
+            614_873,
+            "8812aedc7ce8cfb57e52061abeb521ecef17ff4bee4852bbf9347fd4c55ae70f",
         ),
         (
             ExposureProfile::Developer,
-            751_540,
-            "7e2c873331edcdb536f875255973ccb70aaeeb02b58f9b6583f42983ae8250ad",
+            819_474,
+            "7030f6024d0ab8370a3f97d63efc31a39dc96c963f4967d8a35ff2fb94fa2173",
         ),
     ];
     for (profile, expected_bytes, expected_hash) in expected {
@@ -396,7 +396,7 @@ fn scout_process_rejects_hidden_tool_invocation_after_profile_clamping() {
         }),
     );
     let listed = read_response(&mut output);
-    assert_eq!(listed["result"]["tools"].as_array().map(Vec::len), Some(7));
+    assert_eq!(listed["result"]["tools"].as_array().map(Vec::len), Some(9));
 
     write_message(
         &mut input,

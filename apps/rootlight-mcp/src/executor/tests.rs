@@ -14210,6 +14210,7 @@ enum AcceptedFieldOracle {
     CursorContinuation,
     SourceFindRuntime,
     SourceOccurrencesRuntime,
+    SourceEditorConfigRuntime,
 }
 
 #[derive(Debug)]
@@ -14573,6 +14574,11 @@ fn accepted_field_evidence() -> Vec<AcceptedFieldEvidence> {
         SourceOccurrencesRuntime,
         ["source", "roles", "budget"]
     );
+    group!(
+        SourceEditorConfig,
+        SourceEditorConfigRuntime,
+        ["source", "budget"]
+    );
     evidence
 }
 
@@ -14646,7 +14652,12 @@ fn accepted_schema_paths_have_effect_evidence() {
     );
     let accepted_snapshot = accepted
         .iter()
-        .filter(|(tool, _)| !matches!(*tool, "source.find" | "code.occurrences"))
+        .filter(|(tool, _)| {
+            !matches!(
+                *tool,
+                "source.find" | "code.occurrences" | "source.editorconfig"
+            )
+        })
         .map(|(tool, path)| format!("{tool}:{path}"))
         .collect::<Vec<_>>()
         .join("\n");
@@ -14697,6 +14708,7 @@ fn accepted_schema_paths_have_effect_evidence() {
         AcceptedFieldOracle::CursorContinuation,
         AcceptedFieldOracle::SourceFindRuntime,
         AcceptedFieldOracle::SourceOccurrencesRuntime,
+        AcceptedFieldOracle::SourceEditorConfigRuntime,
     ]
     .map(|oracle| {
         categorized
@@ -14705,7 +14717,7 @@ fn accepted_schema_paths_have_effect_evidence() {
             .count()
     });
     println!(
-        "accepted_paths={} normalized_delta={} budget_runtime={} structured_variant={} structured_query_ast={} default_equivalent={} explain_plan={} output_selection={} context_runtime={} batch_runtime={} local_timeout={} fixed_discriminator={} cursor_continuation={} source_find_runtime={} source_occurrences_runtime={}",
+        "accepted_paths={} normalized_delta={} budget_runtime={} structured_variant={} structured_query_ast={} default_equivalent={} explain_plan={} output_selection={} context_runtime={} batch_runtime={} local_timeout={} fixed_discriminator={} cursor_continuation={} source_find_runtime={} source_occurrences_runtime={} source_editorconfig_runtime={}",
         categorized.len(),
         counts[0],
         counts[1],
@@ -14721,12 +14733,13 @@ fn accepted_schema_paths_have_effect_evidence() {
         counts[11],
         counts[12],
         counts[13],
+        counts[14],
     );
     assert_eq!(
         counts,
-        [221, 105, 4, 69, 29, 16, 5, 23, 25, 1, 0, 4, 13, 21]
+        [221, 105, 4, 69, 29, 16, 5, 23, 25, 1, 0, 4, 13, 21, 19]
     );
-    assert_eq!(categorized.len(), 536);
+    assert_eq!(categorized.len(), 555);
     let occurrence_paths: Vec<_> = categorized
         .iter()
         .filter(|(tool, _, _)| *tool == "code.occurrences")
@@ -14748,6 +14761,38 @@ fn accepted_schema_paths_have_effect_evidence() {
             "budget.timeout_ms",
             "roles",
             "roles[]",
+            "source",
+            "source.content_hash",
+            "source.generation",
+            "source.line_hint",
+            "source.line_hint.end_line",
+            "source.line_hint.start_line",
+            "source.repository",
+            "source.span",
+            "source.span.end_byte",
+            "source.span.file",
+            "source.span.start_byte",
+        ]
+    );
+    let editorconfig_paths: Vec<_> = categorized
+        .iter()
+        .filter(|(tool, _, _)| *tool == "source.editorconfig")
+        .map(|(_, path, oracle)| {
+            assert_eq!(*oracle, AcceptedFieldOracle::SourceEditorConfigRuntime);
+            *path
+        })
+        .collect();
+    assert_eq!(
+        editorconfig_paths,
+        [
+            "budget",
+            "budget.max_depth",
+            "budget.max_paths",
+            "budget.max_results",
+            "budget.max_source_bytes",
+            "budget.max_tokens",
+            "budget.max_traversal_facts",
+            "budget.timeout_ms",
             "source",
             "source.content_hash",
             "source.generation",

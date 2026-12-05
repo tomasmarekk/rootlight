@@ -5261,7 +5261,7 @@ mod tests {
             exclusions.is_empty(),
             "review any new generated-rule exclusion: {exclusions:?}"
         );
-        assert_eq!((declared, covered, exclusions.len()), (48, 48, 0));
+        assert_eq!((declared, covered, exclusions.len()), (49, 49, 0));
     }
 
     #[tokio::test]

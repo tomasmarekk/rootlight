@@ -1822,7 +1822,7 @@ mod tests {
         assert!(matches!(
             validate_examples(tools),
             Err(CompatibilityError::FixtureContract(message))
-                if message.contains("expected 21")
+                if message == "success examples contain 21 tools, expected 22"
         ));
     }
 

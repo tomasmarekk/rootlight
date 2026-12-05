@@ -26,6 +26,8 @@ const SCOUT_TOOLS: &[&str] = &[
     "source.read",
     "query.batch",
     "source.find",
+    "code.occurrences",
+    "source.editorconfig",
 ];
 
 const ANALYSIS_TOOLS: &[&str] = &[
@@ -43,6 +45,8 @@ const ANALYSIS_TOOLS: &[&str] = &[
     "source.read",
     "query.batch",
     "source.find",
+    "code.occurrences",
+    "source.editorconfig",
 ];
 
 const DEVELOPER_TOOLS: &[&str] = &[
@@ -66,6 +70,8 @@ const DEVELOPER_TOOLS: &[&str] = &[
     "query.advanced",
     "query.batch",
     "source.find",
+    "code.occurrences",
+    "source.editorconfig",
 ];
 
 #[test]
