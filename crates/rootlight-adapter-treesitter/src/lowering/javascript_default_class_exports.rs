@@ -123,13 +123,15 @@ impl Targets {
             let Some(span) = extent(fact.span()) else {
                 return Ok(output);
             };
-            geometry
-                .try_reserve(1)
-                .map_err(|_| SinkError::AllocationFailed)?;
-            geometry
-                .entry((fact.kind(), span))
-                .and_modify(|old| *old = None)
-                .or_insert(Some(fact));
+            if !crate::ecmascript_value_loads::javascript_value_read_metadata(fact) {
+                geometry
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                geometry
+                    .entry((fact.kind(), span))
+                    .and_modify(|old| *old = None)
+                    .or_insert(Some(fact));
+            }
             if fact.kind() == SyntaxFactKind::Occurrence
                 && fact.syntax_kind().as_str().ends_with(".definition")
                 && let Some(parent) = fact.parent()

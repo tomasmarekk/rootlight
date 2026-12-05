@@ -3,7 +3,7 @@ use crate::{
     GrammarFamily,
     query_pack::{QueryCandidate, StructuralRole},
 };
-use rootlight_adapter_sdk::{AdapterError, SinkError};
+use rootlight_adapter_sdk::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind};
 use rootlight_cancel::Cancellation;
 use rootlight_ir::OccurrenceRole;
 use tree_sitter::Node;
@@ -239,6 +239,20 @@ pub(crate) fn labels(label: &str) -> Option<Effect> {
         role,
         lexical: target == Target::Identifier,
     })
+}
+
+/// Identifies value-load records that can share a span with a lexical certificate.
+pub(crate) fn javascript_value_read_metadata(fact: &SyntaxFact) -> bool {
+    matches!(
+        (fact.kind(), fact.syntax_kind().as_str()),
+        (
+            SyntaxFactKind::Occurrence,
+            "javascript.value_load_identifier.reference"
+        ) | (
+            SyntaxFactKind::Signature,
+            "javascript.value_consumption.signature"
+        )
+    )
 }
 
 pub(crate) fn capture(

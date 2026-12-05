@@ -157,10 +157,12 @@ impl Targets {
             let Some(span) = geometry(fact.span()) else {
                 return Ok(output);
             };
-            spans
-                .try_reserve(1)
-                .map_err(|_| SinkError::AllocationFailed)?;
-            unique(&mut spans, (fact.kind(), span), fact);
+            if !crate::ecmascript_value_loads::javascript_value_read_metadata(fact) {
+                spans
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                unique(&mut spans, (fact.kind(), span), fact);
+            }
             if fact.kind() == SyntaxFactKind::Occurrence
                 && fact.syntax_kind().as_str().ends_with(".definition")
                 && let Some(parent) = fact.parent()

@@ -102,6 +102,7 @@ fn read<'document>(
         .iter()
         .filter(|site| {
             site.role == OccurrenceRole::Read
+                && site.syntax_kind == "javascript.method_var_read.read"
                 && site.source.span().start_byte() == span.0
                 && site.source.span().end_byte() == span.1
         })
@@ -389,7 +390,7 @@ fn actual_raw_native_owner_and_target_witness_tampering_cannot_donate_read_autho
             fact.kind() == SyntaxFactKind::Occurrence
                 && fact.span().start_byte() == 511
                 && fact.span().end_byte() == 518
-                && fact.syntax_kind().as_str().ends_with(".reference")
+                && fact.syntax_kind().as_str() == "javascript.method_var.reference"
         })
         .collect();
     assert_eq!(selected.len(), 1);

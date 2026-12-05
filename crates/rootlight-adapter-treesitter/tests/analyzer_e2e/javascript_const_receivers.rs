@@ -118,7 +118,8 @@ fn assert_binding(
         document
             .occurrences
             .iter()
-            .all(|site| site.role != OccurrenceRole::Read)
+            .all(|site| site.role != OccurrenceRole::Read
+                || site.syntax_kind.starts_with("javascript.value_load_"))
     );
     assert!(
         document

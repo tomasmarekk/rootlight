@@ -34,7 +34,10 @@ fn observed(source: &str, force_certificate: bool) -> (AnalysisOutput, (u64, u64
             fact.kind() == SyntaxFactKind::Occurrence
                 && fact.span().start_byte() == span.0
                 && fact.span().end_byte() == span.1
-                && fact.syntax_kind().as_str().ends_with(".reference")
+                && matches!(
+                    fact.syntax_kind().as_str(),
+                    "javascript.identifier.reference" | "javascript.method_var.reference"
+                )
         })
         .map(|(index, _)| index)
         .collect();

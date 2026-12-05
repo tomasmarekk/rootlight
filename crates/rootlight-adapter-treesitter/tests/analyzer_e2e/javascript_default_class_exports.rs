@@ -106,7 +106,9 @@ fn bound(
         other.source.span().start_byte(),
         other.source.span().end_byte()
     ) != reference
-        || !matches!(other.role, OccurrenceRole::Read | OccurrenceRole::CallSite)));
+        || !matches!(other.role, OccurrenceRole::Read | OccurrenceRole::CallSite)
+        || (other.role == OccurrenceRole::Read
+            && other.syntax_kind == "javascript.value_load_identifier.reference")));
 }
 
 fn unbound(document: &NormalizedIrDocument, span: (u64, u64)) {
@@ -275,6 +277,11 @@ fn actual_native_class_name_root_and_export_witness_tampering_refuses_binding() 
                 fact.kind() == kind
                     && fact.span().start_byte() == start
                     && fact.span().end_byte() == end
+                    && !matches!(
+                        fact.syntax_kind().as_str(),
+                        "javascript.value_load_identifier.reference"
+                            | "javascript.value_consumption.signature"
+                    )
             })
             .collect();
         assert_eq!(witnesses.len(), 1);
@@ -391,7 +398,7 @@ fn forced_certificate_labels_cannot_adopt_an_unsupported_current_module() {
             if fact.kind() == SyntaxFactKind::Occurrence
                 && fact.span().start_byte() == start
                 && fact.span().end_byte() == start + 4
-                && fact.syntax_kind().as_str().ends_with(".reference")
+                && fact.syntax_kind().as_str() == "javascript.identifier.reference"
             {
                 *fact = SyntaxFact::new(
                     fact.local_id(),

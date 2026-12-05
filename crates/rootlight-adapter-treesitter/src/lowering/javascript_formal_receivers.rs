@@ -238,13 +238,15 @@ impl Targets {
             if ids.insert(fact.local_id(), fact).is_some() {
                 return Ok(output);
             }
-            shapes
-                .try_reserve(1)
-                .map_err(|_| SinkError::AllocationFailed)?;
-            shapes
-                .entry((fact.kind(), fact.span()))
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(fact));
+            if !crate::ecmascript_value_loads::javascript_value_read_metadata(fact) {
+                shapes
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                shapes
+                    .entry((fact.kind(), fact.span()))
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(fact));
+            }
             has_reference |= candidate(fact);
         }
         if !has_reference {

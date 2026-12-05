@@ -51,7 +51,7 @@ fn javascript_plain_formal_receivers_resolve_only_their_own_lexical_binding() {
         let function = document
             .entities
             .iter()
-            .find(|entity| entity.canonical_name == owner)
+            .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == owner)
             .unwrap();
         let parameter = document
             .entities
@@ -61,7 +61,7 @@ fn javascript_plain_formal_receivers_resolve_only_their_own_lexical_binding() {
                     && entity.canonical_name == name
                     && entity.container == Some(rootlight_ir::ContainerRef::Entity(function.id))
             })
-            .unwrap();
+            .unwrap_or_else(|| panic!("expected parameter {name:?} owned by {owner:?}"));
         assert_eq!(
             parameter.container,
             Some(rootlight_ir::ContainerRef::Entity(function.id))
