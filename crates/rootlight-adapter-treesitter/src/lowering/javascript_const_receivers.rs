@@ -960,7 +960,10 @@ impl Targets {
                     && !metadata(fact)
                     && !matches!(
                         fact.syntax_kind().as_str(),
-                        OBJECT_SHAPE | EFFECT | MEMBER_EFFECT
+                        OBJECT_SHAPE
+                            | EFFECT
+                            | MEMBER_EFFECT
+                            | "javascript.value_consumption.signature"
                     ))
                 || fact.kind() == SyntaxFactKind::ErrorRecovery
                 || ids.insert(fact.local_id(), fact).is_some()
@@ -1366,7 +1369,24 @@ impl Targets {
             else {
                 return Ok(Self::empty(source));
             };
-            if role_counts.get(&(SyntaxFactKind::Occurrence, reference.span())) != Some(&1)
+            // The value-load path may independently record the same identifier read.
+            // Its roles do not carry const-receiver authority.
+            let has_value_read = lookup(
+                SyntaxFactKind::Occurrence,
+                "javascript.value_load_identifier.reference",
+                &receiver.name,
+            )
+            .is_some();
+            let has_read_reference = has_value_read
+                && lookup(
+                    SyntaxFactKind::Occurrence,
+                    "javascript.identifier.reference",
+                    &receiver.name,
+                )
+                .is_some();
+            let expected_reads = 1 + usize::from(has_value_read) + usize::from(has_read_reference);
+            if role_counts.get(&(SyntaxFactKind::Occurrence, reference.span()))
+                != Some(&expected_reads)
                 || role_counts.get(&(SyntaxFactKind::Declaration, declaration.span())) != Some(&1)
                 || role_counts.get(&(SyntaxFactKind::Occurrence, definition.span())) != Some(&1)
                 || !direct(reference, module)

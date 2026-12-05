@@ -3325,9 +3325,10 @@ fn remove_shadowed_candidates(
     while let Some(first) = candidates.get(group_start).copied() {
         cancellation.check()?;
         let mut group_end = group_start;
-        let mut has_definition = false;
-        let mut has_shorthand_definition = false;
-        let mut has_lexical_value = false;
+        let mut javascript_shorthand = false;
+        let mut typescript_shorthand = false;
+        let mut javascript_load = false;
+        let mut typescript_load = false;
         let mut has_other_definition = false;
         let mut has_documentation = false;
         while let Some(candidate) = candidates.get(group_end) {
@@ -3337,34 +3338,28 @@ fn remove_shadowed_candidates(
             if group_end.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
                 cancellation.check()?;
             }
-            has_lexical_value |= candidate.role == StructuralRole::Reference
-                && matches!(
-                    candidate.syntax,
-                    "javascript.value_load_identifier" | "typescript.value_load_identifier"
-                );
-            has_definition |= matches!(
-                candidate.role,
-                StructuralRole::Definition | StructuralRole::DefinitionPart
-            );
-            if matches!(
-                candidate.role,
-                StructuralRole::Definition | StructuralRole::DefinitionPart
-            ) {
-                if candidate.role == StructuralRole::Definition
-                    && matches!(
-                        candidate.syntax,
-                        "typescript.source_object_shorthand_field"
-                            | "javascript.source_object_shorthand_field"
-                    )
-                {
-                    has_shorthand_definition = true;
-                } else {
+            match (candidate.role, candidate.syntax) {
+                (StructuralRole::Reference, "javascript.value_load_identifier") => {
+                    javascript_load = true
+                }
+                (StructuralRole::Reference, "typescript.value_load_identifier") => {
+                    typescript_load = true
+                }
+                (StructuralRole::Definition, "javascript.source_object_shorthand_field") => {
+                    javascript_shorthand = true;
+                }
+                (StructuralRole::Definition, "typescript.source_object_shorthand_field") => {
+                    typescript_shorthand = true;
+                }
+                (StructuralRole::Definition | StructuralRole::DefinitionPart, _) => {
                     has_other_definition = true;
                 }
+                _ => {}
             }
             has_documentation |= candidate.role == StructuralRole::Documentation;
             group_end += 1;
         }
+        let has_definition = javascript_shorthand || typescript_shorthand || has_other_definition;
         for read in group_start..group_end {
             if read.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
                 cancellation.check()?;
@@ -3372,14 +3367,19 @@ fn remove_shadowed_candidates(
             let candidate = *candidates
                 .get(read)
                 .ok_or_else(|| provider_failure("query-shadow-invariant"))?;
+            let keeps_lexical_reference = match candidate.syntax {
+                "javascript.identifier" => {
+                    javascript_load || javascript_shorthand && !has_other_definition
+                }
+                "typescript.identifier" => {
+                    typescript_load || typescript_shorthand && !has_other_definition
+                }
+                _ => false,
+            };
             if !(has_definition
                 && candidate.role == StructuralRole::Reference
                 && crate::ecmascript_value_loads::labels(candidate.syntax).is_none()
-                && !((has_lexical_value || has_shorthand_definition && !has_other_definition)
-                    && matches!(
-                        candidate.syntax,
-                        "typescript.identifier" | "javascript.identifier"
-                    ))
+                && !keeps_lexical_reference
                 && !matches!(
                     candidate.syntax,
                     "nix.inherited_name"
@@ -6208,7 +6208,7 @@ mod tests {
     }
 
     #[test]
-    fn source_shorthand_definition_keeps_only_its_independent_typescript_read() {
+    fn source_shorthand_definition_keeps_only_its_own_lexical_read() {
         for (definition, reference, ordinary_peer, expected_reads) in [
             (
                 "typescript.source_object_shorthand_field",
@@ -6221,6 +6221,12 @@ mod tests {
                 "javascript.identifier",
                 false,
                 0,
+            ),
+            (
+                "javascript.source_object_shorthand_field",
+                "javascript.identifier",
+                false,
+                1,
             ),
             (
                 "typescript.source_object_field.property_identifier",
