@@ -7764,7 +7764,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
             byte_length: 685,
             crlf: 26,
             alias: "AsyncComponentResolveResult",
-            full: (64, 146),
+            full: (64, 132),
             name: (69, 96),
             local: false,
             parameter: Some(((97, 110), (97, 98))),

@@ -1454,12 +1454,12 @@ fn unavailable_metadata_reservation_preserves_strict_original_pipeline() {
 
 #[test]
 fn aggregate_omission_withholds_a_generic_competing_declaration() {
-    fn measured_typescript(
+    fn measured_javascript(
         service: &FirstSliceService,
         path: &str,
         bytes: Vec<u8>,
     ) -> NormalizedIrDocument {
-        let repository = derive_repository(b"aggregate-typescript-measurement").id();
+        let repository = derive_repository(b"aggregate-javascript-measurement").id();
         let generation = GenerationId::from_bytes([97; 20]);
         let path = RelativePath::parse(Path::new(path)).unwrap();
         let file = derive_file(FileIdentity {
@@ -1475,15 +1475,15 @@ fn aggregate_omission_withholds_a_generic_competing_declaration() {
             generation,
             &snapshot,
             false,
-            "typescript",
+            "javascript",
             "utf-8",
             &service.analysis_limits,
         )
         .unwrap();
-        let artifact = service.analyzers["typescript"]
+        let artifact = service.analyzers["javascript"]
             .prepare_artifact(&request, &deadline())
             .unwrap();
-        service.analyzers["typescript"]
+        service.analyzers["javascript"]
             .analyze_prepared_artifact(
                 &request,
                 &artifact,
@@ -1499,11 +1499,11 @@ fn aggregate_omission_withholds_a_generic_competing_declaration() {
     let root = durable_test_tempdir();
     let target = b"function selectTarget() {}\n";
     let caller = b"function invoke() { selectTarget(); }\n";
-    fs::write(root.path().join("a_target.ts"), target).unwrap();
-    fs::write(root.path().join("b_caller.ts"), caller).unwrap();
+    fs::write(root.path().join("a_target.js"), target).unwrap();
+    fs::write(root.path().join("b_caller.js"), caller).unwrap();
     let mut service = FirstSliceService::new_durable(4, paths.state_dir(), &deadline()).unwrap();
     let first = service.index_repository(root.path(), &deadline()).unwrap();
-    let caller_file = assert_exact(&service, &first, "b_caller.ts", caller)
+    let caller_file = assert_exact(&service, &first, "b_caller.js", caller)
         .span()
         .file();
     let snapshot = service
@@ -1529,7 +1529,7 @@ fn aggregate_omission_withholds_a_generic_competing_declaration() {
     for index in 0..64 {
         missing.extend_from_slice(format!("function padding{index}() {{}}\n").as_bytes());
     }
-    let fragment = measured_typescript(&service, "m_competing.ts", missing.clone());
+    let fragment = measured_javascript(&service, "m_competing.js", missing.clone());
     let mut limits = service.analysis_limits.ir().clone();
     limits.max_entities = fragment.entities.len();
     assert!(snapshot.document().entities.len() < limits.max_entities);
@@ -1537,11 +1537,11 @@ fn aggregate_omission_withholds_a_generic_competing_declaration() {
     IrDocumentUsage::measure(&fragment, &limits).unwrap();
     drop(snapshot);
     replace_service_ir_limits(&mut service, limits);
-    fs::write(root.path().join("m_competing.ts"), &missing).unwrap();
+    fs::write(root.path().join("m_competing.js"), &missing).unwrap();
     let second = service.index_repository(root.path(), &deadline()).unwrap();
-    let missing_source = assert_exact(&service, &second, "m_competing.ts", &missing);
-    assert_exact(&service, &second, "a_target.ts", target);
-    assert_exact(&service, &second, "b_caller.ts", caller);
+    let missing_source = assert_exact(&service, &second, "m_competing.js", &missing);
+    assert_exact(&service, &second, "a_target.js", target);
+    assert_exact(&service, &second, "b_caller.js", caller);
     let snapshot = service
         .loaded_generation_snapshot(second.generation)
         .unwrap();

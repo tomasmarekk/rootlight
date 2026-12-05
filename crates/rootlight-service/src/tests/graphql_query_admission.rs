@@ -513,6 +513,11 @@ fn preceding_unknown_cache_is_reparsed_with_current_native_language_policy() {
             b"rootlight.first-slice.language-disposition/15",
             SOURCE_FILE_FALLBACK_PROVIDER_SEED,
             container_sources::REVISION,
+            commonjs_sources::REVISION,
+            html_script_sources::REVISION,
+            typescript_star_exports::REVISION,
+            typescript_value_bindings::REVISION,
+            ecmascript_argument_calls::REVISION,
         ])
         .unwrap();
         assert_eq!(first_slice_provider_set_hash().unwrap(), expected);

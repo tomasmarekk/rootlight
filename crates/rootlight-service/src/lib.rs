@@ -49766,7 +49766,7 @@ mod tests {
                     0,
                     &deadline(),
                 )
-                .expect("both contexts locate");
+                .expect("each written style rule locates its declaration");
             assert!(!located.data.truncated);
             let symbols = located
                 .data
@@ -49774,7 +49774,7 @@ mod tests {
                 .iter()
                 .filter_map(|hit| hit.symbol)
                 .collect::<BTreeSet<_>>();
-            assert_eq!(symbols.len(), 2);
+            assert_eq!(symbols.len(), 4);
             if let Some(previous) = &initial_symbols {
                 assert_eq!(previous, &symbols);
             } else {
@@ -49784,7 +49784,7 @@ mod tests {
             for symbol in symbols {
                 let explained = restored
                     .symbol_explain(receipt.generation, symbol, &deadline())
-                    .expect("context group explains");
+                    .expect("declaration owner explains");
                 assert!(!explained.data.truncated);
                 let definitions = explained
                     .data
@@ -49795,7 +49795,7 @@ mod tests {
                             && occurrence.target == OccurrenceTarget::Resolved { symbol }
                     })
                     .collect::<Vec<_>>();
-                assert_eq!(definitions.len(), 2);
+                assert_eq!(definitions.len(), 1);
                 for definition in definitions {
                     assert_eq!(definition.source.generation(), receipt.generation);
                     assert_eq!(definition.syntactic_text_hash, content_hash(b"--accent"));
@@ -63963,9 +63963,11 @@ mod tests {
         let receipt = {
             let mut service = FirstSliceService::new_durable(2, paths.state_dir(), &cancellation)
                 .expect("durable service initializes");
-            let receipt = service
-                .index_rust_fixture(fixture.path(), &cancellation)
-                .expect("durable generation publishes");
+            let receipt = with_files_only_manifest_fixture(|| {
+                service
+                    .index_rust_fixture(fixture.path(), &cancellation)
+                    .expect("durable generation publishes")
+            });
             let generation_directory = paths
                 .state_dir()
                 .join("first-slice/repositories")
@@ -64015,6 +64017,7 @@ mod tests {
                 .expect("generation manifest is valid JSON");
         assert_eq!(manifest["version"], 5);
         assert!(manifest.get("source_authority").is_some());
+        assert!(manifest.get("editorconfig_evidence").is_none());
         manifest["version"] = serde_json::json!(1);
         // A real legacy inline manifest predates compact source authority.
         manifest
