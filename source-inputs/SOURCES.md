@@ -55,6 +55,11 @@ default still requires every expanded member to be tracked. `prepare-offline.sh`
 selects the explicit archive-derived option before the strict restored-source
 gate; no acquisition, dependency resolution, or build occurs during preparation.
 
+Run `python -B scripts/restore_cargo_published_locks.py` before invoking Cargo in
+a fresh Git checkout. CI runs the same command. It restores only the two reviewed
+published lockfiles ignored by their own upstream rules, after verifying the
+versioned archives against the locked digests and the Cargo checksum manifests.
+
 ## Advisory data
 
 `advisory-databases/` retains a reviewed crates.io OSV data snapshot and its

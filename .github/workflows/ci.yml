@@ -32,6 +32,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Restore exact Rust build inputs
@@ -367,6 +369,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install MSRV
         run: |
           rustup toolchain install 1.90.0 --profile minimal --component clippy,rustfmt
@@ -400,6 +404,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install current stable Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy
@@ -439,6 +445,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         shell: bash
         run: rustup show active-toolchain
@@ -513,6 +521,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         shell: bash
         run: rustup show active-toolchain
@@ -549,6 +559,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         shell: bash
         run: rustup show active-toolchain
@@ -606,6 +618,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         shell: bash
         run: rustup show active-toolchain
@@ -684,6 +698,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Download cross-platform durability results
@@ -742,6 +758,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Exercise incident controls twice
@@ -775,6 +793,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Acquire immutable datasets twice
@@ -814,6 +834,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Install checksum-verified policy tools
@@ -925,6 +947,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Install checksum-verified cargo-geiger
@@ -963,6 +987,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Install checksum-verified cargo-geiger
@@ -1065,6 +1091,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Generate deterministic parser fallback envelope
@@ -1156,6 +1184,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Generate deterministic in-process semantic holdout
@@ -1362,6 +1392,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Generate and independently reproduce candidate-bound measurements
@@ -1600,6 +1632,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Verify bounded fallback contracts
@@ -1776,6 +1810,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         shell: bash
         run: rustup show active-toolchain
@@ -1883,6 +1919,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Build real process boundaries
@@ -1990,6 +2028,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Build release semantic process boundaries
@@ -2289,6 +2329,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Install pinned Rust
         shell: bash
         run: rustup show active-toolchain

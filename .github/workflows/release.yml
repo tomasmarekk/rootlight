@@ -72,6 +72,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
       - name: Resolve the next immutable release identity
         id: plan
         env:
