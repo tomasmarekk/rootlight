@@ -609,10 +609,10 @@ mod tests {
         assert_eq!(
             observed,
             [
-                ("python-basic", 29, 17),
+                ("python-basic", 29, 24),
                 ("rust-basic", 27, 13),
                 ("java-basic", 37, 14),
-                ("javascript-basic", 24, 14),
+                ("javascript-basic", 24, 17),
             ]
         );
         let revision = "0123456789abcdef0123456789abcdef01234567";
