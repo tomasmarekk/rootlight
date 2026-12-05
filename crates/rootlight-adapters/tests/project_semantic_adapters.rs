@@ -10671,12 +10671,19 @@ fn javascript_bound_constructor_keeps_its_project_declaration_identity() {
     );
     let output = analyze_with_real_parser(&fixture);
     let document = output.document();
+    let start = u64::try_from(source.find("function(n)").unwrap()).unwrap();
     let written = document
         .entities
         .iter()
-        .find(|entity| entity.canonical_name == "<anonymous>")
+        .find(|entity| {
+            entity.canonical_name == "<anonymous>"
+                && entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span().start_byte() == start)
+        })
         .unwrap();
-    let start = source.find("function(n)").unwrap() as u64;
     assert!(document.occurrences.iter().any(|site| {
         site.role == OccurrenceRole::Definition
             && site.source.span().start_byte() == start

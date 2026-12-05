@@ -1486,6 +1486,7 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
         structural_entity_kind(fact).is_some()
             || is_definition_fact(fact)
             || is_symbol_signature_fact(fact)
+            || is_ecmascript_callable_metadata(fact)
             || (has_doctest_scope
                 && fact.kind() == SyntaxFactKind::Signature
                 && matches!(
@@ -3710,15 +3711,19 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         .range(..=declaration.span().start_byte())
                         .next_back()
                         .is_some_and(|(_, import)| contains_span(*import, declaration.span()));
-                let anonymous =
+                let immediate_function = is_ecmascript
+                    && declaration.syntax_kind().as_str()
+                        == "ecmascript.immediate_function.declaration";
+                let rust_anonymous =
                     declaration.syntax_kind().as_str() == "rust.anonymous_function.declaration";
+                let anonymous = rust_anonymous || immediate_function;
                 let doctest_namespace =
                     declaration.syntax_kind().as_str() == "python.doctest_namespace.declaration";
                 let javascript_bound_constructor = self.analyzer.language
                     == SemanticProjectLanguage::JavaScript
                     && declaration.syntax_kind().as_str()
                         == "javascript.bound_constructor_function.declaration";
-                if (rust_local || anonymous)
+                if (rust_local || rust_anonymous)
                     && let Some(bindings) = &rust_bindings
                 {
                     parent_declaration = bindings.declaration_owner(declaration.local_id());
@@ -4134,7 +4139,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     }
                     let definition = definition_captures
                         .get(&declaration.local_id())
-                        .and_then(|captures| select_unique_syntax_fact(captures));
+                        .and_then(|captures| select_unique_syntax_fact(captures))
+                        .filter(|_| !immediate_function);
                     if definition.is_none() && !anonymous && !doctest_namespace {
                         break 'draft None;
                     }
@@ -4318,6 +4324,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         ))
                     } else if is_ecmascript
                         && (kind == EntityKind::Variable
+                            || immediate_function
                             || (kind == EntityKind::Field
                                 && definition.is_some_and(|name| {
                                     name.syntax_kind().as_str()
@@ -4356,7 +4363,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             self.request.limits().ir().max_string_bytes,
                         )
                         .ok_or_else(|| provider_failure("project-computed-method-signature"))?
-                    } else if supports_symbol_signature(kind) && !anonymous {
+                    } else if supports_symbol_signature(kind) && !rust_anonymous {
                         signature_captures
                             .get(&declaration.local_id())
                             .and_then(|captures| select_unique_syntax_fact(captures))
@@ -4698,6 +4705,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     }
                     if self.analyzer.language == SemanticProjectLanguage::TypeScript
                         || draft.jsx_written_site
+                        || immediate_function
                     {
                         // Native lowering consumes the lexical discriminator at each
                         // materialized declaration. Reusing it below the retained
@@ -11706,18 +11714,35 @@ fn typescript_parameter_intersection_annotation(
         .then_some(true))
 }
 
+fn is_ecmascript_callable_metadata(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && matches!(
+            fact.syntax_kind().as_str(),
+            "ecmascript.immediate_callee_operand.signature"
+                | "ecmascript.argument_callback.signature"
+                | "typescript.runtime_callback.signature"
+                | "typescript.const_callable_owner.signature"
+                | "typescript.returned_callable_owner.signature"
+                | "typescript.assigned_callable_owner.signature"
+                | "typescript.array_callable_owner.signature"
+                | "typescript.argument_callable_owner.signature"
+        )
+}
+
 fn is_symbol_signature_fact(fact: &SyntaxFact) -> bool {
-    if matches!(
-        fact.syntax_kind().as_str(),
-        "typescript.computed_method_body.signature"
-            | "typescript.computed_method_evaluation.signature"
-            | "typescript.value_consumption.signature"
-            | "javascript.value_consumption.signature"
-            | "typescript.dynamic_with.signature"
-            | "javascript.dynamic_with.signature"
-            | PARAMETER_PROPERTY_SIGNATURE
-            | STATIC_CLASS_FIELD_SIGNATURE
-    ) {
+    if is_ecmascript_callable_metadata(fact)
+        || matches!(
+            fact.syntax_kind().as_str(),
+            "typescript.computed_method_body.signature"
+                | "typescript.computed_method_evaluation.signature"
+                | "typescript.value_consumption.signature"
+                | "javascript.value_consumption.signature"
+                | "typescript.dynamic_with.signature"
+                | "javascript.dynamic_with.signature"
+                | PARAMETER_PROPERTY_SIGNATURE
+                | STATIC_CLASS_FIELD_SIGNATURE
+        )
+    {
         return false;
     }
     if fact.syntax_kind().as_str().starts_with("lean.") {
