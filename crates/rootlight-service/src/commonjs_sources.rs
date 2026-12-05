@@ -885,6 +885,7 @@ mod tests {
     use rootlight_runtime::RuntimePaths;
 
     use super::*;
+    use crate::tests::durable_test_tempdir;
 
     #[test]
     fn writes_node_path_reference_only_in_the_declared_typescript_test_context() {
@@ -1034,7 +1035,7 @@ mod tests {
             "const d = require('./absent');\r\n",
             "const e = require.resolve('./data.json');\r\n",
         );
-        let project = tempfile::tempdir().unwrap();
+        let project = durable_test_tempdir();
         let root = project.path();
         let package = root.join("package.json");
         fs::create_dir(root.join("nested")).unwrap();
@@ -1059,7 +1060,7 @@ mod tests {
             "require = custom; const entry = require('./code');\n",
         )
         .unwrap();
-        let state = tempfile::tempdir().unwrap();
+        let state = durable_test_tempdir();
         let paths =
             RuntimePaths::new(state.path().join("state"), state.path().join("runtime")).unwrap();
         paths.prepare_owner().unwrap();
