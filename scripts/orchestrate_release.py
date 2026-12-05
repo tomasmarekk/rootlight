@@ -39,6 +39,8 @@ def parse_args(arguments: list[str]) -> argparse.Namespace:
 
 
 def main(arguments: list[str]) -> int:
+    if arguments[:1] == ["verify-candidate"]:
+        return verify_candidate(arguments[1:])
     options = parse_args(arguments)
     try:
         result = orchestrate(
@@ -48,6 +50,29 @@ def main(arguments: list[str]) -> int:
             request_id=options.request_id,
         )
         write_json_new(options.output, result)
+    except (OSError, ReleaseGateError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def verify_candidate(arguments: list[str]) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source-revision", required=True)
+    parser.add_argument("--release-version", required=True)
+    parser.add_argument("--ci-run-id", required=True)
+    parser.add_argument("--ci-run-attempt", required=True)
+    options = parser.parse_args(arguments)
+    try:
+        repository = os.environ.get("GITHUB_REPOSITORY", "")
+        validate_inputs(repository, options.source_revision, options.release_version, "candidate")
+        ci_run_id = validated_run_id(options.ci_run_id)
+        ci_attempt = validated_run_id(options.ci_run_attempt)
+        ci_run = gh_json(f"/repos/{repository}/actions/runs/{ci_run_id}")
+        if ci_run.get("id") != ci_run_id or ci_run.get("run_attempt") != ci_attempt:
+            raise ReleaseGateError("required CI run or attempt differs from the candidate input")
+        require_ci(repository, options.source_revision, ci_run)
+        require_codeql(repository, options.source_revision)
     except (OSError, ReleaseGateError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -68,14 +93,8 @@ def orchestrate(
     )
     if ci_run is None:
         raise ReleaseGateError("no successful exact-revision CI run is available")
-    require_run(
-        repository,
-        ci_run,
-        source_revision=source_revision,
-        workflow_path=".github/workflows/ci.yml",
-        aggregate_name="ci-required",
-        allowed_events={"push"},
-    )
+    require_ci(repository, source_revision, ci_run)
+    codeql_run = require_codeql(repository, source_revision)
 
     candidate_title = f"release candidate / v{release_version} / {request_id}"
     dispatch_workflow(
@@ -104,9 +123,39 @@ def orchestrate(
     return {
         "ci_run_id": int(ci_run["id"]),
         "ci_run_attempt": int(ci_run["run_attempt"]),
+        "codeql_run_id": int(codeql_run["id"]),
+        "codeql_run_attempt": int(codeql_run["run_attempt"]),
         "candidate_run_id": int(candidate_run["id"]),
         "candidate_run_attempt": int(candidate_run["run_attempt"]),
     }
+
+
+def require_ci(repository: str, source_revision: str, run: dict[str, Any]) -> None:
+    require_run(
+        repository,
+        run,
+        source_revision=source_revision,
+        workflow_path=".github/workflows/ci.yml",
+        aggregate_name="ci-required",
+        allowed_events={"push"},
+    )
+
+
+def require_codeql(repository: str, source_revision: str) -> dict[str, Any]:
+    run = latest_successful_run(
+        repository, "codeql.yml", source_revision, allowed_events={"push"}
+    )
+    if run is None:
+        raise ReleaseGateError("no successful exact-revision CodeQL run is available")
+    require_run(
+        repository,
+        run,
+        source_revision=source_revision,
+        workflow_path=".github/workflows/codeql.yml",
+        aggregate_name="codeql-required",
+        allowed_events={"push"},
+    )
+    return run
 
 
 def validate_inputs(
@@ -131,12 +180,13 @@ def latest_successful_run(
 ) -> dict[str, Any] | None:
     response = gh_json(
         f"/repos/{repository}/actions/workflows/{workflow}/runs"
-        "?status=success&per_page=100"
+        f"?branch=main&head_sha={source_revision}&status=success&per_page=100"
     )
     matches = [
         run
         for run in response.get("workflow_runs", [])
         if run.get("head_sha") == source_revision
+        and run.get("head_branch") == "main"
         and run.get("event") in allowed_events
         and run.get("conclusion") == "success"
     ]
@@ -190,6 +240,7 @@ def require_run(
 ) -> None:
     expected = {
         "conclusion": "success",
+        "head_branch": "main",
         "head_sha": source_revision,
         "path": workflow_path,
         "status": "completed",
@@ -203,7 +254,7 @@ def require_run(
         raise ReleaseGateError(f"{aggregate_name} run attempt is invalid")
     jobs = gh_json(
         f"/repos/{repository}/actions/runs/{validated_run_id(str(run.get('id', '')))}"
-        "/jobs?filter=latest&per_page=100"
+        f"/attempts/{attempt}/jobs?per_page=100"
     )
     if jobs.get("total_count", 0) > 100:
         raise ReleaseGateError(f"{aggregate_name} job set exceeds the audit bound")
@@ -212,7 +263,14 @@ def require_run(
         for job in jobs.get("jobs", [])
         if job.get("name") == aggregate_name and job.get("run_attempt") == attempt
     ]
-    if len(aggregates) != 1 or aggregates[0].get("conclusion") != "success":
+    if len(aggregates) != 1 or any(
+        aggregates[0].get(key) != value
+        for key, value in {
+            "conclusion": "success",
+            "head_sha": source_revision,
+            "status": "completed",
+        }.items()
+    ):
         raise ReleaseGateError(f"{aggregate_name} did not succeed")
 
 

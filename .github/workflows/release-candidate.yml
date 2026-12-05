@@ -68,71 +68,21 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Verify exact source and successful required aggregate
+      - name: Verify exact source and successful CI and CodeQL aggregates
         env:
           CI_RUN_ATTEMPT: ${{ inputs.ci_run_attempt }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.release_version }}
           SOURCE_REVISION: ${{ inputs.source_sha }}
-          WORKFLOW_REVISION: ${{ github.sha }}
         run: |
           test "$GITHUB_REF" = "refs/heads/main"
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
-          [[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-alpha\.(0|[1-9][0-9]*))?$ ]]
-          python - <<'PY'
-          import json
-          import os
-          import re
-          import subprocess
-
-          source_revision = os.environ["SOURCE_REVISION"]
-          if not re.fullmatch(r"[0-9a-f]{40}", source_revision):
-              raise SystemExit("source_sha must be a canonical lowercase Git revision")
-          if source_revision != os.environ["WORKFLOW_REVISION"]:
-              raise SystemExit("candidate source_sha differs from the selected workflow revision")
-
-          run = json.loads(
-              subprocess.check_output(
-                  [
-                      "gh",
-                      "api",
-                      f"/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
-                      f"{os.environ['CI_RUN_ID']}",
-                  ]
-              )
-          )
-          expected_run = {
-              "conclusion": "success",
-              "event": "push",
-              "head_sha": source_revision,
-              "path": ".github/workflows/ci.yml",
-              "run_attempt": int(os.environ["CI_RUN_ATTEMPT"]),
-          }
-          observed_run = {key: run.get(key) for key in expected_run}
-          if observed_run != expected_run:
-              raise SystemExit(
-                  f"required CI run does not authorize this candidate: {observed_run!r}"
-              )
-
-          jobs = json.loads(
-              subprocess.check_output(
-                  [
-                      "gh",
-                      "api",
-                      f"/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
-                      f"{os.environ['CI_RUN_ID']}/jobs?filter=latest&per_page=100",
-                  ]
-              )
-          )["jobs"]
-          aggregates = [
-              job for job in jobs
-              if job.get("name") == "ci-required"
-              and job.get("run_attempt") == int(os.environ["CI_RUN_ATTEMPT"])
-          ]
-          if len(aggregates) != 1 or aggregates[0].get("conclusion") != "success":
-              raise SystemExit("exact required CI aggregate did not succeed")
-          PY
+          python -B scripts/orchestrate_release.py verify-candidate \
+            --source-revision "$SOURCE_REVISION" \
+            --release-version "$RELEASE_VERSION" \
+            --ci-run-id "$CI_RUN_ID" \
+            --ci-run-attempt "$CI_RUN_ATTEMPT"
 
   web-release-assets:
     name: target-neutral web release assets

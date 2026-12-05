@@ -112,7 +112,7 @@ jobs:
                       raise SystemExit("release plan output contains a line break")
                   output.write(f"{name}={value}\n")
           PY
-      - name: Run exact exhaustive CI and candidate gates
+      - name: Require exact CI, CodeQL, and candidate gates
         id: gates
         env:
           GH_TOKEN: ${{ github.token }}
@@ -139,6 +139,8 @@ jobs:
               "candidate_run_id",
               "ci_run_attempt",
               "ci_run_id",
+              "codeql_run_attempt",
+              "codeql_run_id",
           }
           if set(gates) != expected or any(
               not isinstance(value, int) or isinstance(value, bool) or value < 1
