@@ -179,33 +179,39 @@ fn authored(file: usize) -> Vec<u8> {
     source.into_bytes()
 }
 
+const PROJECTION_CALLER_PATH: &str = "caller.js";
+
 fn projection_members() -> Vec<SourceMember> {
-    let mut members: Vec<_> = (0..64)
+    (0..64)
         .map(|file| SourceMember {
             path: format!("member_{file:02}.rs"),
             bytes: authored(file),
             language: "rust",
             generated: false,
         })
-        .collect();
-    members.extend((0..128).map(|target| SourceMember {
-        path: format!("target_{target:03}.ts"),
-        bytes: b"function selectTarget() {}\n".to_vec(),
-        language: "typescript",
-        generated: false,
-    }));
-    members.push(SourceMember {
-        path: "caller.ts".to_owned(),
-        bytes: format!(
-            "function invoke() {{ /*{}*/ {} }}\n",
-            "physical source trivia ".repeat(1024),
-            "selectTarget();".repeat(1024)
-        )
-        .into_bytes(),
-        language: "typescript",
-        generated: false,
-    });
-    members
+        .chain(projection_candidate_members())
+        .collect()
+}
+
+fn projection_candidate_members() -> impl Iterator<Item = SourceMember> {
+    (0..128)
+        .map(|target| SourceMember {
+            path: format!("target_{target:03}.js"),
+            bytes: b"function selectTarget() {}\n".to_vec(),
+            language: "javascript",
+            generated: false,
+        })
+        .chain(std::iter::once(SourceMember {
+            path: PROJECTION_CALLER_PATH.to_owned(),
+            bytes: format!(
+                "function invoke() {{ /*{}*/ {} }}\n",
+                "physical source trivia ".repeat(1024),
+                "selectTarget();".repeat(1024)
+            )
+            .into_bytes(),
+            language: "javascript",
+            generated: false,
+        }))
 }
 
 fn fixture() -> (TempDir, TempDir, RuntimePaths) {
@@ -1126,7 +1132,7 @@ fn run_preservation_lifecycle(members: &[SourceMember], early: bool) {
             .iter_mut()
             .find(|member| {
                 if early {
-                    member.path == "caller.ts"
+                    member.path == PROJECTION_CALLER_PATH
                 } else {
                     member.language == "rust" && !member.generated
                 }
@@ -1174,25 +1180,7 @@ fn generated_physical_make_and_erlang_sources_survive_fresh_capacity_lifecycle()
 
 #[test]
 fn earlier_document_footprint_refusal_preserves_actual_expanded_native_sources() {
-    let mut members: Vec<_> = (0..128)
-        .map(|target| SourceMember {
-            path: format!("target_{target:03}.ts"),
-            bytes: b"function selectTarget() {}\n".to_vec(),
-            language: "typescript",
-            generated: false,
-        })
-        .collect();
-    let caller = format!(
-        "function invoke() {{ /*{}*/ {} }}\n",
-        "physical source trivia ".repeat(1024),
-        "selectTarget();".repeat(1024)
-    );
-    members.push(SourceMember {
-        path: "caller.ts".to_owned(),
-        bytes: caller.into_bytes(),
-        language: "typescript",
-        generated: false,
-    });
+    let members: Vec<_> = projection_candidate_members().collect();
     run_preservation_lifecycle(&members, true);
 }
 
