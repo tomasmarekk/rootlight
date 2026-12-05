@@ -65,6 +65,13 @@ pub const PROJECT_NORMALIZED_IR_CAPABILITY: &str = "project_normalized_ir";
 pub const ISOLATION_EVIDENCE_SCHEMA: &str = "rootlight.adapter-isolation/1";
 /// Maximum encoded size of one platform isolation report.
 pub const ISOLATION_EVIDENCE_MAX_BYTES: usize = 16 * 1024;
+/// Hard memory budget for the executable that attests native isolation.
+pub const ISOLATION_WITNESS_MEMORY_BYTES: usize = if cfg!(target_os = "linux") {
+    // RLIMIT_AS charges the mapped grammar tables even before witness code runs.
+    512 * 1024 * 1024
+} else {
+    256 * 1024 * 1024
+};
 
 /// Controls required before Rootlight may activate an untrusted deep adapter.
 pub const REQUIRED_SANDBOX_CONTROLS: [SandboxControl; 9] = [

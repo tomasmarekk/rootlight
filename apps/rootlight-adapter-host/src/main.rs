@@ -274,6 +274,15 @@ fn exhaust_memory_limit() -> ExitCode {
     const BLOCK_BYTES: usize = 1024 * 1024;
     const BLOCKS: usize = 512;
 
+    let mut stdout = io::stdout().lock();
+    if stdout
+        .write_all(b"ready\n")
+        .and_then(|()| stdout.flush())
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    drop(stdout);
     let mut allocations = Vec::with_capacity(BLOCKS);
     for index in 0..BLOCKS {
         // A nonzero fill commits each block instead of reserving only virtual
@@ -325,10 +334,11 @@ fn exact_process_isolation_report() -> Result<IsolationReport, ()> {
         .expected_executable_digest(AdapterExecutableDigest::from_bytes(executable_digest))
         .arg("--isolation-witness")
         .map_err(|_| ())?;
-    // Match the native witness profile: its address-space budget includes all
-    // statically linked grammar tables before the witness executes.
-    let limits =
-        AdapterSandboxLimits::new(256 * 1024 * 1024, Duration::from_secs(5)).map_err(|_| ())?;
+    let limits = AdapterSandboxLimits::new(
+        rootlight_adapter_host::ISOLATION_WITNESS_MEMORY_BYTES,
+        Duration::from_secs(5),
+    )
+    .map_err(|_| ())?;
     let mut process = spawn_isolated_adapter(command, limits).map_err(|_| ())?;
     drop(process.take_stdin().ok_or(())?);
     let mut stdout = process.take_stdout().ok_or(())?;

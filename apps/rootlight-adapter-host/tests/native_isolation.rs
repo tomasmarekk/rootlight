@@ -17,8 +17,7 @@ fn exact_native_process_reports_every_required_control() {
     let command = authenticated_adapter_command()
         .arg("--isolation-witness")
         .expect("witness argument validates");
-    let limits = AdapterSandboxLimits::new(256 * 1024 * 1024, Duration::from_secs(5))
-        .expect("native limits validate");
+    let limits = sandbox_limits();
     let mut process =
         spawn_isolated_adapter(command, limits).expect("native isolation is established");
     drop(process.take_stdin().expect("witness stdin is present"));
@@ -121,7 +120,12 @@ fn native_profile_denies_filesystem_network_and_process_creation() {
 #[test]
 fn native_profile_enforces_the_hard_memory_ceiling() {
     let command = adversary_command("memory");
-    let limits = AdapterSandboxLimits::new(128 * 1024 * 1024, Duration::from_secs(30))
+    let memory = if cfg!(target_os = "linux") {
+        rootlight_adapter_host::ISOLATION_WITNESS_MEMORY_BYTES
+    } else {
+        128 * 1024 * 1024
+    };
+    let limits = AdapterSandboxLimits::new(memory, Duration::from_secs(30))
         .expect("memory adversary limits validate");
     let (status, output, _) = run_adversary_command_with_limits(command, limits);
 
@@ -129,7 +133,10 @@ fn native_profile_enforces_the_hard_memory_ceiling() {
         !status.success(),
         "memory adversary survived the native hard limit"
     );
-    assert!(output.is_empty(), "memory adversary produced output");
+    assert_eq!(
+        output, b"ready\n",
+        "memory probe must reach its allocation loop"
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -262,8 +269,11 @@ fn authenticated_adapter_command() -> AdapterProcessCommand {
 }
 
 fn sandbox_limits() -> AdapterSandboxLimits {
-    AdapterSandboxLimits::new(256 * 1024 * 1024, Duration::from_secs(5))
-        .expect("native limits validate")
+    AdapterSandboxLimits::new(
+        rootlight_adapter_host::ISOLATION_WITNESS_MEMORY_BYTES,
+        Duration::from_secs(5),
+    )
+    .expect("native limits validate")
 }
 
 fn adapter_executable() -> PathBuf {
