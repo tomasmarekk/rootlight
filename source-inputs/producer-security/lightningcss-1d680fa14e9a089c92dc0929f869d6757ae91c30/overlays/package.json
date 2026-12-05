@@ -54,5 +54,8 @@
     "tsc": "tsc -p node/tsconfig.json",
     "test": "uvu node/test"
   },
-  "private": true
+  "private": true,
+  "resolutions": {
+    "shelljs": "0.10.0"
+  }
 }

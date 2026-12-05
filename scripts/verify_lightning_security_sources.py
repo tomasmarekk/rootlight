@@ -27,6 +27,7 @@ PROFILE_NAME = "profile.json"
 SCHEMA = "rootlight.lightning-native-source-closure/1"
 NATIVE_TOOLS = {"@napi-rs/cli", "flowgen", "typescript", "uvu"}
 NATIVE_SCRIPTS = {"build", "build-release", "prepublishOnly", "tsc", "test"}
+NATIVE_REGISTRY_RESOLUTIONS = {"shelljs": "0.10.0"}
 
 
 def _require(condition: bool, message: str) -> None:
@@ -60,6 +61,9 @@ def native_manifest(payload: bytes) -> bytes:
     }
     _require(set(document["devDependencies"]) == NATIVE_TOOLS
              and set(document["scripts"]) == NATIVE_SCRIPTS, "native producer contract changed")
+    if document["devDependencies"]["flowgen"] == "^1.21.0":
+        # Flowgen uses ShellJS's mkdir API. ShellJS 0.10 retains it and drops glob 7.
+        document["resolutions"] = NATIVE_REGISTRY_RESOLUTIONS.copy()
     return (json.dumps(document, indent=2) + "\n").encode()
 
 
@@ -128,7 +132,7 @@ def derive_bundle(project: Path, *, require_report: bool = False) -> dict:
     _require(original._parse_json(manifest, "native manifest") == original._parse_json(wanted, "native policy"),
              "native manifest differs from supported dependency and script roots")
     lock = producer.read_bytes(project / overlays["yarn.lock"]["source_path"], yarn.MAX_LOCK_BYTES)
-    graph = yarn.parse_yarn_lock(lock, manifest)
+    graph = yarn.parse_yarn_lock(lock, manifest, registry_resolutions=NATIVE_REGISTRY_RESOLUTIONS)
     packages, files = [], {}
     total_bytes = total_members = 0
     for pin in graph["packages"]:

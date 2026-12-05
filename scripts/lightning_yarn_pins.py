@@ -73,7 +73,7 @@ def _object(pairs):
     return result
 
 
-def _manifest(payload):
+def _manifest(payload, registry_resolutions):
     _require(type(payload) is bytes and len(payload) <= MAX_MANIFEST_BYTES, "manifest_byte_limit")
     try:
         def finite_float(value):
@@ -94,7 +94,10 @@ def _manifest(payload):
     resolutions = document.get("resolutions", {})
     _require(isinstance(resolutions, dict), "invalid_resolutions")
     for name, target in resolutions.items():
-        _require(_name(name) == document["name"] and target == "link:.", "unsupported_resolution")
+        _name(name)
+        _require((name == document["name"] and target == "link:.")
+                 or (name in registry_resolutions and target == registry_resolutions[name]),
+                 "unsupported_resolution")
     return document
 
 
@@ -228,12 +231,15 @@ def _pin(name, version, fields):
             "archive_filename": hashlib.sha256(resolved.encode("ascii")).hexdigest() + ".tgz"}
 
 
-def parse_yarn_lock(lock_bytes: bytes, manifest_bytes: bytes) -> dict:
+def parse_yarn_lock(lock_bytes: bytes, manifest_bytes: bytes, *,
+                    registry_resolutions: dict[str, str] | None = None) -> dict:
     """Return a complete pinned Yarn-v1 graph bound to its authored root manifest.
 
     Args:
         lock_bytes: Original bounded ASCII Yarn-v1 bytes, with LF or CRLF lines.
         manifest_bytes: Original bounded UTF-8 JSON package manifest bytes.
+        registry_resolutions: Exact package/version overrides authorized by the
+            caller's native build profile. Authored locks leave this unset.
 
     Returns:
         Source-ordered stanzas, exact raw selector/field/dependency tokens and byte
@@ -253,7 +259,8 @@ def parse_yarn_lock(lock_bytes: bytes, manifest_bytes: bytes) -> dict:
     Graph closure includes optional/development inputs without consumer selection,
     semver evaluation, install-script execution or build/preferred-source claims.
     """
-    manifest, stanzas = _manifest(manifest_bytes), _read_lock(lock_bytes)
+    manifest = _manifest(manifest_bytes, registry_resolutions or {})
+    stanzas = _read_lock(lock_bytes)
     selectors, pins, local, urls = {}, {}, [], {}
     for stanza in stanzas:
         names = {_selector(token["value"])[0] for token in stanza["selectors"]}
@@ -262,6 +269,9 @@ def parse_yarn_lock(lock_bytes: bytes, manifest_bytes: bytes) -> dict:
         fields = stanza["fields"]
         _require("version" in fields, "missing_stanza_version")
         version = _version(fields["version"]["value"])
+        resolution = manifest.get("resolutions", {}).get(name)
+        if resolution is not None and resolution != "link:.":
+            _require(_version(resolution) == version, "registry_resolution_version_differs")
         for token in stanza["selectors"]:
             _require(token["value"] not in selectors, "duplicate_selector")
             selectors[token["value"]] = stanza["index"]

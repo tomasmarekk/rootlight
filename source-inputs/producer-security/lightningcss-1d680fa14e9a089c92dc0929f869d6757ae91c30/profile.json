@@ -20,7 +20,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "921c27dbdfe12493ecb1c8141a5fb98ecb483d05fd6e9012aa134b9537011da6",
+      "sha256": "b244569ecb6884cddd09f3a365bd72673211207c825ffcaf3bac39d1b9966472",
       "source": "overlays/package.json",
       "upstream_sha256": "f964aa23ab45a046d05b56124eb052fe380b40110c04674efb4acdb0ad8a6279"
     },
@@ -38,7 +38,7 @@
     },
     {
       "path": "yarn.lock",
-      "sha256": "b3173c3f416c5af47442b513fc991411ff17678043d2bc725c16b00ff445e992",
+      "sha256": "3ff9e4e36efdf1bc464ce373c4823582815f2c4e19aafc263ae4a2a4a94da111",
       "source": "overlays/yarn.lock",
       "upstream_sha256": "9930d898407018bbe5119271d90bd05c106aa4699081f8108bdc1c1edab82165"
     },

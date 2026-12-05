@@ -94,6 +94,22 @@ class YarnSourceTests(unittest.TestCase):
         self.input_patch.start()
         self.addCleanup(self.input_patch.stop)
 
+    def test_registry_resolution_requires_profile_and_pins_every_selector(self):
+        manifest = {**self.manifest, "resolutions": {**self.manifest["resolutions"], "leaf": "1.0.0"}}
+        payload = json.dumps(manifest).encode()
+        lock = (self.tree / "yarn.lock").read_bytes().replace(b"leaf@^1.0.0:", b"leaf@1.0.0, leaf@^1.0.0:")
+        with self.assertRaisesRegex(verifier.yarn.YarnPinError, "unsupported_resolution"):
+            verifier.yarn.parse_yarn_lock(lock, payload)
+
+        approved = {"leaf": "1.0.0"}
+        graph = verifier.yarn.parse_yarn_lock(lock, payload, registry_resolutions=approved)
+        roots = {item["selector"]: item["target_stanza"] for item in graph["roots"]}
+        self.assertEqual(roots["leaf@1.0.0"], roots["leaf@^1.0.0"])
+
+        drifted = lock.replace(b'  version "1.0.0"', b'  version "1.0.1"', 1)
+        with self.assertRaisesRegex(verifier.yarn.YarnPinError, "registry_resolution_version_differs"):
+            verifier.yarn.parse_yarn_lock(drifted, payload, registry_resolutions=approved)
+
     def inputs(self, project):
         """Mock the authored producer verifier, retaining real guarded source reads."""
         self.assertEqual(project, self.project)
