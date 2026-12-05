@@ -847,23 +847,29 @@ fn actual_isolated_python_preserves_doctest_scope_and_written_targets() {
 #[test]
 fn actual_isolated_binary_bounds_large_semantic_fact_sets() {
     let executable = adapter_executable();
-    let limits = resource_limits(16 * 1024 * 1024);
-    let session = negotiated_session(&executable, limits);
     let repeated_calls = "ping()\n".repeat(6_000);
-    let request = project_request(
-        &session,
-        "python",
-        &[
-            (
-                "src/dep.py",
-                b"def ping():\n    pass\n".as_slice(),
-                false,
-                Vec::new(),
-            ),
-            ("src/main.py", repeated_calls.as_bytes(), false, Vec::new()),
-        ],
+    let sources = [
+        (
+            "src/dep.py",
+            b"def ping():\n    pass\n".as_slice(),
+            false,
+            Vec::new(),
+        ),
+        ("src/main.py", repeated_calls.as_bytes(), false, Vec::new()),
+    ];
+    let tight = negotiated_session(&executable, resource_limits(16 * 1024 * 1024));
+    let request = project_request(&tight, "python", &sources);
+    let limited = execute_isolated_project_adapter(
+        &executable,
+        &tight,
+        &request,
+        &ExtensionSupport::default(),
+        &deadline(),
     );
+    assert!(matches!(limited, Err(AdapterHostError::ProjectOutputLimit)));
 
+    let session = negotiated_session(&executable, resource_limits(64 * 1024 * 1024));
+    let request = project_request(&session, "python", &sources);
     let output = execute_isolated_project_adapter(
         &executable,
         &session,
@@ -880,10 +886,15 @@ fn actual_isolated_binary_bounds_large_semantic_fact_sets() {
             .iter()
             .all(|provenance| { provenance.tier == AnalysisTier::TierB })
     );
-    assert!(output.document().diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == "project-syntax-fact-limit"
-            && diagnostic.coverage_effect == CoverageStatus::Bounded
-    }));
+    assert!(
+        output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite)
+            .count()
+            >= 6_000
+    );
 }
 
 #[test]
