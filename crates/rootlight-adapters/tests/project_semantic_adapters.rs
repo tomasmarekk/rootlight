@@ -1022,10 +1022,9 @@ fn native_default_export_arrow_in_companion_javascript_binds_the_written_functio
         .expect("expected the default callable binding");
     let span = target.evidence.source.as_ref().unwrap().span();
     assert_eq!(span.file(), fixture.snapshots[1].file());
-    assert_eq!(
-        &provider[span.start_byte() as usize..span.end_byte() as usize],
-        "() => 1"
-    );
+    let start = usize::try_from(span.start_byte()).unwrap();
+    let end = usize::try_from(span.end_byte()).unwrap();
+    assert_eq!(&provider[start..end], "() => 1");
     let site = document
         .occurrences
         .iter()

@@ -13401,7 +13401,7 @@ mod python_required_context_qualification_tests {
                 parent,
                 kind,
                 SourceSpan::new(file, low, high).unwrap(),
-                id as usize,
+                usize::try_from(id).unwrap(),
                 SyntaxKindLabel::new(label).unwrap(),
             )
         };

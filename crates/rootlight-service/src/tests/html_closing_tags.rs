@@ -83,7 +83,7 @@ fn assert_reference(service: &FirstSliceService, receipt: &FirstSliceIndexReceip
 #[test]
 fn original_head_reference_survives_noop_edit_and_durable_reopen() {
     let raw = include_bytes!(
-        "../../../rootlight-adapter-treesitter/tests/fixtures/html_closing_tags/respond-proxy.html"
+        "../../../rootlight-adapter-treesitter/tests/fixtures/html_closing_tags/respond-proxy.html.fixture"
     );
     assert_eq!(raw.len(), 2587);
     assert_eq!(&raw[143..147], b"head");
