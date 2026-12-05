@@ -9659,6 +9659,604 @@
         }
       ],
       "acceptance_boundary": "Complete authenticated published-distribution input verification and finite frontend checks do not prove complete preferred native sources, source-to-binary reproduction or independently network-denied full-product acceptance."
+    },
+    {
+      "review_date": "2026-12-05",
+      "source_correspondence_commit": "b697a77d36190586668674bac66f740ed791d410",
+      "alert_numbers": [
+        427,
+        428,
+        439,
+        440,
+        452,
+        453,
+        457,
+        458,
+        459,
+        460,
+        462,
+        463,
+        464,
+        465,
+        466,
+        467,
+        468,
+        469,
+        470,
+        471,
+        472,
+        474,
+        476,
+        477,
+        478,
+        479,
+        480,
+        482,
+        483,
+        484,
+        485,
+        486,
+        487,
+        488,
+        489,
+        490,
+        491,
+        519,
+        520,
+        521,
+        526,
+        527,
+        528,
+        529,
+        530,
+        532,
+        545,
+        546,
+        548,
+        549,
+        550,
+        551,
+        553,
+        554,
+        555,
+        560,
+        562,
+        563,
+        564,
+        565,
+        566,
+        567,
+        568,
+        569,
+        570,
+        571,
+        572,
+        573,
+        574,
+        575,
+        576,
+        577,
+        578,
+        579,
+        580,
+        581,
+        582,
+        583,
+        585,
+        586,
+        587,
+        588
+      ],
+      "active_locks": [
+        {
+          "path": "apps/rootlight-web/frontend/package-lock.json",
+          "sha256": "4e0b9a30f9b96ea81f816fc034bcd4ca5f6ce1bc91f3df714bd74d3b29a087fb"
+        },
+        {
+          "path": "source-inputs/npm/upstream-package-lock.json",
+          "sha256": "4144a22a1770d91124d4aa6fb65b56d0add6d003abc3dd55f265a22ad4f0d110"
+        },
+        {
+          "path": "source-inputs/producer-security/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/overlays/yarn.lock",
+          "sha256": "3ff9e4e36efdf1bc464ce373c4823582815f2c4e19aafc263ae4a2a4a94da111"
+        },
+        {
+          "path": "tests/native-grammars/Cargo.lock",
+          "sha256": "23c5706292ed123319860269c2e4aaee2321d8ed34eec04b725f0a90b0d778cf"
+        },
+        {
+          "path": "fuzz/Cargo.lock",
+          "sha256": "64dea7881dcdb2b742b63da482d0217fb68d8d778608770918e87d3cf7ec713c"
+        },
+        {
+          "path": "source-inputs/producer-security/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/overlays/Cargo.lock",
+          "sha256": "82d8ae9c2330c479f1e231d8fb9863e10f1708904db76e5d29465472791ae426"
+        },
+        {
+          "path": "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/parser/Cargo.lock",
+          "sha256": "1f39b32f108a67a23266204a91fca10b5c6870766f7772533710f10bdd277951"
+        }
+      ],
+      "reviewed_manifests": [
+        {
+          "path": "source-inputs/cargo/android-tzdata-0.1.1/Cargo.toml",
+          "sha256": "a87d9acc9827a50c7a96a88720c5dd055cbc08b1144dff95bd572ff977d4a79a",
+          "alert_numbers": [
+            452,
+            453
+          ],
+          "disposition": "not_used",
+          "reason": "The published android-tzdata manifest lists zip solely under dev-dependencies. Cargo selects this crate as a registry dependency, so Rootlight's workspace test or build does not use this upstream test dependency."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/0aa6e0445cada96a060fe9997eca63ad6f39c68c793dfb05518426342838d478/package/package.json",
+          "sha256": "f88c4e178beb3d4e05462849068cd5b9f932239871e356a5127abdfc0bf667a1",
+          "alert_numbers": [
+            560
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/10c1c299ecb586cd07e9d2408950a29d47ca98b5911ba981d0af9d98b2a48767/package/package.json",
+          "sha256": "469ea81f64037d1f179bcd46412217903a2924dd2e7d7d9b728659b6f12c3e69",
+          "alert_numbers": [
+            562
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/50a746113bea70512b6b6b01218fbf3c032bc05992036f69b2cd8b3e472147e0/package/package.json",
+          "sha256": "3fb2eed4a1f87b6d9c0b28cb502967bff6c3bfd3484e505b91b157d88200d071",
+          "alert_numbers": [
+            563
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/5cf35638a68ea5ecf5a3da3150373fc48d418e46e7038cf503b8da7e1bfb2e28/package/package.json",
+          "sha256": "9b58857bfe71d09f9510057bd1351ccc832fdad52687876955c4af0066479ff5",
+          "alert_numbers": [
+            564
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/64a52875541ab88af0eea0aee22f374c87e51e5b574700eccf02075090df4597/package/package.json",
+          "sha256": "b97b25257614f8cc53913e9eab7fe777dc9fde915e2cd3a939b4c0606b691951",
+          "alert_numbers": [
+            565
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/67aef96da3ab24cc7a81e54793a28b466193e3ff021ae55ef12a0bbc18b1235c/package/package.json",
+          "sha256": "a49be59acc5b1265a046d8c40a6e8ed572dbe4bcfc394a4e51d72454257e4f76",
+          "alert_numbers": [
+            566
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/9ca865f47cfc625fd778526fb0e3d42a427d6faf89d9d0b61dec5e4bd3b55d2b/package/package.json",
+          "sha256": "72a0f0148bd771df8a91b4d2880bb87248313fca5e399a8d3fa69b747c96adfd",
+          "alert_numbers": [
+            548
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/a13d6474465e5f4048ce4815d6b402c425f40250da0b4bea0f85b1a4c1f30484/package/package.json",
+          "sha256": "4942d2243fc3eb5d3ed8c94a5464b771295e13216268fd474072bb393a0bf6c8",
+          "alert_numbers": [
+            567
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/a60ab6511398c50f1f52d94f8136eff3a67f25370961515cc2ff27ef55b3dc84/package/package.json",
+          "sha256": "4aaabb8f95662bc932f765b6a00512f4f7f921b524040c501cda03dc3c011e45",
+          "alert_numbers": [
+            483,
+            568
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package-lock.json",
+          "sha256": "731d34a8ef7f119f7d22608df2a9450d4343de869474fd6f86d7599829d9d941",
+          "alert_numbers": [
+            457,
+            458,
+            459,
+            460,
+            462,
+            463,
+            464,
+            465,
+            466,
+            467,
+            468,
+            469,
+            470,
+            471,
+            472,
+            474,
+            484,
+            485,
+            486,
+            488,
+            489,
+            490,
+            491,
+            519,
+            520,
+            532,
+            545,
+            546,
+            549,
+            550,
+            554,
+            555,
+            569,
+            570,
+            571,
+            572,
+            573,
+            574,
+            575,
+            576,
+            577,
+            578,
+            579
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/cb8b0fe4998053caefe15631d6a9fc500e18c369fc43de05e986fb8805b14b90/package/package.json",
+          "sha256": "fea6f9125ca35f3d20946205be39fb3758b21b5af44f75910799573bd1230d4c",
+          "alert_numbers": [
+            580
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/cc38a5c9e8c1424f05b64f55caa40dea89c0be9d3c502b7c0bbe367845216772/package/package.json",
+          "sha256": "860df2e62153db26b370badf352d95edbf18e1eb54bdc2a479429b97155205b2",
+          "alert_numbers": [
+            581
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/e8da633f7ff2a1e78dc00213c8d5d89192c84c4afccb70a565e072941cd68a46/package/package.json",
+          "sha256": "d67eb92c2fa135fad617d40f5c7ab86a4f7e943205e8bacbcc957c9bb2be9b05",
+          "alert_numbers": [
+            553
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/f5032a37a76cbfed912f82ba6cca874c816e4da750aa9a3fb16889ba0843314f/package/package.json",
+          "sha256": "50aedf82096d58a0e58a92089bc92feeac5e29644319cd6b154b67f98afde383",
+          "alert_numbers": [
+            582
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/f6ceaa15ed008ab00c32da77724a164e294b6cc41be560d20156790ca1344749/package/package.json",
+          "sha256": "3b1e47918b62551e9b368f82f64e8942d4a67915fd7dbea0a8ed43428aa8e8fc",
+          "alert_numbers": [
+            427,
+            428,
+            482,
+            521
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/fb553d19e7556894d6e516a72ae636a4f4b2ef7c94d4131ec8c840e46fd5fd60/package/package.json",
+          "sha256": "463766cf0bbb20f14e8384e07acf3322d0c4a9807ecae5ae2c7bdca025a9d7f4",
+          "alert_numbers": [
+            583
+          ],
+          "disposition": "not_used",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "path": "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/go.mod",
+          "sha256": "931a562e79ebf552abffbcfb067cf3b6c273f2fa7b2c6b7556bd4b751eb63d6d",
+          "alert_numbers": [
+            439,
+            476,
+            477,
+            526,
+            528
+          ],
+          "disposition": "not_used",
+          "reason": "The original Flux Go module is retained as source provenance. The workspace selects the separate Rust parser and does not compile or run the upstream Go runtime or internal tools."
+        },
+        {
+          "path": "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/internal/tools/go.mod",
+          "sha256": "ccb48a6369f99b96880583f5431bfb208eabe4e1311b0b31046bd0e95e40a1c9",
+          "alert_numbers": [
+            440,
+            478,
+            479,
+            487,
+            527,
+            529,
+            530,
+            551
+          ],
+          "disposition": "not_used",
+          "reason": "The original Flux Go module is retained as source provenance. The workspace selects the separate Rust parser and does not compile or run the upstream Go runtime or internal tools."
+        },
+        {
+          "path": "source-inputs/producers/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/tree/yarn.lock",
+          "sha256": "9930d898407018bbe5119271d90bd05c106aa4699081f8108bdc1c1edab82165",
+          "alert_numbers": [
+            480,
+            585,
+            586,
+            587,
+            588
+          ],
+          "disposition": "not_used",
+          "reason": "The complete producer lock authenticates the upstream snapshot. The controlled native installer selects the separate security profile overlay. The current effective JavaScript pins were checked against this alert's range."
+        }
+      ],
+      "recommendations": [
+        {
+          "pull_request": 9,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/9",
+          "recommendation": "build(deps-dev): bump vite from 8.2.0 to 8.3.4",
+          "proposed_paths": [
+            "apps/rootlight-web/frontend/package-lock.json",
+            "apps/rootlight-web/frontend/package.json"
+          ],
+          "disposition": "updated_active_dependency",
+          "package": "vite",
+          "active_version": "8.3.4"
+        },
+        {
+          "pull_request": 10,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/10",
+          "recommendation": "build(deps): bump github.com/klauspost/compress from 1.18.0 to 1.18.7",
+          "proposed_paths": [
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/go.mod",
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/go.sum"
+          ],
+          "disposition": "nonexecuted_original_build_plan",
+          "reason": "The original Flux Go module is retained as source provenance. The workspace selects the separate Rust parser and does not compile or run the upstream Go runtime or internal tools."
+        },
+        {
+          "pull_request": 11,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/11",
+          "recommendation": "build(deps): bump github.com/klauspost/compress from 1.18.6 to 1.18.7",
+          "proposed_paths": [
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/internal/tools/go.mod",
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/internal/tools/go.sum"
+          ],
+          "disposition": "nonexecuted_original_build_plan",
+          "reason": "The original Flux Go module is retained as source provenance. The workspace selects the separate Rust parser and does not compile or run the upstream Go runtime or internal tools."
+        },
+        {
+          "pull_request": 12,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/12",
+          "recommendation": "build(deps-dev): bump markdown-it from 13.0.1 to 14.3.3",
+          "proposed_paths": [
+            "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/f43e572de494e4c5e44b3f45a77b0d44540899ea379636a763b84d2941f61284/package/package.json"
+          ],
+          "disposition": "nonexecuted_published_metadata",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "pull_request": 13,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/13",
+          "recommendation": "build(deps-dev): bump undici from 7.30.0 to 7.30.1",
+          "proposed_paths": [
+            "apps/rootlight-web/frontend/package-lock.json"
+          ],
+          "disposition": "updated_active_dependency",
+          "package": "undici",
+          "active_version": "7.30.5"
+        },
+        {
+          "pull_request": 14,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/14",
+          "recommendation": "build(deps): bump github.com/go-jose/go-jose/v4 from 4.1.4 to 4.1.6",
+          "proposed_paths": [
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/go.mod",
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/go.sum"
+          ],
+          "disposition": "nonexecuted_original_build_plan",
+          "reason": "The original Flux Go module is retained as source provenance. The workspace selects the separate Rust parser and does not compile or run the upstream Go runtime or internal tools."
+        },
+        {
+          "pull_request": 16,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/16",
+          "recommendation": "chore(deps): bump postcss-selector-parser from 6.1.2 to 6.1.5",
+          "proposed_paths": [
+            "source-inputs/producers/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/tree/yarn.lock"
+          ],
+          "disposition": "nonexecuted_original_build_plan",
+          "reason": "The complete producer lock authenticates the upstream snapshot. The controlled native installer selects the separate security profile overlay. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "pull_request": 17,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/17",
+          "recommendation": "chore(deps): bump joi from 17.7.0 to 17.13.9",
+          "proposed_paths": [
+            "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package-lock.json"
+          ],
+          "disposition": "nonexecuted_published_metadata",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "pull_request": 18,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/18",
+          "recommendation": "build(deps): bump github.com/sigstore/cosign/v2 from 2.6.2 to 2.6.3",
+          "proposed_paths": [
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/internal/tools/go.mod",
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/internal/tools/go.sum"
+          ],
+          "disposition": "nonexecuted_original_build_plan",
+          "reason": "The original Flux Go module is retained as source provenance. The workspace selects the separate Rust parser and does not compile or run the upstream Go runtime or internal tools."
+        },
+        {
+          "pull_request": 20,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/20",
+          "recommendation": "build(deps-dev): bump lodash-es from 4.17.21 to 4.18.1",
+          "proposed_paths": [
+            "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/f6ceaa15ed008ab00c32da77724a164e294b6cc41be560d20156790ca1344749/package/package.json"
+          ],
+          "disposition": "nonexecuted_published_metadata",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "pull_request": 21,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/21",
+          "recommendation": "build(deps): bump go.opentelemetry.io/otel/sdk from 1.45.0 to 1.47.0",
+          "proposed_paths": [
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/go.mod",
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/go.sum"
+          ],
+          "disposition": "nonexecuted_original_build_plan",
+          "reason": "The original Flux Go module is retained as source provenance. The workspace selects the separate Rust parser and does not compile or run the upstream Go runtime or internal tools."
+        },
+        {
+          "pull_request": 22,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/22",
+          "recommendation": "build(deps): bump go.opentelemetry.io/otel/trace from 1.45.0 to 1.47.0",
+          "proposed_paths": [
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/go.mod",
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/go.sum"
+          ],
+          "disposition": "nonexecuted_original_build_plan",
+          "reason": "The original Flux Go module is retained as source provenance. The workspace selects the separate Rust parser and does not compile or run the upstream Go runtime or internal tools."
+        },
+        {
+          "pull_request": 23,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/23",
+          "recommendation": "build(deps): bump go.opentelemetry.io/otel/sdk from 1.45.0 to 1.47.0",
+          "proposed_paths": [
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/internal/tools/go.mod",
+            "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/upstream/internal/tools/go.sum"
+          ],
+          "disposition": "nonexecuted_original_build_plan",
+          "reason": "The original Flux Go module is retained as source provenance. The workspace selects the separate Rust parser and does not compile or run the upstream Go runtime or internal tools."
+        },
+        {
+          "pull_request": 24,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/24",
+          "recommendation": "build(deps): bump webpack-dev-middleware, @docusaurus/core and @docusaurus/preset-classic",
+          "proposed_paths": [
+            "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package-lock.json",
+            "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package.json"
+          ],
+          "disposition": "nonexecuted_published_metadata",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "pull_request": 25,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/25",
+          "recommendation": "build(deps): bump react-router from 8.3.0 to 8.5.1",
+          "proposed_paths": [
+            "apps/rootlight-web/frontend/package-lock.json",
+            "apps/rootlight-web/frontend/package.json"
+          ],
+          "disposition": "updated_active_dependency",
+          "package": "react-router",
+          "active_version": "8.5.1"
+        },
+        {
+          "pull_request": 26,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/26",
+          "recommendation": "build(deps): bump ws",
+          "proposed_paths": [
+            "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package-lock.json"
+          ],
+          "disposition": "nonexecuted_published_metadata",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "pull_request": 27,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/27",
+          "recommendation": "build(deps): bump terser from 5.14.2 to 5.51.4",
+          "proposed_paths": [
+            "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package-lock.json"
+          ],
+          "disposition": "nonexecuted_published_metadata",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "pull_request": 28,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/28",
+          "recommendation": "build(deps-dev): bump terser from 4.8.0 to 4.8.2",
+          "proposed_paths": [
+            "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/9ca865f47cfc625fd778526fb0e3d42a427d6faf89d9d0b61dec5e4bd3b55d2b/package/package.json"
+          ],
+          "disposition": "nonexecuted_published_metadata",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "pull_request": 29,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/29",
+          "recommendation": "build(deps): bump http-proxy-middleware from 2.0.6 to 2.0.12",
+          "proposed_paths": [
+            "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package-lock.json"
+          ],
+          "disposition": "nonexecuted_published_metadata",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "pull_request": 30,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/30",
+          "recommendation": "build(deps): bump ws from 8.2.3 to 8.23.0",
+          "proposed_paths": [
+            "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/e8da633f7ff2a1e78dc00213c8d5d89192c84c4afccb70a565e072941cd68a46/package/package.json"
+          ],
+          "disposition": "nonexecuted_published_metadata",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "pull_request": 31,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/31",
+          "recommendation": "build(deps): bump node-forge from 1.3.1 to 1.4.4",
+          "proposed_paths": [
+            "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package-lock.json"
+          ],
+          "disposition": "nonexecuted_published_metadata",
+          "reason": "The manifest is an authenticated archive member. The effective native installer reads its reviewed profile and exact overlay lock. The frontend reads the canonical npm lock. Neither invokes this embedded manifest as a dependency root. The current effective JavaScript pins were checked against this alert's range."
+        },
+        {
+          "pull_request": 32,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/32",
+          "recommendation": "build(deps): bump cross-spawn from 6.0.6 to 6.0.10",
+          "proposed_paths": [
+            "source-inputs/producers/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/tree/yarn.lock"
+          ],
+          "disposition": "nonexecuted_original_build_plan",
+          "reason": "The complete producer lock authenticates the upstream snapshot. The controlled native installer selects the separate security profile overlay. The current effective JavaScript pins were checked against this alert's range."
+        }
+      ],
+      "scope": "This review covers 82 inactive manifest findings and the 22 Dependabot proposals open at observation. The executable frontend and Lightning native npm closure passed the advisory audit. Three direct Cargo.lock advisories for zip are tracked separately until the patched source and lock are published."
     }
   ]
 }

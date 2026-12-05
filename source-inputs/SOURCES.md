@@ -303,8 +303,11 @@ regeneration remain preserved upstream material outside this supported profile.
 Their historical dependency locks must not be used as an executable build plan.
 
 The native JavaScript roots are `@napi-rs/cli`, `flowgen`, `typescript`, `uvu` and
-the authored runtime dependency `detect-libc`. All 48 pinned transitive archives
-are retained with SHA-512 integrity, URL-bound SHA-1 and exact member hashes.
+the authored runtime dependency `detect-libc`. The Flow declaration tool uses
+ShellJS 0.10.0 for directory creation. This resolution removes the native
+profile's dependency on glob 7 while preserving the original publisher lock.
+All pinned archives are retained with SHA-512 integrity, URL-bound SHA-1 and
+exact member hashes.
 The effective Cargo lock replaces vulnerable transitive versions and uses a
 reviewed local `parcel_sourcemap` derivative pinned to checked `rkyv` 0.8.18.
 CLI overlays also migrate clap argument groups and normalize the Windows project
