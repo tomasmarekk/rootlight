@@ -1591,19 +1591,15 @@ fn path_is_link_or_reparse(path: &Path) -> Result<bool, PolicyError> {
         path: path.to_path_buf(),
         source,
     })?;
-    if metadata.file_type().is_symlink() {
-        return Ok(true);
-    }
+    let is_link = metadata.file_type().is_symlink();
     #[cfg(windows)]
-    {
+    let is_link = {
         use std::os::windows::fs::MetadataExt as _;
 
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+        is_link || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    Ok(is_link)
 }
 
 fn canonical_compiler_input(
