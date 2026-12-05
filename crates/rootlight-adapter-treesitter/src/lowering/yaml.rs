@@ -136,6 +136,28 @@ pub(super) fn resolve(
             continue;
         }
         if fact.kind() != SyntaxFactKind::Declaration {
+            if label == "bash.embedded_body.module"
+                && let Some(draft) = drafts.get(&fact.local_id())
+                && let Some(owner) = draft.parent_entity.and_then(|owner| drafts.get(&owner))
+            {
+                // The host property has its final address only after YAML resolution.
+                let qualified_length =
+                    checked_add(checked_add(owner.qualified_length, 2)?, draft.name.len())?;
+                require_resource_limit(
+                    ResourceKind::StringBytes,
+                    qualified_length,
+                    limits.max_string_bytes,
+                )?;
+                account_string(
+                    strings,
+                    qualified_length.saturating_sub(draft.qualified_length),
+                    limits,
+                )?;
+                drafts
+                    .get_mut(&fact.local_id())
+                    .ok_or_else(|| provider_failure("embedded-shell-draft-missing"))?
+                    .qualified_length = qualified_length;
+            }
             contexts.insert(fact.local_id(), Some(parent));
             continue;
         }
