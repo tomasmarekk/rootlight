@@ -365,16 +365,16 @@ fn programs<'a>(
             }
         }
         if !program["effective_options"].is_object()
-            || !program["configuration_diagnostics"]
+            || program["configuration_diagnostics"]
                 .as_array()
-                .is_some_and(|rows| !rows.iter().any(|row| row["category"] == "error"))
+                .is_none_or(|rows| rows.iter().any(|row| row["category"] == "error"))
             || !requested
                 .iter()
                 .any(|row| row["id"] == id && row["config_path"] == program["config_path"])
-            || !program["config_path"]
+            || program["config_path"]
                 .as_str()
                 .and_then(|path| inputs.get(&format!("{PROJECT}{path}")))
-                .is_some_and(|(_, file)| configurations.contains(file))
+                .is_none_or(|(_, file)| !configurations.contains(file))
         {
             valid = false;
         }

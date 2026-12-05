@@ -1423,8 +1423,8 @@ fn scope_targets<'src>(
                 continue;
             };
             if text(method_name_span)? != member
-                || !owner(&ids, method, false, cancel)?
-                    .is_some_and(|parent| parent.local_id() == class.local_id())
+                || owner(&ids, method, false, cancel)?
+                    .is_none_or(|parent| parent.local_id() != class.local_id())
             {
                 continue;
             }
@@ -1455,6 +1455,12 @@ mod tests {
 
     fn span(start: u64, end: u64) -> SourceSpan {
         SourceSpan::new(FileId::from_bytes([7; 20]), start, end).unwrap()
+    }
+
+    fn fixture_text(source: &str, span: SourceSpan) -> &str {
+        let start = usize::try_from(span.start_byte()).unwrap();
+        let end = usize::try_from(span.end_byte()).unwrap();
+        source.get(start..end).unwrap()
     }
 
     fn fact(
@@ -1506,7 +1512,7 @@ mod tests {
         let compare = |facts: &[SyntaxFact], text: &str| {
             python_scope_directive_targets(
                 facts,
-                |at| Ok(&text[at.start_byte() as usize..at.end_byte() as usize]),
+                |at| Ok(fixture_text(text, at)),
                 &Cancellation::new(),
             )
             .unwrap()
@@ -1634,7 +1640,7 @@ mod tests {
         ];
         let checked = python_scope_binding_targets(
             &facts,
-            |at| Ok(&source[at.start_byte() as usize..at.end_byte() as usize]),
+            |at| Ok(fixture_text(source, at)),
             &Cancellation::new(),
         )
         .unwrap();
@@ -1750,7 +1756,7 @@ mod tests {
         ];
         let checked = python_scope_binding_targets(
             &facts,
-            |at| Ok(&source[at.start_byte() as usize..at.end_byte() as usize]),
+            |at| Ok(fixture_text(source, at)),
             &Cancellation::new(),
         )
         .unwrap();
@@ -1833,7 +1839,7 @@ mod tests {
         let compare = |facts: &[SyntaxFact]| {
             python_scope_binding_targets(
                 facts,
-                |at| Ok(&source[at.start_byte() as usize..at.end_byte() as usize]),
+                |at| Ok(fixture_text(source, at)),
                 &Cancellation::new(),
             )
             .unwrap()

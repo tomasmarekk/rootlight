@@ -257,13 +257,13 @@ pub(super) fn select_with_frame(
                             || site.evidence.source.as_ref() != Some(source)
                             || site.syntactic_text_hash != reference.syntactic_text_hash
                             || site.target != (OccurrenceTarget::Resolved { symbol: id })
-                            || !frame
+                            || frame
                                 .files
                                 .get(&site.file)
-                                .is_some_and(|file| file.language == "typescript")
+                                .is_none_or(|file| file.language != "typescript")
                             || !current(source, &frame.files)
-                            || !frame.provenance.get(&site.provenance).is_some_and(|p| {
-                                native_producer(p, document.repository, document.generation)
+                            || frame.provenance.get(&site.provenance).is_none_or(|p| {
+                                !native_producer(p, document.repository, document.generation)
                             })
                         {
                             return None;

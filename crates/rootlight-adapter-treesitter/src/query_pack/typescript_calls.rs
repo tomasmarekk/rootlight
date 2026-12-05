@@ -405,9 +405,9 @@ fn ordinary_function_end(
     function: Node<'_>,
     cancellation: &Cancellation,
 ) -> Result<Option<usize>, AdapterError> {
-    if !function
+    if function
         .child_by_field_name("body")
-        .is_some_and(|body| body.kind() == "statement_block")
+        .is_none_or(|body| body.kind() != "statement_block")
     {
         return Ok(None);
     }

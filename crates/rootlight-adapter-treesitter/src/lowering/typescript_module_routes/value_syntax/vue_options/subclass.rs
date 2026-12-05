@@ -167,9 +167,9 @@ impl TypeScriptValueSyntax {
                 let mut args = args
                     .named_children(&mut cursor)
                     .filter(|node| !node.is_extra());
-                if !args
+                if args
                     .next()
-                    .is_some_and(|node| member_selector(node, b"options", bytes).is_some())
+                    .is_none_or(|node| member_selector(node, b"options", bytes).is_none())
                     || !args.next().is_some_and(|node| {
                         node.kind() == "identifier"
                             && bytes.get(node.byte_range()) == Some(supplied)

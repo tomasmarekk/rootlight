@@ -256,10 +256,9 @@ impl TypeScriptValueSyntax {
                             && only_child(value).is_none()
                             && value.named_child_count() == 0
                     })
+                && declared.replace(declaration).is_some()
             {
-                if declared.replace(declaration).is_some() {
-                    return Ok(None);
-                }
+                return Ok(None);
             }
             if statement.kind() != "expression_statement" || declared.is_none() {
                 continue;

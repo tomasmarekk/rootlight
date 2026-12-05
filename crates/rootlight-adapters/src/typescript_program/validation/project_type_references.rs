@@ -22,7 +22,7 @@ impl ReferenceTable {
         Self::AmbientReceiverReads,
     ];
 
-    fn from_program(
+    fn select_table(
         self,
         program: &TypeScriptCapturedProgram,
     ) -> Option<&TypeScriptProgramProjectTypeReferences> {
@@ -74,7 +74,7 @@ pub(super) fn validate(
 ) -> Result<(), TypeScriptProgramError> {
     if ReferenceTable::ALL
         .iter()
-        .all(|kind| kind.from_program(program).is_none())
+        .all(|kind| kind.select_table(program).is_none())
     {
         return Ok(());
     }
@@ -87,7 +87,7 @@ pub(super) fn validate(
     }
     let reads = program_source_reads(program, members, lookups, cancellation)?;
     for kind in ReferenceTable::ALL {
-        if let Some(table) = kind.from_program(program) {
+        if let Some(table) = kind.select_table(program) {
             validate_table(table, kind, inventory, members, &reads, cancellation)?;
         }
     }
@@ -224,7 +224,7 @@ fn validate_table_agreement(
     let mut membership = BTreeMap::<&str, usize>::new();
     let mut count = 0usize;
     for p in programs {
-        let Some(table) = kind.from_program(p) else {
+        let Some(table) = kind.select_table(p) else {
             continue;
         };
         count = count

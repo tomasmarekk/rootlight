@@ -394,12 +394,14 @@ fn option_key<'a>(node: Node<'_>, source: &'a [u8]) -> Option<&'a [u8]> {
     (key != b"__proto__").then_some(key)
 }
 
+type VueOptionFields<'tree, 'src> = BTreeMap<&'src [u8], (Node<'tree>, Node<'tree>)>;
+
 fn option_fields<'tree, 'src>(
     object: Node<'tree>,
     source: &'src [u8],
     work: &mut usize,
     cancellation: &Cancellation,
-) -> Result<Option<BTreeMap<&'src [u8], (Node<'tree>, Node<'tree>)>>, AdapterError> {
+) -> Result<Option<VueOptionFields<'tree, 'src>>, AdapterError> {
     if object.kind() != "object" {
         return Ok(None);
     }

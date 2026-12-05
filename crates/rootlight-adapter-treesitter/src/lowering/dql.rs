@@ -372,7 +372,7 @@ impl Plan {
                             ..usize::try_from(value_type.start_byte()).ok()?,
                     )
                 });
-                if value_type == node.span || !colon.is_some_and(|value| value.trim() == ":") {
+                if value_type == node.span || colon.is_none_or(|value| value.trim() != ":") {
                     return Ok(Self::refuse(
                         node.span,
                         "dql-native-type-ownership-unavailable",

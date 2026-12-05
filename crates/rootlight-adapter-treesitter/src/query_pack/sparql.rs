@@ -31,10 +31,10 @@ pub(super) fn candidate(
         StructuralRole::Scope if query_scope(node) => "sparql.query",
         StructuralRole::Declaration if node.kind() == "prefix_declaration" => "sparql.prefix",
         StructuralRole::Definition if node.kind() == "pn_prefix" => {
-            if !node
+            if node
                 .parent()
                 .and_then(|parent| parent.parent())
-                .is_some_and(|parent| parent.kind() == "prefix_declaration")
+                .is_none_or(|parent| parent.kind() != "prefix_declaration")
             {
                 return Err(query_failure("query-sparql-prefix-owner"));
             }
@@ -52,7 +52,7 @@ pub(super) fn candidate(
                 cancel.check()?;
                 previous = previous.and_then(|node| node.prev_sibling());
             }
-            if !previous.is_some_and(|node| node.kind() == "AS") {
+            if previous.is_none_or(|node| node.kind() != "AS") {
                 return Ok(None);
             }
             let mut owner = node.parent();

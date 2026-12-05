@@ -238,11 +238,11 @@ impl<'a> Targets<'a> {
                         nearest.get_or_insert(entity);
                         if entity.record.kind == EntityKind::Function {
                             if lexical.is_some()
-                                || !contexts
+                                || contexts
                                     .get(&parent_span)
                                     .copied()
                                     .flatten()
-                                    .is_some_and(|context| context.parent() == Some(local))
+                                    .is_none_or(|context| context.parent() != Some(local))
                                 || !names
                                     .get(&(
                                         entity.direct_parent,
@@ -264,8 +264,8 @@ impl<'a> Targets<'a> {
                                 || parent_fact.kind() != SyntaxFactKind::Module
                                 || parent_fact.syntax_kind().as_str() != "starlark.file.module"
                                 || parent_span != source.span()
-                                || !file_context
-                                    .is_some_and(|context| context.parent() == Some(local))
+                                || file_context
+                                    .is_none_or(|context| context.parent() != Some(local))
                                 || !root.is_some_and(|root| {
                                     root.kind() == SyntaxFactKind::Root
                                         && root.syntax_kind().as_str() == "starlark.file.root"

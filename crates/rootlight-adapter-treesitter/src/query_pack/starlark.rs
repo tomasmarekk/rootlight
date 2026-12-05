@@ -227,9 +227,9 @@ fn unsupported(node: Node<'_>, source: &[u8]) -> bool {
     // Collection displays cannot borrow the valid star-argument call syntax.
     if node.kind() == "parenthesized_list_splat"
         || (matches!(node.kind(), "list_splat" | "dictionary_splat")
-            && !node
+            && node
                 .parent()
-                .is_some_and(|parent| parent.kind() == "argument_list"))
+                .is_none_or(|parent| parent.kind() != "argument_list"))
     {
         return true;
     }
@@ -575,7 +575,7 @@ impl<'source> Context<'source> {
                 let mut arguments = arguments
                     .named_children(&mut walk)
                     .filter(|n| n.kind() != "comment");
-                if !arguments.next().is_some_and(|n| n.kind() == "string") {
+                if arguments.next().is_none_or(|n| n.kind() != "string") {
                     closed.insert(root.id(), false);
                     continue;
                 }

@@ -1052,8 +1052,8 @@ fn validate_local_keys(
             || key.name.len() > 256
             || key.name.contains('\\')
             || key.name.chars().any(char::is_control)
-            || !rootlight_adapter_sdk::canonical_ecmascript_identifier(&key.name, 256)
-                .is_some_and(|canonical| canonical == key.name)
+            || rootlight_adapter_sdk::canonical_ecmascript_identifier(&key.name, 256)
+                .is_none_or(|canonical| canonical != key.name)
             || source_range(key.key_use, source.text)? != key.name
             || source_range(key.declaration_name, source.text)? != key.name
             || source_range(key.callee, source.text)? != "Symbol"
@@ -1148,8 +1148,8 @@ fn validate_jsx_bindings(
             || binding.name.len() > 256
             || binding.name.contains('\\')
             || binding.name.chars().any(char::is_control)
-            || !rootlight_adapter_sdk::canonical_ecmascript_identifier(&binding.name, 256)
-                .is_some_and(|canonical| canonical == binding.name.as_str())
+            || rootlight_adapter_sdk::canonical_ecmascript_identifier(&binding.name, 256)
+                .is_none_or(|canonical| canonical != binding.name.as_str())
             || tag != binding.name
             || declaration_name != binding.name
             || !contains_range(binding.element, binding.tag)
@@ -1438,8 +1438,8 @@ fn validate_property_bindings(
         if binding.name.is_empty()
             || binding.name.len() > 256
             || binding.name.contains('\\')
-            || !rootlight_adapter_sdk::canonical_ecmascript_identifier(&binding.name, 256)
-                .is_some_and(|canonical| canonical == binding.name.as_str())
+            || rootlight_adapter_sdk::canonical_ecmascript_identifier(&binding.name, 256)
+                .is_none_or(|canonical| canonical != binding.name.as_str())
             || member != binding.name
             || !contains_range(binding.access, binding.receiver)
             || !contains_range(binding.access, binding.member)
@@ -1463,8 +1463,8 @@ fn validate_property_bindings(
             || (binding.kind == TypeScriptProgramPropertyKind::InstancePropertyDeclaration
                 && (matches!(receiver, "this" | "super")
                     || receiver.contains('\\')
-                    || !rootlight_adapter_sdk::canonical_ecmascript_identifier(receiver, 256)
-                        .is_some_and(|canonical| canonical == receiver)))
+                    || rootlight_adapter_sdk::canonical_ecmascript_identifier(receiver, 256)
+                        .is_none_or(|canonical| canonical != receiver)))
         {
             return Err(TypeScriptProgramError::Source);
         }
@@ -1832,8 +1832,8 @@ fn validate_package_global_calls(
             || source_range(name, target)? != written_callee
             || written_callee.len() > 256
             || written_callee.contains('\\')
-            || !rootlight_adapter_sdk::canonical_ecmascript_identifier(written_callee, 256)
-                .is_some_and(|canonical| canonical == written_callee)
+            || rootlight_adapter_sdk::canonical_ecmascript_identifier(written_callee, 256)
+                .is_none_or(|canonical| canonical != written_callee)
         {
             return Err(TypeScriptProgramError::Source);
         }
@@ -2090,8 +2090,8 @@ fn umd_identifier(
 ) -> Result<&str, TypeScriptProgramError> {
     let name = source_range(range, text)?;
     if name.contains('\\')
-        || !rootlight_adapter_sdk::canonical_ecmascript_identifier(name, 256)
-            .is_some_and(|canonical| canonical == name)
+        || rootlight_adapter_sdk::canonical_ecmascript_identifier(name, 256)
+            .is_none_or(|canonical| canonical != name)
     {
         return Err(TypeScriptProgramError::Source);
     }

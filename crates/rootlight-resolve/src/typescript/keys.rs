@@ -176,19 +176,18 @@ pub(super) fn build<'a>(
                     owner.kind,
                     EntityKind::TypeAlias | EntityKind::Function | EntityKind::Struct
                 )
-                || !owner
+                || owner
                     .evidence
                     .source
                     .as_ref()
-                    .is_some_and(|s| s.span().file() == full.span().file())
+                    .is_none_or(|s| s.span().file() != full.span().file())
                 || reference.enclosing.is_some_and(|id| {
                     entities.get(&id).is_none_or(|e| {
                         !entity_current(e, files, provenance)
-                            || !e
-                                .evidence
+                            || e.evidence
                                 .source
                                 .as_ref()
-                                .is_some_and(|s| s.span().file() == full.span().file())
+                                .is_none_or(|s| s.span().file() != full.span().file())
                     })
                 })
             {

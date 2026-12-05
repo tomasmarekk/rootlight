@@ -717,7 +717,7 @@ fn simple_loop(
             }
             let mut children = clause.walk();
             let mut body = clause.named_children(&mut children);
-            if !body.next().is_some_and(|form| form.kind() == "list_lit") || body.next().is_some() {
+            if body.next().is_none_or(|form| form.kind() != "list_lit") || body.next().is_some() {
                 return Ok(false);
             }
         }

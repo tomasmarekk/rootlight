@@ -241,10 +241,9 @@ fn class_docstring(statement: Node<'_>) -> bool {
         && statement.named_child(0).is_some_and(|string| {
             string.kind() == "string" && !string.has_error() && {
                 let mut cursor = string.walk();
-                let plain = !string
+                !string
                     .named_children(&mut cursor)
-                    .any(|part| part.kind() == "interpolation");
-                plain
+                    .any(|part| part.kind() == "interpolation")
             }
         })
 }

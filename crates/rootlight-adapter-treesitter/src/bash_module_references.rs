@@ -476,9 +476,9 @@ fn direct_substitution<'tree>(
     if node.kind() != "command_substitution"
         || !raw(node, source).is_some_and(|bytes| bytes.starts_with(b"$(") && bytes.ends_with(b")"))
         || node.named_child_count() != 1
-        || !node
+        || node
             .named_child(0)
-            .is_some_and(|command| command.kind() == "command")
+            .is_none_or(|command| command.kind() != "command")
     {
         return None;
     }
@@ -756,7 +756,7 @@ pub(crate) fn prove(
                 } else if current.start_byte() <= node.start_byte() {
                     blocked = true
                 }
-            } else if !written_name.is_some_and(|name| name.kind() == "variable_name")
+            } else if written_name.is_none_or(|name| name.kind() != "variable_name")
                 && current.start_byte() <= node.start_byte()
             {
                 blocked = true

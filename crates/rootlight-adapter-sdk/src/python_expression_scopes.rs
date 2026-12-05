@@ -371,9 +371,9 @@ fn collect_scopes<'a>(
         else {
             continue;
         };
-        if !by_id
+        if by_id
             .get(&transcript)
-            .is_some_and(|owner| owner.syntax_kind().as_str() == DOCTEST_NAMESPACE)
+            .is_none_or(|owner| owner.syntax_kind().as_str() != DOCTEST_NAMESPACE)
         {
             continue;
         }

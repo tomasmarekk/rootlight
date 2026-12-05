@@ -116,10 +116,10 @@ pub(super) fn host_inline_complete(
             return Ok(false);
         }
         let index = inlines.partition_point(|span| span.start_byte() <= fact.span().start_byte());
-        if !index
+        if index
             .checked_sub(1)
             .and_then(|index| inlines.get(index))
-            .is_some_and(|span| fact.span().end_byte() <= span.end_byte())
+            .is_none_or(|span| fact.span().end_byte() > span.end_byte())
         {
             return Ok(false);
         }

@@ -1254,20 +1254,19 @@ impl<'source> CaptureCache<'source> {
                 "assignment" if parent.child_by_field_name("type") == Some(node) => {
                     return Ok(None);
                 }
+                // Only the leftmost iterable is evaluated by the outer function.
                 "list_comprehension"
                 | "set_comprehension"
                 | "dictionary_comprehension"
-                | "generator_expression" => {
-                    // Only the leftmost iterable is evaluated by the outer function.
+                | "generator_expression"
                     if !in_for_iterable
                         || !super::python_written_effects::first_comprehension_clause(
                             parent,
                             node,
                             || self.step(cancel),
-                        )?
-                    {
-                        return Ok(Some(EvaluationScope::Comprehension(parent)));
-                    }
+                        )? =>
+                {
+                    return Ok(Some(EvaluationScope::Comprehension(parent)));
                 }
                 _ => {}
             }
@@ -1343,9 +1342,9 @@ impl<'source> CaptureCache<'source> {
                 node.kind() == "identifier"
                     && node.start_byte() == candidate.start
                     && node.end_byte() == candidate.end
-                    && !node
+                    && node
                         .parent()
-                        .is_some_and(|parent| parent.kind() == "attribute")
+                        .is_none_or(|parent| parent.kind() != "attribute")
             })
     }
 

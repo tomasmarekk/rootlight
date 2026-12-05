@@ -137,7 +137,7 @@ impl<'source> CaptureCache<'source> {
     ) -> Result<Option<Node<'tree>>, AdapterError> {
         cancel.check()?;
         if node.kind() != "while_statement"
-            || !node.child(0).is_some_and(|token| token.kind() == "while")
+            || node.child(0).is_none_or(|token| token.kind() != "while")
         {
             return Ok(None);
         }

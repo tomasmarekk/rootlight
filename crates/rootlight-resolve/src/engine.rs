@@ -4751,10 +4751,7 @@ mod python_parameter_source_tests {
                 OccurrenceRole::CallSite,
             ),
             ("python.qualified_call.call", OccurrenceRole::CallSite),
-            (
-                rootlight_adapter_sdk::PYTHON_MODULE_MEMBER_CALL,
-                OccurrenceRole::CallSite,
-            ),
+            ("python.module_member_call.call", OccurrenceRole::CallSite),
             ("python.from_import_call.call", OccurrenceRole::CallSite),
             ("python.doctest_callee.call", OccurrenceRole::CallSite),
             (

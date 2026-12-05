@@ -47,9 +47,9 @@ fn statement(
     if node.kind() != "quad"
         || !clean(node, source)
         || !physical_line(node, source)
-        || !node
+        || node
             .parent()
-            .is_some_and(|parent| parent.kind() == "document")
+            .is_none_or(|parent| parent.kind() != "document")
     {
         return Ok(false);
     }
@@ -62,7 +62,7 @@ fn statement(
         };
         if children.next().is_some()
             || !clean(term, source)
-            || !term.parent().is_some_and(|parent| parent.id() == node.id())
+            || term.parent().is_none_or(|parent| parent.id() != node.id())
             || !match field {
                 "subject" | "predicate" => term.kind() == "identifier",
                 "object" => matches!(term.kind(), "identifier" | "default_value"),
@@ -131,12 +131,12 @@ pub(super) fn candidate(
             let Some(parent) = value.parent() else {
                 return Ok(None);
             };
-            if !value
+            if value
                 .child_by_field_name("value")
-                .is_some_and(|inner| inner.id() == node.id())
-                || !parent
+                .is_none_or(|inner| inner.id() != node.id())
+                || parent
                     .child_by_field_name("object")
-                    .is_some_and(|object| object.id() == value.id())
+                    .is_none_or(|object| object.id() != value.id())
                 || !statement(parent, source, cancellation)?
             {
                 return Ok(None);

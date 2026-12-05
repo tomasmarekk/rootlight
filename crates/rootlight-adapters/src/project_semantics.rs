@@ -11306,8 +11306,8 @@ fn typescript_parameter_method_header<'source>(
     };
     if written_name == "constructor"
         || written_name.contains('\\')
-        || !canonical_ecmascript_identifier(written_name, written_name.len())
-            .is_some_and(|canonical| canonical.as_ref() == written_name)
+        || canonical_ecmascript_identifier(written_name, written_name.len())
+            .is_none_or(|canonical| canonical.as_ref() != written_name)
     {
         return Ok(false);
     }
@@ -11415,8 +11415,8 @@ fn typescript_parameter_field_owner<'source>(
         return Ok(None);
     };
     if name.contains('\\')
-        || !canonical_ecmascript_identifier(name, name.len())
-            .is_some_and(|canonical| canonical.as_ref() == name)
+        || canonical_ecmascript_identifier(name, name.len())
+            .is_none_or(|canonical| canonical.as_ref() != name)
     {
         return Ok(None);
     }

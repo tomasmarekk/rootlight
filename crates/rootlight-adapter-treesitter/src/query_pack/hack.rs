@@ -122,10 +122,7 @@ impl<'source> CaptureCache<'source> {
     }
 
     fn namespace(&mut self, node: Node<'_>, cancel: &Cancellation) -> Result<bool, AdapterError> {
-        if !node
-            .parent()
-            .is_some_and(|parent| parent.kind() == "script")
-        {
+        if node.parent().is_none_or(|parent| parent.kind() != "script") {
             return Ok(false);
         }
         if node.child_by_field_name("name").is_some() && !self.named(node, cancel)? {

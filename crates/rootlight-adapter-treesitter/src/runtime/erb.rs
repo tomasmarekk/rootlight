@@ -208,11 +208,11 @@ impl TreeSitterProvider {
             if matches!(
                 child.role,
                 StructuralRole::Definition | StructuralRole::Reference | StructuralRole::CallName
-            ) && !logical_ranges
+            ) && logical_ranges
                 .partition_point(|range| range.start <= child.start)
                 .checked_sub(1)
                 .and_then(|index| logical_ranges.get(index))
-                .is_some_and(|range| child.end <= range.end)
+                .is_none_or(|range| child.end > range.end)
             {
                 return Err(provider_failure("erb-ruby-endpoint-outside-code"));
             }

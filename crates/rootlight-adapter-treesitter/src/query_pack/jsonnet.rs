@@ -616,9 +616,9 @@ impl<'source> Context<'source> {
                     return Ok(None);
                 }
                 if (binding.syntax == "jsonnet.function") != only_functions
-                    || !by_name
+                    || by_name
                         .get(&(binding.owner, binding.field, binding.name))
-                        .is_some_and(|group| group.len() == 1)
+                        .is_none_or(|group| group.len() != 1)
                     || (binding.syntax == "jsonnet.parameter"
                         && !result.declarations.contains_key(&binding.owner))
                 {

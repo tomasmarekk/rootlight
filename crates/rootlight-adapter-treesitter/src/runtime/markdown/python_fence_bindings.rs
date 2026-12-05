@@ -11,6 +11,8 @@ struct Binding {
     writes_value: bool,
 }
 
+type WrittenSlots<'source> = HashMap<&'source [u8], Option<Binding>>;
+
 pub(super) fn refine(
     tree: &Tree,
     source: &[u8],
@@ -133,7 +135,7 @@ fn written_slots<'source>(
     root: Node<'_>,
     source: &'source [u8],
     cancel: &Cancellation,
-) -> Result<Option<HashMap<&'source [u8], Option<Binding>>>, AdapterError> {
+) -> Result<Option<WrittenSlots<'source>>, AdapterError> {
     let mut bindings = HashMap::new();
     let mut cursor = root.walk();
     for statement in root.named_children(&mut cursor) {

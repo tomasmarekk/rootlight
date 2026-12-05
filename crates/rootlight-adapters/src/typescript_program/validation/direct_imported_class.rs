@@ -426,10 +426,10 @@ pub(super) fn written_bindings(
     source_range(import.statement, text)?;
     let literal = source_range(import.module_literal, text)?;
     if !contains_range(import.statement, import.module_literal)
-        || !literal
+        || literal
             .strip_prefix(['\'', '"'])
             .and_then(|value| value.strip_suffix(['\'', '"']))
-            .is_some_and(|value| value == module)
+            .is_none_or(|value| value != module)
     {
         return Err(TypeScriptProgramError::Source);
     }

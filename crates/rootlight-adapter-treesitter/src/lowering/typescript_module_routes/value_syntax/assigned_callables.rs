@@ -86,7 +86,7 @@ impl TypeScriptValueSyntax {
                     || text.contains(&b'\\')
                     || (text == spelling
                         && node != name
-                        && !permitted_write.is_some_and(|extent| self.span(node) == Some(extent))
+                        && permitted_write.is_none_or(|extent| self.span(node) != Some(extent))
                         && !read_access(node, work, cancellation)?))
             {
                 return Ok(false);

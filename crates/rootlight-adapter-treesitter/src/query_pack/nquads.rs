@@ -17,9 +17,9 @@ fn statement(
 ) -> Result<bool, AdapterError> {
     if node.kind() != "quad"
         || !clean(node, source)
-        || !node
+        || node
             .parent()
-            .is_some_and(|parent| parent.kind() == "document")
+            .is_none_or(|parent| parent.kind() != "document")
     {
         return Ok(false);
     }
@@ -35,7 +35,7 @@ fn statement(
         };
         if children.next().is_some()
             || !clean(term, source)
-            || !term.parent().is_some_and(|parent| parent.id() == node.id())
+            || term.parent().is_none_or(|parent| parent.id() != node.id())
             || !match field {
                 "subject" | "graph" => matches!(term.kind(), "iri_reference" | "blank_node_label"),
                 "predicate" => term.kind() == "iri_reference",
@@ -103,12 +103,12 @@ pub(super) fn candidate(
             let Some(parent) = literal.parent() else {
                 return Ok(None);
             };
-            if !literal
+            if literal
                 .child_by_field_name("value")
-                .is_some_and(|value| value.id() == node.id())
-                || !parent
+                .is_none_or(|value| value.id() != node.id())
+                || parent
                     .child_by_field_name("object")
-                    .is_some_and(|object| object.id() == literal.id())
+                    .is_none_or(|object| object.id() != literal.id())
                 || !statement(parent, source, cancellation)?
             {
                 return Ok(None);

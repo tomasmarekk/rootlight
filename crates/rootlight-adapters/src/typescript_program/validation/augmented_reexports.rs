@@ -79,8 +79,8 @@ fn route<'a>(
     Ok(row)
 }
 
-fn validate_decl<'a>(
-    declaration: &'a TypeScriptProgramAugmentedDeclaration,
+fn validate_decl(
+    declaration: &TypeScriptProgramAugmentedDeclaration,
     source: &str,
     name: &str,
     physical: &str,

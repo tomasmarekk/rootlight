@@ -8,6 +8,8 @@ use rootlight_adapter_sdk::{AdapterError, SinkError};
 use rootlight_cancel::Cancellation;
 use tree_sitter::Node;
 
+type DirectiveSlots = HashMap<(Option<usize>, NameKey), Option<(usize, usize)>>;
+
 /// One bounded complete-source certificate for written module binders.
 #[derive(Default)]
 pub(super) struct ModuleBindings {
@@ -25,7 +27,7 @@ pub(super) struct ModuleBindings {
     callables: HashMap<NameKey, WrittenCallable>,
     function_locals: HashMap<usize, LocalNames>,
     directive_names: HashSet<NameKey>,
-    directive_slots: HashMap<(Option<usize>, NameKey), Option<(usize, usize)>>,
+    directive_slots: DirectiveSlots,
     directive_definitions: HashSet<usize>,
     nonlocal_writes: HashSet<NameKey>,
     directive_unknown: bool,
@@ -379,11 +381,11 @@ impl ModuleBindings {
                         )? =>
                 {
                     cache.cache_comprehension(root, scope, cancel)?;
-                    if !cache
+                    if cache
                         .comprehensions
                         .get(&scope.id())
                         .and_then(Option::as_ref)
-                        .is_some_and(|names| !names.contains_key(&key))
+                        .is_none_or(|names| names.contains_key(&key))
                     {
                         return Ok(None);
                     }
@@ -1558,15 +1560,15 @@ impl ModuleBindings {
                     _ => binder = None,
                 }
             }
-            if let Some(binder) = binder {
-                if let Some(key) = cache.key(binder, cancel)? {
-                    locals
-                        .names
-                        .try_reserve(1)
-                        .map_err(|_| SinkError::AllocationFailed)?;
-                    locals.names.insert(key);
-                    continue;
-                }
+            if let Some(binder) = binder
+                && let Some(key) = cache.key(binder, cancel)?
+            {
+                locals
+                    .names
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                locals.names.insert(key);
+                continue;
             }
             locals.unknown = true;
         }
@@ -1987,16 +1989,12 @@ impl ModuleBindings {
                         && node.child_by_field_name("right").is_none()
                         && node.child_by_field_name("type").is_some();
                     let target = match node.kind() {
-                        "for_statement"
-                            if !function_scope
-                                && left.kind() == "identifier"
-                                && let Some(body) = node.child_by_field_name("body") =>
-                        {
-                            Target::ModuleIteration {
+                        "for_statement" if !function_scope && left.kind() == "identifier" => node
+                            .child_by_field_name("body")
+                            .map_or(Target::Iteration, |body| Target::ModuleIteration {
                                 begin: body.start_byte(),
                                 end: body.end_byte(),
-                            }
-                        }
+                            }),
                         "for_statement" | "for_in_clause" => Target::Iteration,
                         "augmented_assignment"
                             if cache.augmented_assignment_name(node, cancel)?.is_some() =>

@@ -224,10 +224,9 @@ pub(super) fn validate(
             i.statement_end,
             i.literal_start,
             i.literal_end,
-        )) {
-            if slot.replace(i).is_some() {
-                return Err(TypeScriptProgramError::Identity);
-            }
+        )) && slot.replace(i).is_some()
+        {
+            return Err(TypeScriptProgramError::Identity);
         }
     }
     let diagnostics = program

@@ -626,8 +626,12 @@ fn corroborating_use(
     loop {
         work.step()?;
         let node = cursor.node();
-        match node.kind() {
-            "element" if let Some((opening, tag)) = opening_tag(source, node) => {
+        let kind = node.kind();
+        let opening = (kind == "element")
+            .then(|| opening_tag(source, node))
+            .flatten();
+        match (kind, opening) {
+            ("element", Some((opening, tag))) => {
                 let mut blocked = tag.eq_ignore_ascii_case(b"slot");
                 let mut replaces_children = false;
                 let mut seen = false;
@@ -652,14 +656,13 @@ fn corroborating_use(
                         blocked = true;
                         break;
                     }
-                    if (name.starts_with(b":") && name.len() > 1)
+                    if ((name.starts_with(b":") && name.len() > 1)
                         || (name.starts_with(b"v-bind:") && name.len() > 7)
-                        || name == b"v-model"
+                        || name == b"v-model")
+                        && let Some(value) = attribute_value(source, attr)
                     {
-                        if let Some(value) = attribute_value(source, attr) {
-                            work.spend(value.len())?;
-                            seen |= matches_written_alias(source, value, aliases, work)?;
-                        }
+                        work.spend(value.len())?;
+                        seen |= matches_written_alias(source, value, aliases, work)?;
                     }
                 }
                 if !blocked {
@@ -671,7 +674,7 @@ fn corroborating_use(
                     }
                 }
             }
-            "text" => {
+            ("text", _) => {
                 let span = node.byte_range();
                 work.spend(span.len())?;
                 let mut at = span.start;

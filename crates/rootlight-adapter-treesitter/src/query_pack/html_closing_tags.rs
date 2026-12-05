@@ -83,9 +83,9 @@ impl<'source, 'tree> CaptureCache<'source, 'tree> {
         cancel.check()?;
         if !matches!(role, StructuralRole::Reference | StructuralRole::Signature)
             || node.kind() != "tag_name"
-            || !node
+            || node
                 .parent()
-                .is_some_and(|parent| parent.kind() == "end_tag")
+                .is_none_or(|parent| parent.kind() != "end_tag")
         {
             return Ok(true);
         }

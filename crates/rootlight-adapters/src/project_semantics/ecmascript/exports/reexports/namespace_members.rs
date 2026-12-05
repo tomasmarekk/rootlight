@@ -46,9 +46,9 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 else {
                     continue;
                 };
-                if !entities_by_symbol
+                if entities_by_symbol
                     .get(owner)
-                    .is_some_and(|entity| entity.kind == EntityKind::Enum)
+                    .is_none_or(|entity| entity.kind != EntityKind::Enum)
                 {
                     continue;
                 }
