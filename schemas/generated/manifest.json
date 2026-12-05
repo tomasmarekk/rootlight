@@ -10,7 +10,7 @@
   "inputs": [
     {
       "path": "Cargo.lock",
-      "blake3": "2e4c313cc41b232a35eb309522c4bddca11a20d70c348ab26798a1e04b2e4a70"
+      "blake3": "cda2ee205ef4cfb36803d66d7e437019bc82645e5569c9030d17a495e2fc4220"
     },
     {
       "path": "crates/rootlight-catalog/src/schema.rs",
@@ -34,11 +34,11 @@
     },
     {
       "path": "crates/rootlight-ir/src/lexical.rs",
-      "blake3": "758f6a2b5dcb8ef262e25b36d3413908ed43d548da5210670a6bc2b5426ad78e"
+      "blake3": "bd26052cb9928df3e4b9b2c515c418b6e239d27c6d48e1c43506e40548ea83f5"
     },
     {
       "path": "crates/rootlight-ir/src/lib.rs",
-      "blake3": "69269ecd3cbcd451d165db978afc9265a16d5f02857cdde3507460b41ea94f14"
+      "blake3": "8fecadd6b125f2efb008a3e52e1f7afb460158a2d0f10be063b2a047d6f7849c"
     },
     {
       "path": "crates/rootlight-ir/src/normalized.rs",
@@ -110,7 +110,7 @@
     },
     {
       "path": "crates/rootlight-storage/src/generation.rs",
-      "blake3": "38766efe343f30cb4221a4415abb683fa22d801a50f4bed2bee58ee315b5ef7d"
+      "blake3": "92ce9bf6cf75d38eccbc6099284f60dc30b12a2954ecf20242dd0558379d25f9"
     },
     {
       "path": "proto/adapter_v1.proto",

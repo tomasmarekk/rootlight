@@ -1,6 +1,6 @@
 {
   "schema": "rootlight.mcp-budget-conformance/1",
-  "source_revision": "d2b3f3f38ce9eceb3425ba2dfce08d31c6a0976c",
+  "source_revision": "5eceb6c67bb66ee1fa4e7278b7e0024bef9823ee",
   "tools": [
     {
       "tool": "repo.index",
@@ -610,7 +610,7 @@
     },
     {
       "file": "apps/rootlight-mcp/src/executor/tests.rs",
-      "sha256": "0ecbb58ca8838a698eb7f9ff54ef5230ef0452a103a92d61ec1ab5f8ed886b27",
+      "sha256": "22ef69367567f71ed190e86cc64550b00671bae13eaf60f436055162fd4b3e70",
       "symbols": [
         "analytical_budget_lowers_every_public_resource_dimension",
         "omitted_analytical_budget_transports_the_complete_server_ceiling",
@@ -622,7 +622,7 @@
     },
     {
       "file": "apps/rootlight-daemon/src/first_slice.rs",
-      "sha256": "955c699bd79386a3e634cde98ba23082918e6001537b0c4973685fa5e4906379",
+      "sha256": "bb35d2772d1a8dc1c8a83c8e56a02b05f6b6a21776344a4b8a56b570f4956080",
       "symbols": [
         "peer_cancellation_leaves_work_lane_reusable_before_publication",
         "durable_commit_boundary_failure_is_terminal_and_publishes_nothing"
@@ -656,10 +656,10 @@
       "asset_sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
     },
     "input_schema": "rootlight.mcp-budget-conformance-input/1",
-    "input_sha256": "828175716926fd2334c39f7e5a8b72392b969a62fb2b2a1b337c9ad7cc25a77f",
+    "input_sha256": "4ca8d3165ca36319f12bfdf9013709e09c9caaa7b235dd5689496f2e35f8fafc",
     "serialized_bytes": 14379,
     "deterministic_estimated_tokens": 3595,
-    "actual_tokens": 3260,
+    "actual_tokens": 3262,
     "normalization": "none_exact_utf8",
     "framing": "canonical_compact_json_without_accounting_measurement"
   },
