@@ -848,13 +848,18 @@ fn embedded_code_uses_its_language_and_does_not_bind_other_markdown_examples() {
                     .any(|candidate| candidate.symbol == host
                         && candidate.reason == RejectionReason::LanguageMismatch)
             );
+            let foreign_rejection = if language == "python" {
+                RejectionReason::MissingLexicalEvidence
+            } else {
+                RejectionReason::OutsideLexicalScope
+            };
             assert!(
                 decision
                     .explanation
                     .rejected_candidates
                     .iter()
                     .any(|candidate| candidate.symbol == foreign
-                        && candidate.reason == RejectionReason::OutsideLexicalScope)
+                        && candidate.reason == foreign_rejection)
             );
         }
     }
@@ -2168,40 +2173,40 @@ fn bounded_candidate_ties_keep_physical_members_across_repositories() {
         let mut document = NormalizedIrDocument::empty(repository, generation);
         for (path, text, kind) in [
             (
-                "src/a.ts",
-                "declare function shared(): void;\n",
+                "src/a.js",
+                "function shared() {}\n",
                 Some(EntityKind::Function),
             ),
             (
-                "src/b.ts",
-                "declare function shared(): void;\n",
+                "src/b.js",
+                "function shared() {}\n",
                 Some(EntityKind::Function),
             ),
             (
-                "src/c.ts",
-                "declare function shared(): void;\n",
+                "src/c.js",
+                "function shared() {}\n",
                 Some(EntityKind::Function),
             ),
             (
-                "src/z.ts",
-                "declare const shared: unknown;\n",
+                "src/z.js",
+                "const shared = externalBinding;\n",
                 Some(EntityKind::ExternalSymbol),
             ),
-            ("src/use.ts", "new shared();\n", None),
+            ("src/use.js", "shared();\n", None),
         ] {
-            if locator_tie && path == "src/c.ts" {
+            if locator_tie && path == "src/c.js" {
                 continue;
             }
             let mut path_identity = path.as_bytes().to_vec();
             let locator = if locator_tie && kind == Some(EntityKind::Function) {
                 // Literal @raw-ff and Unix 0xff have the same presentation path.
-                let first: &[u8] = if path == "src/a.ts" {
+                let first: &[u8] = if path == "src/a.js" {
                     b"@raw-ff"
                 } else {
                     b"\xff"
                 };
                 path_identity.clear();
-                for component in [first, b"same.ts".as_slice()] {
+                for component in [first, b"same.js".as_slice()] {
                     let length = u32::try_from(component.len() + 1).unwrap();
                     path_identity.extend_from_slice(&length.to_be_bytes());
                     path_identity.push(u8::from(std::str::from_utf8(component).is_err()));
@@ -2211,13 +2216,13 @@ fn bounded_candidate_ties_keep_physical_members_across_repositories() {
                     rootlight_ir::FilePathLocator::new(
                         rootlight_ir::FilePathLocatorEncoding::UnixBytesV1,
                         vec![
-                            if path == "src/a.ts" {
+                            if path == "src/a.js" {
                                 "407261772d6666"
                             } else {
                                 "ff"
                             }
                             .to_owned(),
-                            "73616d652e7473".to_owned(),
+                            "73616d652e6a73".to_owned(),
                         ],
                     )
                     .unwrap(),
@@ -2226,7 +2231,7 @@ fn bounded_candidate_ties_keep_physical_members_across_repositories() {
                 None
             };
             let path = if locator.is_some() {
-                "@raw-ff/same.ts"
+                "@raw-ff/same.js"
             } else {
                 path
             };
@@ -2240,7 +2245,7 @@ fn bounded_candidate_ties_keep_physical_members_across_repositories() {
             let full = source_ref(repository, generation, file, hash, 0, length);
             document.files.push(FileRecord {
                 path_locator: locator,
-                language: "typescript".to_owned(),
+                language: "javascript".to_owned(),
                 byte_length: length,
                 evidence: FactEvidence {
                     source: Some(full),
@@ -2253,7 +2258,7 @@ fn bounded_candidate_ties_keep_physical_members_across_repositories() {
             if let Some(kind) = kind {
                 let symbol = rootlight_ids::derive_symbol(rootlight_ids::SymbolIdentity {
                     repository,
-                    language: "typescript",
+                    language: "javascript",
                     semantic_kind: rootlight_ir::entity_kind_identity_label(kind),
                     container_identity: &path_identity,
                     declared_identity: "shared",
@@ -2266,7 +2271,7 @@ fn bounded_candidate_ties_keep_physical_members_across_repositories() {
                     repository,
                     generation,
                     kind,
-                    language: "typescript".to_owned(),
+                    language: "javascript".to_owned(),
                     tier: AnalysisTier::TierB,
                     canonical_name: "shared".to_owned(),
                     display_name: "shared".to_owned(),
@@ -2292,13 +2297,13 @@ fn bounded_candidate_ties_keep_physical_members_across_repositories() {
                     generation,
                     file,
                     source: name.clone(),
-                    role: OccurrenceRole::Reference,
+                    role: OccurrenceRole::CallSite,
                     enclosing: None,
                     target: OccurrenceTarget::Unresolved {
                         text_hash: spelling,
                     },
                     syntactic_text_hash: spelling,
-                    syntax_kind: "typescript.identifier.reference".to_owned(),
+                    syntax_kind: "javascript.call.call".to_owned(),
                     provenance,
                     confidence: Confidence::new(550).unwrap(),
                     evidence: FactEvidence {
@@ -2323,7 +2328,7 @@ fn bounded_candidate_ties_keep_physical_members_across_repositories() {
             producer: ProducerIdentity::new("rootlight-resolve-fixture", "1.0", context).unwrap(),
             binary_digest: context,
             frontend_version: Some("fixture-1".to_owned()),
-            language: "typescript".to_owned(),
+            language: "javascript".to_owned(),
             tier: AnalysisTier::TierB,
             build_context: BuildContextIdentity::new(context),
             input_sources: sources.clone(),
@@ -2389,7 +2394,7 @@ fn bounded_candidate_ties_keep_physical_members_across_repositories() {
         let collision = document
             .files
             .iter()
-            .filter(|file| file.path == "@raw-ff/same.ts")
+            .filter(|file| file.path == "@raw-ff/same.js")
             .collect::<Vec<_>>();
         assert_eq!(collision.len(), 2);
         assert_ne!(collision[0].id, collision[1].id);
@@ -2470,16 +2475,16 @@ fn bounded_candidate_ties_keep_physical_members_across_repositories() {
         paths.sort();
         selected.push(paths);
     }
-    let ordinary = vec![("src/a.ts".to_owned(), None), ("src/z.ts".to_owned(), None)];
+    let ordinary = vec![("src/a.js".to_owned(), None), ("src/z.js".to_owned(), None)];
     let collision = vec![
         (
-            "@raw-ff/same.ts".to_owned(),
+            "@raw-ff/same.js".to_owned(),
             Some((
                 "unix_bytes_v1".to_owned(),
-                vec!["407261772d6666".to_owned(), "73616d652e7473".to_owned()],
+                vec!["407261772d6666".to_owned(), "73616d652e6a73".to_owned()],
             )),
         ),
-        ("src/z.ts".to_owned(), None),
+        ("src/z.js".to_owned(), None),
     ];
     assert_eq!(
         selected,
