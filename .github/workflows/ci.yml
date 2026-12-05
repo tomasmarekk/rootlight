@@ -431,9 +431,9 @@ jobs:
   platform:
     name: platform / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # Cold builds and complete preservation lifecycles need room before the
-    # remaining grammar and scale checks; keep product deadlines independent.
-    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 150 || 120 }}
+    # Cold Intel runners can spend more than 150 minutes on workspace tests
+    # before the remaining grammar and scale checks.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 210 || 120 }}
     strategy:
       fail-fast: false
       matrix:
