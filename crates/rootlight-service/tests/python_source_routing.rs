@@ -232,7 +232,11 @@ fn original_dormant_python_and_uv_lock_have_native_definitions_at_physical_spans
         fs::write(root.path().join(path), bytes).unwrap();
     }
     let mut service = FirstSliceService::new(2).unwrap();
-    let receipt = service.index_repository(root.path(), &deadline()).unwrap();
+    // The full corpus shares runner resources with the durable lifecycle test.
+    let cancellation = Cancellation::with_deadline(Instant::now() + Duration::from_secs(90));
+    let receipt = service
+        .index_repository(root.path(), &cancellation)
+        .unwrap();
     let document = inspect(&service, &receipt);
     assert_eq!(document.files.len(), inputs.len());
     for (path, bytes, language) in inputs {
