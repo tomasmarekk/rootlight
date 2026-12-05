@@ -56986,7 +56986,7 @@ mod tests {
                 assert_eq!(
                     observed.fits(),
                     fits,
-                    "{project_count} projects, limit {limit}"
+                    "classic resolution must respect the measured work boundary"
                 );
                 assert!(
                     &output == document,
