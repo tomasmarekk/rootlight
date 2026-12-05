@@ -305,8 +305,7 @@ fn durable(mode: FirstSliceIndexMode) {
             .diagnostics
             .iter()
             .all(|row| !row.code.ends_with("-fallback")),
-        "unexpected project fallback: {:?}",
-        first.diagnostics
+        "TypeScript project analysis must complete without fallback"
     );
     let ids = inspect(&service, &first, SOURCE, 4, mode);
     let noop = service
@@ -622,8 +621,7 @@ fn sibling_arrow_and_inner_block_shadow_targets_keep_physical_declarations() {
                 .diagnostics
                 .iter()
                 .all(|row| !row.code.ends_with("-fallback")),
-            "unexpected project fallback: {:?}",
-            receipt.diagnostics
+            "TypeScript project analysis must complete without fallback"
         );
         let snapshot = service
             .loaded_generation_snapshot(receipt.generation)

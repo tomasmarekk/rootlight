@@ -188,8 +188,7 @@ fn compiler_import_deep_lifecycle(root_bound: bool) {
                 .diagnostics
                 .iter()
                 .all(|row| !row.code.ends_with("-fallback")),
-            "{:?}",
-            receipt.diagnostics
+            "TypeScript project analysis must complete without fallback"
         );
         receipt
     };

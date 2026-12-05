@@ -484,13 +484,7 @@ fn utf16_prefix_edits_artifact_replay_and_exact_raw_fact_floor_preserve_complete
             assert_eq!(
                 writes(indexed.document()).len(),
                 2,
-                "exact floor: encoding={encoding} prefix={prefix:?} required={required} gaps={:?}",
-                indexed
-                    .document()
-                    .skipped_regions
-                    .iter()
-                    .map(|gap| (&gap.detail, gap.reason, gap.source.span()))
-                    .collect::<Vec<_>>()
+                "the exact syntax floor retains both written stores"
             );
             assert_eq!(artifact.syntax_fact_count(), required);
             assert_eq!(

@@ -56961,7 +56961,10 @@ mod tests {
                     fits,
                     "{project_count} projects, limit {limit}"
                 );
-                assert_eq!(&output, document);
+                assert!(
+                    &output == document,
+                    "fragment round trip preserves the document"
+                );
             }
         }
     }

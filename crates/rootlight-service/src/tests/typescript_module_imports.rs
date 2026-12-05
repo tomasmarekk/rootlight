@@ -1383,8 +1383,7 @@ fn native_import_authority_survives_deep_partition_pressure_and_reopen() {
                 .diagnostics
                 .iter()
                 .all(|row| !row.code.ends_with("-fallback")),
-            "{:?}",
-            receipt.diagnostics
+            "TypeScript project analysis must complete without fallback"
         );
         let snapshot = service
             .loaded_generation_snapshot(receipt.generation)
@@ -2858,8 +2857,7 @@ fn deep_module_name_fields_keep_export_origins_through_edit_restore_and_reopen()
                     .diagnostics
                     .iter()
                     .all(|row| !row.code.ends_with("-fallback")),
-                "{:?}",
-                receipt.diagnostics
+                "TypeScript project analysis must complete without fallback"
             );
             assert!(
                 service

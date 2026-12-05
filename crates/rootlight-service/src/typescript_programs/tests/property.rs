@@ -2142,8 +2142,7 @@ register(() => {
                 .diagnostics
                 .iter()
                 .all(|row| !row.code.ends_with("-fallback")),
-            "{:?}",
-            receipt.diagnostics
+            "TypeScript project analysis must complete without fallback"
         );
         let snapshot = service
             .loaded_generation_snapshot(receipt.generation)

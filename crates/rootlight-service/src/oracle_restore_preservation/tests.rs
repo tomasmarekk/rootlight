@@ -384,13 +384,7 @@ fn assert_sources(
     preserved_note
 }
 
-fn assert_selective_facts(
-    service: &FirstSliceService,
-    generation: GenerationId,
-    stage: &str,
-    calibration_observed: u64,
-    ceiling: u64,
-) {
+fn assert_selective_facts(service: &FirstSliceService, generation: GenerationId, stage: &str) {
     let cancellation = Cancellation::new();
     let snapshot = service.loaded_generation_snapshot(generation).unwrap();
     let document = snapshot.document();
@@ -399,54 +393,19 @@ fn assert_selective_facts(
         .iter()
         .find(|file| file.path == "b.cs")
         .unwrap();
-    let failure_context = || {
-        let files: Vec<_> = document
-            .files
-            .iter()
-            .map(|file| {
-                let entities = document
-                    .entities
-                    .iter()
-                    .filter(|entity| {
-                        entity
-                            .evidence
-                            .source
-                            .as_ref()
-                            .is_some_and(|source| source.span().file() == file.id)
-                    })
-                    .count();
-                let occurrences = document
-                    .occurrences
-                    .iter()
-                    .filter(|site| site.source.span().file() == file.id)
-                    .count();
-                let gaps = document
-                    .skipped_regions
-                    .iter()
-                    .filter(|gap| gap.source.span().file() == file.id)
-                    .count();
-                (entities, occurrences, gaps)
-            })
-            .collect();
-        format!(
-            "stage={stage} generation={generation} calibration_observed={calibration_observed} ceiling={ceiling} file_counts=(entities,occurrences,gaps){files:?}"
-        )
-    };
     assert!(
         document
             .entities
             .iter()
             .any(|entity| entity.canonical_name == "First"),
-        "{}",
-        failure_context()
+        "{stage} retains the first written declaration"
     );
     assert!(
         document
             .entities
             .iter()
             .any(|entity| entity.canonical_name == "Last"),
-        "{}",
-        failure_context()
+        "{stage} retains the last written declaration"
     );
     assert!(!document.entities.iter().any(|entity| {
         entity
@@ -598,7 +557,7 @@ fn ordinary_restore_limit_preserves_prefix_later_files_metadata_and_exact_source
         });
         let first_refusal_count = refused.len();
         assert_current_restore_quotes(&service, first.generation, "first-index", ceiling);
-        assert_selective_facts(&service, first.generation, "first-index", observed, ceiling);
+        assert_selective_facts(&service, first.generation, "first-index");
         let original_note = assert_sources(&service, first.generation, root.path());
         let noop = durable::with_restore_test_ceiling(ceiling, || {
             service.index_repository(root.path(), &cancellation)
@@ -630,13 +589,7 @@ fn ordinary_restore_limit_preserves_prefix_later_files_metadata_and_exact_source
         assert_ne!(changed.generation, first.generation);
         assert_eq!(changed.parent, Some(first.generation));
         assert_current_restore_quotes(&service, changed.generation, "changed-index", ceiling);
-        assert_selective_facts(
-            &service,
-            changed.generation,
-            "changed-index",
-            observed,
-            ceiling,
-        );
+        assert_selective_facts(&service, changed.generation, "changed-index");
         let changed_note = assert_sources(&service, changed.generation, root.path());
         drop(service);
         let reopened = durable::with_restore_test_ceiling(ceiling, || {
@@ -647,20 +600,8 @@ fn ordinary_restore_limit_preserves_prefix_later_files_metadata_and_exact_source
             reopened.active_generation_for(first.repository),
             Some(changed.generation)
         );
-        assert_selective_facts(
-            &reopened,
-            first.generation,
-            "reopened-first",
-            observed,
-            ceiling,
-        );
-        assert_selective_facts(
-            &reopened,
-            changed.generation,
-            "reopened-changed",
-            observed,
-            ceiling,
-        );
+        assert_selective_facts(&reopened, first.generation, "reopened-first");
+        assert_selective_facts(&reopened, changed.generation, "reopened-changed");
         assert_eq!(
             assert_note_metadata(&reopened, first.generation),
             original_note

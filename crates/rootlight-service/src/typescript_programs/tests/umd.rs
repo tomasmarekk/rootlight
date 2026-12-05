@@ -239,8 +239,7 @@ fn index(service: &mut FirstSliceService, root: &TempDir) -> GenerationId {
             .diagnostics
             .iter()
             .all(|row| !row.code.ends_with("-fallback")),
-        "{:?}",
-        receipt.diagnostics
+        "TypeScript project analysis must complete without fallback"
     );
     receipt.generation
 }

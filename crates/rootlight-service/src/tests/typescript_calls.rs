@@ -168,8 +168,7 @@ fn native_calls_survive_real_deep_project_subset_and_durable_reopen() {
             .diagnostics
             .iter()
             .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
-        "{:?}",
-        first.diagnostics
+        "TypeScript project analysis must complete without fallback"
     );
     let document = service
         .loaded_generation_snapshot(first.generation)
@@ -370,8 +369,7 @@ fn native_calls_preserve_unmodified_project_confidence_and_follow_source_edits()
             .diagnostics
             .iter()
             .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
-        "{:?}",
-        first.diagnostics
+        "TypeScript project analysis must complete without fallback"
     );
     let project_sites = snapshot
         .document()
@@ -419,8 +417,7 @@ fn native_calls_preserve_unmodified_project_confidence_and_follow_source_edits()
                 .diagnostics
                 .iter()
                 .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
-            "{:?}",
-            receipt.diagnostics
+            "TypeScript project analysis must complete without fallback"
         );
         let snapshot = service
             .loaded_generation_snapshot(receipt.generation)
@@ -510,8 +507,7 @@ fn native_calls_keep_method_and_lexical_contexts_without_inventing_callers() {
         deep.diagnostics
             .iter()
             .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
-        "{:?}",
-        deep.diagnostics
+        "TypeScript project analysis must complete without fallback"
     );
     let snapshot = service.loaded_generation_snapshot(deep.generation).unwrap();
     assert_composed_calls(snapshot.document(), &native);
@@ -2158,8 +2154,7 @@ fn typescript_direct_constructor_survives_deep_with_only_a_site_owned_call() {
             .diagnostics
             .iter()
             .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
-        "{:?}",
-        receipt.diagnostics
+        "TypeScript project analysis must complete without fallback"
     );
     let snapshot = service
         .loaded_generation_snapshot(receipt.generation)
@@ -2333,8 +2328,7 @@ fn typescript_module_function_constructor_survives_deep_edit_and_restore() {
                 .diagnostics
                 .iter()
                 .all(|item| !item.code.ends_with("-fallback")),
-            "{:?}",
-            receipt.diagnostics
+            "TypeScript project analysis must complete without fallback"
         );
         let snapshot = service
             .loaded_generation_snapshot(receipt.generation)
@@ -2508,8 +2502,7 @@ fn typescript_block_constructors_survive_deep_with_exact_site_edges() {
             .diagnostics
             .iter()
             .all(|row| !row.code.ends_with("-fallback")),
-        "{:?}",
-        receipt.diagnostics
+        "TypeScript project analysis must complete without fallback"
     );
     let generation = service
         .loaded_generation_snapshot(receipt.generation)
@@ -7015,8 +7008,7 @@ fn type_queries_preserve_module_overloads_without_global_augmentation_candidates
             .diagnostics
             .iter()
             .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
-        "{:?}",
-        receipt.diagnostics
+        "TypeScript project analysis must complete without fallback"
     );
     let producer = documents.lock().unwrap().clone();
     let [producer] = producer.as_slice() else {

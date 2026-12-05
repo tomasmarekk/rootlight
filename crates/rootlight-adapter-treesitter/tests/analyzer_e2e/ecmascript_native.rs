@@ -4798,7 +4798,7 @@ fn optional_export_and_markdown_method_witnesses_preserve_required_preflight() {
                     .iter()
                     .any(|fact| fact.syntax_kind().as_str() == optional_label),
                 expected_witness,
-                "{path} at {maximum}"
+                "optional witness retention must match the selected budget"
             );
             let retained = analyzer.prepare_artifact(&replay, &deadline()).unwrap();
             assert_eq!(

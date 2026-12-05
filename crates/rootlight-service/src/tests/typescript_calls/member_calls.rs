@@ -520,8 +520,7 @@ fn member_calls_preserve_receiver_candidates_after_final_resolution() {
                     .diagnostics
                     .iter()
                     .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
-                "{:?}",
-                receipt.diagnostics
+                "TypeScript project analysis must complete without fallback"
             );
             let snapshot = service
                 .loaded_generation_snapshot(receipt.generation)
