@@ -1194,7 +1194,7 @@ fn record_storage_trace(
     manifest: &Path,
     response: Option<&Value>,
 ) -> Result<Value, VerticalError> {
-    let bytes = match fs::read(manifest) {
+    let bytes = match read_storage_evidence(manifest) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(source) => {
@@ -1270,7 +1270,7 @@ fn storage_manifests(directory: &Path) -> Result<Vec<Value>, VerticalError> {
             "isolated catalog directory name is not UTF-8",
         ))?;
         for name in ["manifest.json", "activation.json", "logical-snapshot.json"] {
-            let bytes = match fs::read(entry.path().join(name)) {
+            let bytes = match read_storage_evidence(&entry.path().join(name)) {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(source) => {
@@ -1292,6 +1292,22 @@ fn storage_manifests(directory: &Path) -> Result<Vec<Value>, VerticalError> {
     }
     manifests.sort_by_key(|value| (value["directory"].to_string(), value["name"].to_string()));
     Ok(manifests)
+}
+
+fn read_storage_evidence(path: &Path) -> io::Result<Vec<u8>> {
+    let mut result = fs::read(path);
+    if cfg!(windows) {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        // Recovery can briefly deny sharing while opening the manifest.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while matches!(&result, Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+            result = fs::read(path);
+        }
+    }
+    result
 }
 
 fn storage_record<'a>(
@@ -1753,6 +1769,43 @@ fn verify_closed_output(output: &Receiver<OutputEvent>) -> Result<(), VerticalEr
 mod tests {
     use super::{WrittenFile, encode, expected_spans, files};
     use rootlight_mcp_contract::source_text::SourceTextEncoding;
+
+    #[cfg(windows)]
+    #[test]
+    fn storage_evidence_reads_exact_bytes_after_exclusive_handle_closes() {
+        use std::{fs, io, os::windows::fs::OpenOptionsExt, sync::mpsc, thread, time::Duration};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("manifest.json");
+        let bytes = br#"{"version":1}"#;
+        fs::write(&path, bytes).unwrap();
+        let exclusive = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(32));
+
+        thread::scope(|scope| {
+            let (started, ready) = mpsc::sync_channel(0);
+            let reader = scope.spawn(move || {
+                started.send(()).unwrap();
+                super::read_storage_evidence(&path)
+            });
+            ready.recv().unwrap();
+            thread::sleep(Duration::from_millis(100));
+            let finished_while_locked = reader.is_finished();
+            drop(exclusive);
+            assert!(!finished_while_locked);
+            assert_eq!(reader.join().unwrap().unwrap(), bytes);
+        });
+        assert_eq!(
+            super::read_storage_evidence(&directory.path().join("missing"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
 
     #[test]
     fn cancelled_request_evidence_rejects_a_late_response_before_eof() {
