@@ -1066,17 +1066,20 @@ impl QueryPack {
                 .any(|(quantifier, role)| {
                     *quantifier != CaptureQuantifier::Zero && *role == StructuralRole::Reference
                 });
-            // A source-certified use retains its existing native Call separately
-            // from the companion Reference, including at the exact fact floor.
-            let has_source_certified_call =
-                matches!(family, GrammarFamily::Python | GrammarFamily::Php)
-                    && identity_query
-                        .capture_quantifiers(pattern)
-                        .iter()
-                        .zip(&roles_by_capture)
-                        .any(|(quantifier, role)| {
-                            *quantifier != CaptureQuantifier::Zero && *role == StructuralRole::Call
-                        });
+            // Call captures also supply required callback witnesses in ECMAScript.
+            let has_source_certified_call = matches!(
+                family,
+                GrammarFamily::Python
+                    | GrammarFamily::Php
+                    | GrammarFamily::JavaScript
+                    | GrammarFamily::TypeScript
+            ) && identity_query
+                .capture_quantifiers(pattern)
+                .iter()
+                .zip(&roles_by_capture)
+                .any(|(quantifier, role)| {
+                    *quantifier != CaptureQuantifier::Zero && *role == StructuralRole::Call
+                });
             let has_identity_capture = identity_query
                 .capture_quantifiers(pattern)
                 .iter()
@@ -1296,6 +1299,9 @@ impl QueryPack {
             limits,
             |mut candidate| {
                 if crate::ecmascript_identifier_effects::required_reference(candidate)
+                    || (candidate.required
+                        && candidate.role == StructuralRole::Reference
+                        && crate::ecmascript_value_loads::labels(candidate.syntax).is_some())
                     || (family == GrammarFamily::Css
                         && candidate.required
                         && candidate.role == StructuralRole::Reference

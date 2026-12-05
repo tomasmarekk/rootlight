@@ -902,6 +902,8 @@ fn required_syntax_fact_count_from_output(
                         fact.syntax_kind().as_str(),
                         "typescript.runtime_callback.signature"
                             | "ecmascript.argument_callback.signature"
+                            | "typescript.value_consumption.signature"
+                            | "javascript.value_consumption.signature"
                             | "typescript.const_callable_owner.signature"
                             | "typescript.returned_callable_owner.signature"
                             | "typescript.assigned_callable_owner.signature"
@@ -1100,6 +1102,7 @@ fn required_syntax_fact_count_from_output(
             || ocaml_bindings::required(fact)
             || astro_reads::required(fact)
             || ecmascript_identifier_effects::role(fact).is_some()
+            || crate::ecmascript_value_loads::required_reference(fact)
             || typescript_const::required(fact)
             || typescript_computed_keys::reserved_reference(fact)
             || assignment_references.contains(&fact.local_id())

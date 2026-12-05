@@ -255,6 +255,16 @@ pub(crate) fn javascript_value_read_metadata(fact: &SyntaxFact) -> bool {
     )
 }
 
+pub(crate) fn required_reference(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && fact
+            .syntax_kind()
+            .as_str()
+            .strip_suffix(".reference")
+            .and_then(labels)
+            .is_some()
+}
+
 pub(crate) fn capture(
     family: GrammarFamily,
     leaf: Node<'_>,
