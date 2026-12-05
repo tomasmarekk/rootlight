@@ -237,9 +237,9 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     continue;
                 }
                 let unique_enum_route = enum_access && bindings.len() == 1 && files.len() == 1;
-                if !targets.is_empty()
-                    && !targets.iter().any(|target| target.module_namespace)
-                    && !(unique_enum_route
+                if !(targets.is_empty()
+                    || targets.iter().any(|target| target.module_namespace)
+                    || unique_enum_route
                         && matches!(targets.as_slice(), [target] if target.entity.kind == EntityKind::Enum))
                 {
                     // Ordinary imported objects need their own property or

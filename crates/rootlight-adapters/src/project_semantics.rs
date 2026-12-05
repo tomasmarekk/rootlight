@@ -11549,12 +11549,12 @@ fn typescript_parameter_field_owner<'source>(
             return Ok(None);
         }
         if !callable_scope && fact.kind() == SyntaxFactKind::Scope {
-            if !matches!(
+            if !(matches!(
                 fact.syntax_kind().as_str(),
                 "typescript.lambda.scope"
                     | "typescript.function.scope"
                     | "typescript.function_signature.scope"
-            ) && !(fact.syntax_kind().as_str() == "typescript.method.scope"
+            ) || fact.syntax_kind().as_str() == "typescript.method.scope"
                 && named_scope.is_some())
             {
                 return Ok(None);

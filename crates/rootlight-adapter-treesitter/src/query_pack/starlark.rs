@@ -168,7 +168,7 @@ fn valid_numeric_literal(kind: &str, raw: &[u8]) -> bool {
             return false;
         }
     }
-    (whole > 0 || fraction) && (fraction || exponent) && offset == raw.len()
+    (fraction || whole > 0 && exponent) && offset == raw.len()
 }
 
 fn unsupported(node: Node<'_>, source: &[u8]) -> bool {

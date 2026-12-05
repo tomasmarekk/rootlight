@@ -416,8 +416,8 @@ fn validate_declarations(
         if shape == BindingShape::DirectAugmentation {
             let interface =
                 declaration.kind == TypeScriptProgramAliasedImportDeclarationKind::Interface;
-            if !interface
-                && !(physical
+            if !(interface
+                || physical
                     && declaration.kind == TypeScriptProgramAliasedImportDeclarationKind::Variable)
             {
                 return Err(TypeScriptProgramError::Source);

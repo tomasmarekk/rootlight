@@ -198,8 +198,8 @@ impl<'source> CaptureCache<'source> {
                     if has_body {
                         return Ok(None);
                     }
-                } else if (!has_body
-                    && !(abstract_method && self.modifier(owner, "abstract_modifier", cancel)?))
+                } else if !(has_body
+                    || abstract_method && self.modifier(owner, "abstract_modifier", cancel)?)
                     || (has_body && abstract_method)
                 {
                     return Ok(None);
