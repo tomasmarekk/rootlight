@@ -1299,9 +1299,6 @@ impl QueryPack {
             limits,
             |mut candidate| {
                 if crate::ecmascript_identifier_effects::required_reference(candidate)
-                    || (candidate.required
-                        && candidate.role == StructuralRole::Reference
-                        && crate::ecmascript_value_loads::labels(candidate.syntax).is_some())
                     || (family == GrammarFamily::Css
                         && candidate.required
                         && candidate.role == StructuralRole::Reference
