@@ -1236,6 +1236,9 @@ fn golden_label_counts(language: &str) -> BTreeMap<String, usize> {
             ("javascript.program.root", 1),
             ("javascript.property_identifier.definition", 1),
             ("javascript.string.string", 2),
+            ("javascript.value_consumption.signature", 4),
+            ("javascript.value_load_identifier.reference", 3),
+            ("javascript.value_load_member.reference", 1),
             ("javascript.variable.declaration", 1),
         ],
         "java" => &[
@@ -1289,6 +1292,7 @@ fn golden_label_counts(language: &str) -> BTreeMap<String, usize> {
             ("typescript.class_header.signature", 1),
             ("typescript.comment.documentation", 1),
             ("typescript.file.module", 1),
+            ("typescript.heritage_implemented_type.signature", 1),
             ("typescript.identifier.definition", 4),
             ("typescript.identifier.reference", 4),
             ("typescript.native_import.import", 1),
@@ -1305,6 +1309,7 @@ fn golden_label_counts(language: &str) -> BTreeMap<String, usize> {
             ("typescript.method.scope", 1),
             ("typescript.method_signature.declaration", 1),
             ("typescript.method_signature.scope", 1),
+            ("typescript.named_interface_method.signature", 1),
             ("typescript.parameter.declaration", 2),
             ("typescript.parameters.signature", 2),
             ("typescript.program.root", 1),
@@ -1314,6 +1319,9 @@ fn golden_label_counts(language: &str) -> BTreeMap<String, usize> {
             ("typescript.type_alias.declaration", 1),
             ("typescript.type_identifier.definition", 3),
             ("typescript.type_identifier.reference", 2),
+            ("typescript.value_consumption.signature", 5),
+            ("typescript.value_load_identifier.reference", 4),
+            ("typescript.value_load_member.reference", 1),
             ("typescript.variable.declaration", 1),
         ],
         "c" => &[
@@ -1541,6 +1549,28 @@ fn assert_required_roles(output: &ParseOutput, language: &str) {
     );
 }
 
+fn value_consumption_signature(fact: &SyntaxFact) -> Option<&'static str> {
+    let (language, role) = fact.syntax_kind().as_str().split_once('.')?;
+    if fact.kind() != SyntaxFactKind::Occurrence
+        || !matches!(
+            role,
+            "value_load_identifier.reference"
+                | "value_load_member.reference"
+                | "value_load_element.reference"
+                | "iteration_write_identifier.reference"
+                | "iteration_write_member.reference"
+                | "iteration_write_element.reference"
+        )
+    {
+        return None;
+    }
+    match language {
+        "javascript" => Some("javascript.value_consumption.signature"),
+        "typescript" => Some("typescript.value_consumption.signature"),
+        _ => None,
+    }
+}
+
 fn assert_parent_contract(facts: &[SyntaxFact]) {
     let by_id = facts
         .iter()
@@ -1549,16 +1579,23 @@ fn assert_parent_contract(facts: &[SyntaxFact]) {
     for fact in facts {
         if let Some(parent_id) = fact.parent() {
             let parent = by_id.get(&parent_id).expect("parent identity resolves");
-            assert!(
-                matches!(
-                    parent.kind(),
-                    SyntaxFactKind::Root
-                        | SyntaxFactKind::Module
-                        | SyntaxFactKind::Declaration
-                        | SyntaxFactKind::Scope
-                ),
-                "parent must be a selected container"
-            );
+            if let Some(operation) = value_consumption_signature(fact) {
+                assert_eq!(parent.kind(), SyntaxFactKind::Signature);
+                assert_eq!(parent.syntax_kind().as_str(), operation);
+            } else {
+                assert!(
+                    matches!(
+                        parent.kind(),
+                        SyntaxFactKind::Root
+                            | SyntaxFactKind::Module
+                            | SyntaxFactKind::Declaration
+                            | SyntaxFactKind::Scope
+                    ),
+                    "{} has unexpected parent {}",
+                    fact.syntax_kind().as_str(),
+                    parent.syntax_kind().as_str()
+                );
+            }
             assert!(parent.span().start_byte() <= fact.span().start_byte());
             assert!(parent.span().end_byte() >= fact.span().end_byte());
             assert_eq!(fact.depth(), parent.depth() + 1);
@@ -1575,6 +1612,16 @@ fn assert_parent_contract(facts: &[SyntaxFact]) {
             .get(&fact.parent().expect("name/signature has a parent"))
             .expect("name/signature parent resolves");
         if fact.kind() == SyntaxFactKind::Signature {
+            if matches!(
+                fact.syntax_kind().as_str(),
+                "javascript.value_consumption.signature" | "typescript.value_consumption.signature"
+            ) {
+                assert!(facts.iter().any(|child| {
+                    child.parent() == Some(fact.local_id())
+                        && value_consumption_signature(child) == Some(fact.syntax_kind().as_str())
+                }));
+                continue;
+            }
             if fact.syntax_kind().as_str() == "cpp.file.signature" {
                 assert_eq!(parent.kind(), SyntaxFactKind::Root);
                 assert_eq!(parent.syntax_kind().as_str(), "cpp.file.root");
