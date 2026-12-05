@@ -14687,88 +14687,101 @@
     "source-inputs/cargo/phf_shared-0.13.1/LICENSE": 420,
     "source-inputs/cargo/phf_shared-0.13.1/README.md": 420,
     "source-inputs/cargo/phf_shared-0.13.1/src/lib.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/.cargo-checksum.json": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/.cargo_vcs_info.json": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/CHANGELOG.md": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/Cargo.lock": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/Cargo.toml": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/Cargo.toml.orig": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/LICENSE-APACHE": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/LICENSE-MIT": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/README.md": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/src/lib.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/auxiliary/mod.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/compiletest.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/drop_order.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/.rustfmt.toml": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/default/enum.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/default/enum.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/default/struct.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/default/struct.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/multifields/enum.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/multifields/enum.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/multifields/struct.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/multifields/struct.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/enum-all.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/enum-all.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/enum-mut.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/enum-mut.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/enum-none.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/enum-none.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/enum-ref.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/enum-ref.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/struct-all.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/struct-all.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/struct-mut.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/struct-mut.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/struct-none.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/struct-none.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/struct-ref.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/naming/struct-ref.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/not_unpin/enum.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/not_unpin/enum.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/not_unpin/struct.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/not_unpin/struct.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/pinned_drop/enum.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/pinned_drop/enum.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/pinned_drop/struct.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/pinned_drop/struct.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/pub/enum.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/pub/enum.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/pub/struct.expanded.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expand/pub/struct.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/expandtest.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/include/basic.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/proper_unpin.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/test.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/not_unpin/conflict-unpin.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/not_unpin/conflict-unpin.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/not_unpin/negative_impls_stable.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/not_unpin/negative_impls_stable.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/conflict-drop.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/conflict-drop.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/conflict-unpin.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/conflict-unpin.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/invalid-bounds.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/invalid-bounds.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/invalid.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/invalid.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/negative_impls_stable.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/negative_impls_stable.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/overlapping_lifetime_names.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/overlapping_lifetime_names.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/overlapping_unpin_struct.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/overlapping_unpin_struct.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/packed.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/packed.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/unpin_sneaky.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/unpin_sneaky.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/unsupported.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pin_project/unsupported.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pinned_drop/call-drop-inner.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pinned_drop/call-drop-inner.stderr": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pinned_drop/conditional-drop-impl.rs": 420,
-    "source-inputs/cargo/pin-project-lite-0.2.17/tests/ui/pinned_drop/conditional-drop-impl.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/.cargo-checksum.json": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/.cargo_vcs_info.json": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/CHANGELOG.md": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/Cargo.lock": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/Cargo.toml": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/Cargo.toml.orig": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/LICENSE-APACHE": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/LICENSE-MIT": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/README.md": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/src/lib.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/auxiliary/mod.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/compiletest.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/drop_order.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/.rustfmt.toml": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/default/enum.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/default/enum.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/default/struct.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/default/struct.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/multifields/enum.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/multifields/enum.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/multifields/struct.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/multifields/struct.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/enum-all.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/enum-all.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/enum-mut.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/enum-mut.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/enum-none.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/enum-none.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/enum-ref.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/enum-ref.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/struct-all.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/struct-all.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/struct-mut.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/struct-mut.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/struct-none.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/struct-none.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/struct-ref.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/naming/struct-ref.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/not_unpin/enum.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/not_unpin/enum.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/not_unpin/struct.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/not_unpin/struct.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/pinned_drop/enum.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/pinned_drop/enum.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/pinned_drop/struct.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/pinned_drop/struct.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/pub/enum.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/pub/enum.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/pub/struct.expanded.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expand/pub/struct.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/expandtest.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/include/basic.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/proper_unpin.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/test.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui-disabled/README.md": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui-disabled/pin_project/packed.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui-disabled/pin_project/packed.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/not_unpin/conflict-unpin.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/not_unpin/conflict-unpin.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/not_unpin/invalid.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/not_unpin/invalid.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/not_unpin/negative_impls_stable.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/not_unpin/negative_impls_stable.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/conflict-drop-unsized-slice.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/conflict-drop-unsized-slice.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/conflict-drop-unsized-trait-object.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/conflict-drop-unsized-trait-object.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/conflict-drop.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/conflict-drop.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/conflict-unpin.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/conflict-unpin.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/invalid-bounds.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/invalid-bounds.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/invalid.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/invalid.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/negative_impls_stable.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/negative_impls_stable.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/overlapping_lifetime_names.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/overlapping_lifetime_names.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/overlapping_unpin_struct.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/overlapping_unpin_struct.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/unpin_sneaky.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/unpin_sneaky.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/unsupported.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pin_project/unsupported.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pinned_drop/call-drop-inner.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pinned_drop/call-drop-inner.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pinned_drop/cfg-disabled.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pinned_drop/cfg-disabled.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pinned_drop/conditional-drop-impl.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pinned_drop/conditional-drop-impl.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pinned_drop/project_replace.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pinned_drop/project_replace.stderr": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pinned_drop/wrong-type.rs": 420,
+    "source-inputs/cargo/pin-project-lite-0.2.19/tests/ui/pinned_drop/wrong-type.stderr": 420,
     "source-inputs/cargo/pkg-config-0.3.33/.cargo-checksum.json": 420,
     "source-inputs/cargo/pkg-config-0.3.33/.cargo_vcs_info.json": 420,
     "source-inputs/cargo/pkg-config-0.3.33/.github/workflows/ci.yml": 420,
@@ -34028,7 +34041,7 @@
     "source-inputs/crates/phf_macros-0.13.1.crate": 420,
     "source-inputs/crates/phf_shared-0.11.2.crate": 420,
     "source-inputs/crates/phf_shared-0.13.1.crate": 420,
-    "source-inputs/crates/pin-project-lite-0.2.17.crate": 420,
+    "source-inputs/crates/pin-project-lite-0.2.19.crate": 420,
     "source-inputs/crates/pkg-config-0.3.33.crate": 420,
     "source-inputs/crates/plotters-0.3.7.crate": 420,
     "source-inputs/crates/plotters-backend-0.3.7.crate": 420,
@@ -34995,7 +35008,7 @@
       "local_package_count": 158,
       "path": "Cargo.lock",
       "registry_package_count": 306,
-      "sha256": "9cc0eabe1006f25bb035a0a9867d51e78e7461185402ac42b40ef73062bbeb30"
+      "sha256": "85ca47ec7e4c0a582b83c5fa8ba364057cee8b60fd64dae047447c23afe52894"
     },
     {
       "local_package_count": 7,
@@ -130938,44 +130951,44 @@
     },
     {
       "archive": {
-        "bytes": 31034,
-        "path": "pin-project-lite-0.2.17.crate",
-        "sha256": "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+        "bytes": 33860,
+        "path": "pin-project-lite-0.2.19.crate",
+        "sha256": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
       },
       "archive_executable_files": [],
-      "cargo_toml_sha256": "473f9cfe9738986d0d1c46e306bd11ad3e36bca8f1eab5bbe9f7297313fb33f4",
-      "checksum_manifest_sha256": "08be5b69b06a9294bfb5e26da272930943f214fecc3d490e653699152d90833f",
-      "file_count": 81,
+      "cargo_toml_sha256": "4ff65ab59960d6ea3eb6d051649ef7a2461d9a528dd6445f1ab555adaa61ae1c",
+      "checksum_manifest_sha256": "6b0d7881da7f6b9dcf473a62a7a320dee409711704758c814dd4b4a9d1ca1cf5",
+      "file_count": 94,
       "files": [
         {
           "archive_mode": 420,
           "bytes": 94,
           "path": ".cargo_vcs_info.json",
-          "sha256": "8963794f9697aaefa78e18e84868db11ccb35ccf181bee63080b4b8288aca713"
+          "sha256": "b9bc7943e36024c83198243afd4feaccc09dc89737d43b1794ac59eae8a2fdfb"
         },
         {
           "archive_mode": 420,
-          "bytes": 11238,
+          "bytes": 13106,
           "path": "CHANGELOG.md",
-          "sha256": "bc8ee542db08cd5c877ca45fb7266131d7da2be12271147d3596becec3825002"
+          "sha256": "6ea3ac9bfc0650321d14cd70a1d9a7b2bb5796debe84f7ce06689a221031c5c1"
         },
         {
           "archive_mode": 420,
-          "bytes": 898,
+          "bytes": 901,
           "path": "Cargo.lock",
-          "sha256": "da0e15b444ac71828ac931113ff6737f4d583ddad879a90a0171b211fb32840f"
+          "sha256": "d92e02333a819c7a6d9d555c3cf4b20169cd4afb8c4badaf580852fb19f70233"
         },
         {
           "archive_mode": 420,
-          "bytes": 3699,
+          "bytes": 3764,
           "path": "Cargo.toml",
-          "sha256": "473f9cfe9738986d0d1c46e306bd11ad3e36bca8f1eab5bbe9f7297313fb33f4"
+          "sha256": "4ff65ab59960d6ea3eb6d051649ef7a2461d9a528dd6445f1ab555adaa61ae1c"
         },
         {
           "archive_mode": 420,
-          "bytes": 4293,
+          "bytes": 4388,
           "path": "Cargo.toml.orig",
-          "sha256": "db145fe035b37a7965b03b7df78b5b4635a1bad60b13e76f87ec541667c3d143"
+          "sha256": "8c33c187ebbf3ba523c7ce0cdb29f004106e1404f468242971290bc7c30e605a"
         },
         {
           "archive_mode": 420,
@@ -130997,9 +131010,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 57246,
+          "bytes": 60800,
           "path": "src/lib.rs",
-          "sha256": "09a84ff233021dabb75200ef71ebcb1c5a47c94484ce294ef5dcf43797873ba4"
+          "sha256": "aadb513ce5e4ad4bbdf1d94b2fe0a1a1f63fc6cdbd306656ef59c95ecb00f777"
         },
         {
           "archive_mode": 420,
@@ -131009,9 +131022,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 248,
+          "bytes": 266,
           "path": "tests/compiletest.rs",
-          "sha256": "48cfd92c7271345d57a6c222a7a61e00449f38e6ba379130813c45b31a5589c9"
+          "sha256": "e52bc4656ae7b4656c8cc2275319fc2651b5e676c4823d29cc2536b1f992a85d"
         },
         {
           "archive_mode": 420,
@@ -131027,9 +131040,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 5175,
+          "bytes": 5230,
           "path": "tests/expand/default/enum.expanded.rs",
-          "sha256": "a0e001a28bd060f5091a977141eddfe169b2e1ebffe4b180e3af20b6837b4f02"
+          "sha256": "e599c080e48d9d7a7c8d9201ede76f603408c79a655b888154f6679fc5965c33"
         },
         {
           "archive_mode": 420,
@@ -131039,9 +131052,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 3356,
+          "bytes": 3411,
           "path": "tests/expand/default/struct.expanded.rs",
-          "sha256": "437332ba78e77ddf56431f897f2032994654a8d0a958bc97fb155072282c91ae"
+          "sha256": "5bb59d6af8e0758c7b54165827981636ff0bf922fc69d975c4fb303c14900939"
         },
         {
           "archive_mode": 420,
@@ -131051,9 +131064,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 3536,
+          "bytes": 3591,
           "path": "tests/expand/multifields/enum.expanded.rs",
-          "sha256": "f6ed5344acfb0ebcd55cbe0e9a70bedad50815e2f540729f1ca59bb33e77b463"
+          "sha256": "fdf52bfc4935aa1cfec6542b1a5d0ac1060ac7f713be04c91bb69caaffecfb3c"
         },
         {
           "archive_mode": 420,
@@ -131063,9 +131076,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 5988,
+          "bytes": 6043,
           "path": "tests/expand/multifields/struct.expanded.rs",
-          "sha256": "7257c732191d5dd697ddf7939d24f5600bda10cc72f80c92c1217b3209832dff"
+          "sha256": "f65db549bc5123d354917d00731fc44c6d42d1ca2d4b7eab8264415c7d66d537"
         },
         {
           "archive_mode": 420,
@@ -131075,9 +131088,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 5175,
+          "bytes": 5230,
           "path": "tests/expand/naming/enum-all.expanded.rs",
-          "sha256": "a0e001a28bd060f5091a977141eddfe169b2e1ebffe4b180e3af20b6837b4f02"
+          "sha256": "e599c080e48d9d7a7c8d9201ede76f603408c79a655b888154f6679fc5965c33"
         },
         {
           "archive_mode": 420,
@@ -131087,9 +131100,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 2257,
+          "bytes": 2312,
           "path": "tests/expand/naming/enum-mut.expanded.rs",
-          "sha256": "72712b60b635d79ff6d53dcefac952335fc7b2c1befd245f122921b23a7bfa9e"
+          "sha256": "19cbeb253149678dfd0d50796ed3648331b5e6ba07e0759793be6f22cb09bd58"
         },
         {
           "archive_mode": 420,
@@ -131099,9 +131112,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 1040,
+          "bytes": 1095,
           "path": "tests/expand/naming/enum-none.expanded.rs",
-          "sha256": "6c00c1ab0d340fe72ea6c2fe502073ad74c6801250a6261d7cd3612a315ae798"
+          "sha256": "6b51c559ec34e152886276d4022fbc1948ca0b8b3762dfdab6f68ca55c0ff509"
         },
         {
           "archive_mode": 420,
@@ -131111,9 +131124,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 2251,
+          "bytes": 2306,
           "path": "tests/expand/naming/enum-ref.expanded.rs",
-          "sha256": "fa708877f09333c49c6fc5c101ff0d5c70a1372f7ee6d4830939ce5ff197ac48"
+          "sha256": "cbb2ca0cd93726f8ea21827f462504303ca3646a8fd88c4e270a5935af9b6876"
         },
         {
           "archive_mode": 420,
@@ -131123,9 +131136,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 4656,
+          "bytes": 4711,
           "path": "tests/expand/naming/struct-all.expanded.rs",
-          "sha256": "fdfdb4d9c696ff9103cdbdea350dbe0dd2b40d5680e19295747bb167f3791b94"
+          "sha256": "f100f59c83cce088264ff0c60293895c4865b9785c680cfb9a3ca0e87e5e5e12"
         },
         {
           "archive_mode": 420,
@@ -131135,9 +131148,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 3276,
+          "bytes": 3331,
           "path": "tests/expand/naming/struct-mut.expanded.rs",
-          "sha256": "d7f0c80f787de540c97faed814c51efd66d08b0e5bb8db3185a923f1bfdbf19f"
+          "sha256": "475de4d546ec14af133e35e514f59dcda40474c3cbbfea3d7b784a7f108e5826"
         },
         {
           "archive_mode": 420,
@@ -131147,9 +131160,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 3356,
+          "bytes": 3411,
           "path": "tests/expand/naming/struct-none.expanded.rs",
-          "sha256": "437332ba78e77ddf56431f897f2032994654a8d0a958bc97fb155072282c91ae"
+          "sha256": "5bb59d6af8e0758c7b54165827981636ff0bf922fc69d975c4fb303c14900939"
         },
         {
           "archive_mode": 420,
@@ -131159,9 +131172,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 3276,
+          "bytes": 3331,
           "path": "tests/expand/naming/struct-ref.expanded.rs",
-          "sha256": "8c5d5efc6f18f08c84c977d8b4e8f2e3505a75a198c418cf0c60cd7b51d2024b"
+          "sha256": "d6880e3b0aeaf31050f62ca69d5305f1a12771bfe2e54d8cd8895a7f11b21faa"
         },
         {
           "archive_mode": 420,
@@ -131171,9 +131184,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 3288,
+          "bytes": 3343,
           "path": "tests/expand/not_unpin/enum.expanded.rs",
-          "sha256": "1c2dde8ff53bff0716a490ca6dc2fed351d4db1ef7bbd4cf40d48b8f7d305839"
+          "sha256": "180ccb25c288f2b360c23b8a3008ee075a1383853073289f1ff839ab078756a2"
         },
         {
           "archive_mode": 420,
@@ -131183,9 +131196,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 3023,
+          "bytes": 3078,
           "path": "tests/expand/not_unpin/struct.expanded.rs",
-          "sha256": "3ba32743c7578aad45354b59e1ad2d9dcb64a753f34ad25431c529b436260e15"
+          "sha256": "068a93dc544370bcd72952587b7a57ff5bae9dac071823cb6b2e9d9696ba3ae6"
         },
         {
           "archive_mode": 420,
@@ -131195,9 +131208,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 3796,
+          "bytes": 3981,
           "path": "tests/expand/pinned_drop/enum.expanded.rs",
-          "sha256": "8776e664d0af9102c6af6f41dfb3e6cd8c69a5cb4fb3fd8ed8fb0aaca95dc711"
+          "sha256": "652ce4fb287d7a112761e6513e6cf1883fa487fea33e2d41ad090b157c1d4418"
         },
         {
           "archive_mode": 420,
@@ -131207,9 +131220,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 3691,
+          "bytes": 3878,
           "path": "tests/expand/pinned_drop/struct.expanded.rs",
-          "sha256": "9643f7d71b94675a71c7c0ff8d8a3b1e3f716bb1f7c0efdea5c6c74b76274d2b"
+          "sha256": "2b360e91510d8b43863210fae484cb99d8f1ee80d9ad6dad22d96674faddf0f8"
         },
         {
           "archive_mode": 420,
@@ -131219,9 +131232,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 3515,
+          "bytes": 3570,
           "path": "tests/expand/pub/enum.expanded.rs",
-          "sha256": "c52cfaa064ffbf04821386180d3ddf8a57a54012ece5114114f4ae4c7215d93f"
+          "sha256": "492d9d6e8033015a5445bed75e84126d6c9f9d7722e173fef642599ce4b89df2"
         },
         {
           "archive_mode": 420,
@@ -131231,9 +131244,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 3432,
+          "bytes": 3487,
           "path": "tests/expand/pub/struct.expanded.rs",
-          "sha256": "9e84c170b1e6505ffed33d66c976c44338cffa35838ddaef52c3598dec7cfe55"
+          "sha256": "a23487a6ea35d19696c5e4070cf6e4539dc006ad6ba2afd75d6617fa6fc0c7ae"
         },
         {
           "archive_mode": 420,
@@ -131243,9 +131256,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 232,
+          "bytes": 250,
           "path": "tests/expandtest.rs",
-          "sha256": "a4336ab879d79824ab3144ea385a7a00ba77604c3b6639ae53b6283850b421df"
+          "sha256": "583e9a28796f30b688650f67254e3129968a52bf48bcc9752e7fc148ac62230f"
         },
         {
           "archive_mode": 420,
@@ -131261,9 +131274,27 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 14456,
+          "bytes": 15392,
           "path": "tests/test.rs",
-          "sha256": "3bfff987a820770bd0126656a77871d5609f21c9c3b6825bd1606561aa37b572"
+          "sha256": "c4bcc2345b54d62943dc8e90cc985f217133ed5d9acc027822d64f8602300f67"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 127,
+          "path": "tests/ui-disabled/README.md",
+          "sha256": "fbb20a375fb65aa473a85e79107f974ce066ab1c209f0872283b307eb06d5b25"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 399,
+          "path": "tests/ui-disabled/pin_project/packed.rs",
+          "sha256": "6a24ac14e61e5d3e3b495f49d226318ec500e5aa46f34acf8e4f3e0827bd9604"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 5639,
+          "path": "tests/ui-disabled/pin_project/packed.stderr",
+          "sha256": "87b287980cc26fe0f086d3f6a733339c96da4fa6cec904e3005d16345c2fb08b"
         },
         {
           "archive_mode": 420,
@@ -131279,6 +131310,18 @@
         },
         {
           "archive_mode": 420,
+          "bytes": 224,
+          "path": "tests/ui/not_unpin/invalid.rs",
+          "sha256": "1ddf41fd2000194b21cfdce9dd6bf752f37910baff8fa7d624e84867bc880fa9"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 600,
+          "path": "tests/ui/not_unpin/invalid.stderr",
+          "sha256": "ee88ac2ce1c9f24b5feb9783abb045fe9565539011041f47aa6bca162f01ecae"
+        },
+        {
+          "archive_mode": 420,
           "bytes": 540,
           "path": "tests/ui/not_unpin/negative_impls_stable.rs",
           "sha256": "f014d5398d505ca5f482905cb9597a2d5fced563b9350229468c3751dd7f92ae"
@@ -131288,6 +131331,30 @@
           "bytes": 894,
           "path": "tests/ui/not_unpin/negative_impls_stable.stderr",
           "sha256": "3753d61c5ac847522b778a89000ed023ce69b5f9bf1078184e6f54a071f9854b"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 242,
+          "path": "tests/ui/pin_project/conflict-drop-unsized-slice.rs",
+          "sha256": "675bf1369d3c2493061ce894e45cd1c02b426ccea5362bde9373cb3ed304f559"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 597,
+          "path": "tests/ui/pin_project/conflict-drop-unsized-slice.stderr",
+          "sha256": "ffc4fc6aa44b142867b15c371dd644d389785dd4c4dad1805679ea363a9eb6bb"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 269,
+          "path": "tests/ui/pin_project/conflict-drop-unsized-trait-object.rs",
+          "sha256": "8110b3313a9da24cc9877fe00c5b7c3df65576bc2a3e182e061508130cf38c8d"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 637,
+          "path": "tests/ui/pin_project/conflict-drop-unsized-trait-object.stderr",
+          "sha256": "d1996719e6ff9bdea4154f4fdf94a563c7930cfc7c81e34d8021f11902fc6a5f"
         },
         {
           "archive_mode": 420,
@@ -131321,9 +131388,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 18966,
+          "bytes": 18894,
           "path": "tests/ui/pin_project/invalid-bounds.stderr",
-          "sha256": "2a666eda02fbd995399a7f835e97d46512d6d473585f6a65045a1ba245820d15"
+          "sha256": "1f957771ac114ac9a08108a43e1bdf44aaa39791f2752c6f6d5612a24aa18ee2"
         },
         {
           "archive_mode": 420,
@@ -131369,21 +131436,9 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 1438,
+          "bytes": 1550,
           "path": "tests/ui/pin_project/overlapping_unpin_struct.stderr",
-          "sha256": "5008d2ab8d761f307bf82c97555b5c25ade7a1fa3a9d2cb84b9840e3c8eff544"
-        },
-        {
-          "archive_mode": 420,
-          "bytes": 399,
-          "path": "tests/ui/pin_project/packed.rs",
-          "sha256": "6a24ac14e61e5d3e3b495f49d226318ec500e5aa46f34acf8e4f3e0827bd9604"
-        },
-        {
-          "archive_mode": 420,
-          "bytes": 5639,
-          "path": "tests/ui/pin_project/packed.stderr",
-          "sha256": "87b287980cc26fe0f086d3f6a733339c96da4fa6cec904e3005d16345c2fb08b"
+          "sha256": "3e49fd9cbfa4e6f658a9cd51eb7c22b751808976b8037f2abb10bad8be3130ad"
         },
         {
           "archive_mode": 420,
@@ -131423,6 +131478,18 @@
         },
         {
           "archive_mode": 420,
+          "bytes": 352,
+          "path": "tests/ui/pinned_drop/cfg-disabled.rs",
+          "sha256": "86deefd821038590301e498733c7c7faf9ec4e9b10f9b9f23ba698475863277b"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 1368,
+          "path": "tests/ui/pinned_drop/cfg-disabled.stderr",
+          "sha256": "fe725449cf34d7df18848c2b8b07301d6fe42e86a9d97277622e2b59eaa533b1"
+        },
+        {
+          "archive_mode": 420,
           "bytes": 516,
           "path": "tests/ui/pinned_drop/conditional-drop-impl.rs",
           "sha256": "df03f38b2a331f339af2734fdd4ad2f637b2e2189d9928599adebe04ebee517f"
@@ -131432,6 +131499,30 @@
           "bytes": 1142,
           "path": "tests/ui/pinned_drop/conditional-drop-impl.stderr",
           "sha256": "fefd8098eacd9776ef3996c34caa39c0b77c47f216fb5b186f123580f8203f65"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 619,
+          "path": "tests/ui/pinned_drop/project_replace.rs",
+          "sha256": "0959b6691c8f2b4d4cbedede70de6c15cdb7cdccbc7ae7fb4048fc4d1880414b"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 1401,
+          "path": "tests/ui/pinned_drop/project_replace.stderr",
+          "sha256": "1a8bc5162f00c7c3f7b465a506d486b96273c6fce290b8d3fe49a80b45364a8e"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 304,
+          "path": "tests/ui/pinned_drop/wrong-type.rs",
+          "sha256": "d2d8958def0290794f4a2e399c49b6b805df1c95e2275b42856d52cd411e0135"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 876,
+          "path": "tests/ui/pinned_drop/wrong-type.stderr",
+          "sha256": "19d9ab72097a9554c2c70e5f11b60960dc76b86869af6fd44608cd02e6e06ec9"
         }
       ],
       "license": "Apache-2.0 OR MIT",
@@ -131451,11 +131542,11 @@
         }
       ],
       "name": "pin-project-lite",
-      "package_checksum": "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd",
+      "package_checksum": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_files_sha256": "6e3dcacd21fc83130ede06096e0b2fbf47d880029412be8ff7b73dd7bfd9b3b8",
-      "vendor_path": "pin-project-lite-0.2.17",
-      "version": "0.2.17"
+      "source_files_sha256": "85297a2396e65fd31c0f342a4b939f8337d53bf3309833e8a8c93439e43bb94d",
+      "vendor_path": "pin-project-lite-0.2.19",
+      "version": "0.2.19"
     },
     {
       "archive": {
