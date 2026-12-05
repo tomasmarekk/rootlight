@@ -236,7 +236,7 @@ fn original_floor_parameter_has_exact_name_and_function_ownership() {
 }
 
 #[test]
-fn all_direct_formal_shapes_exclude_annotation_default_and_lambda_identifiers() {
+fn named_formals_and_lambda_formals_keep_separate_owners() {
     let source = concat!(
         "# def phantom(comment): pass\n",
         "\"def phantom(string): pass\"\n",
@@ -303,18 +303,35 @@ fn all_direct_formal_shapes_exclude_annotation_default_and_lambda_identifiers() 
         "options",
         "value",
         "callback",
+        "ghost",
+        "hidden",
     ];
     expected.sort_unstable();
     assert_eq!(names, expected);
-    for absent in [
-        "Annotation",
-        "default_source",
-        "ghost",
-        "seed",
-        "hidden",
-        "comment",
-        "string",
-    ] {
+    for name in ["ghost", "hidden"] {
+        let lambda_start = source.find(&format!("lambda {name}")).unwrap();
+        let start = lambda_start + "lambda ".len();
+        let (owner, parameter) = formal_owner(&output, name, start);
+        let closure = output
+            .document()
+            .entities
+            .iter()
+            .find(|entity| entity.id == owner)
+            .unwrap();
+        assert_eq!(closure.kind, EntityKind::Closure);
+        assert_eq!(
+            closure
+                .evidence
+                .source
+                .as_ref()
+                .unwrap()
+                .span()
+                .start_byte(),
+            u64::try_from(lambda_start).unwrap()
+        );
+        contains(&output, owner, parameter, start, start + name.len());
+    }
+    for absent in ["Annotation", "default_source", "seed", "comment", "string"] {
         assert!(
             !output
                 .document()
@@ -467,9 +484,7 @@ fn resolved_formal_read(
     assert_eq!(
         site.target,
         OccurrenceTarget::Resolved { symbol: parameter },
-        "site={site:?}; diagnostics={:?}; gaps={:?}",
-        document.diagnostics,
-        document.skipped_regions
+        "formal read at {start}..{end} must bind to its declared parameter"
     );
     assert_eq!(site.enclosing, Some(owner));
     assert_eq!(site.source.content_hash(), content_hash(raw));
@@ -496,6 +511,56 @@ fn resolved_formal_read(
             .count(),
         1
     );
+}
+
+fn formal_owner(
+    output: &rootlight_adapter_sdk::AnalysisOutput,
+    name: &str,
+    start: usize,
+) -> (rootlight_ids::SymbolId, rootlight_ids::SymbolId) {
+    let parameter = entity_at(output, name, EntityKind::Parameter, start, name.len());
+    let entity = output
+        .document()
+        .entities
+        .iter()
+        .find(|entity| entity.id == parameter)
+        .unwrap();
+    let Some(rootlight_ir::ContainerRef::Entity(owner)) = entity.container else {
+        panic!("written formal must have an entity owner");
+    };
+    (owner, parameter)
+}
+
+type FormalRead<'source> = (&'source str, &'source str, &'source str);
+
+fn assert_formal_reads(
+    output: &rootlight_adapter_sdk::AnalysisOutput,
+    source: &str,
+    reads: &[FormalRead<'_>],
+) {
+    let ordinary_reads = output
+        .document()
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "python.parameter_body.reference");
+    assert_eq!(
+        ordinary_reads.count(),
+        reads.len(),
+        "unexpected formal read count in fixture"
+    );
+    for (name, declaration, read) in reads {
+        let parameter_start = source.find(declaration).unwrap() + declaration.len() - name.len();
+        let start = source.rfind(read).unwrap() + read.len() - name.len();
+        let (owner, parameter) = formal_owner(output, name, parameter_start);
+        resolved_formal_read(
+            output,
+            owner,
+            parameter,
+            start,
+            start + name.len(),
+            source.as_bytes(),
+        );
+    }
 }
 
 #[test]
@@ -544,43 +609,62 @@ fn equal_parameter_names_keep_each_written_function_owner() {
 }
 
 #[test]
-fn python_compile_time_binders_and_dynamic_scopes_do_not_receive_formal_certificates() {
-    let bodies = [
-        "    a = 1\n    return a\n",
-        "    return a\n    a = 1\n",
-        "    del a\n    return a\n",
-        "    global a\n    return a\n",
-        "    nonlocal a\n    return a\n",
-        "    for a in values:\n        pass\n    return a\n",
-        "    with manager as a:\n        pass\n    return a\n",
-        "    try:\n        pass\n    except Exception as a:\n        pass\n    return a\n",
-        "    import package as a\n    return a\n",
-        "    return [a for a in values]\n",
-        "    return (lambda a: a)(a)\n",
-        "    def nested():\n        return a\n    return a\n",
-        "    class Nested:\n        a = 0\n    return a\n",
-        "    return (a := 1)\n",
-        "    return eval('a')\n",
-        "    exec('a = 0')\n    return a\n",
-        "    return locals()['a']\n",
-        "    return a()\n",
-        "    return obj.a\n",
-        "    return f'{a}'\n",
-        "    match value:\n        case a:\n            return a\n",
+fn formal_reads_follow_lexical_slots_across_binders_and_dynamic_scopes() {
+    const FORMAL: &str = "def written(a";
+    const RETURNS_FORMAL: &[FormalRead<'_>] = &[("a", FORMAL, "return a")];
+    let bodies: [(&str, &[FormalRead<'_>]); 21] = [
+        ("    a = 1\n    return a\n", RETURNS_FORMAL),
+        ("    return a\n    a = 1\n", RETURNS_FORMAL),
+        ("    del a\n    return a\n", RETURNS_FORMAL),
+        ("    global a\n    return a\n", &[]),
+        ("    nonlocal a\n    return a\n", &[]),
+        (
+            "    for a in values:\n        pass\n    return a\n",
+            RETURNS_FORMAL,
+        ),
+        (
+            "    with manager as a:\n        pass\n    return a\n",
+            RETURNS_FORMAL,
+        ),
+        (
+            "    try:\n        pass\n    except Exception as a:\n        pass\n    return a\n",
+            RETURNS_FORMAL,
+        ),
+        ("    import package as a\n    return a\n", RETURNS_FORMAL),
+        ("    return [a for a in values]\n", &[]),
+        (
+            "    return (lambda a: a)(a)\n",
+            &[("a", "lambda a", "lambda a: a"), ("a", FORMAL, ")(a")],
+        ),
+        (
+            "    def nested():\n        return a\n    return a\n",
+            RETURNS_FORMAL,
+        ),
+        (
+            "    class Nested:\n        a = 0\n    return a\n",
+            RETURNS_FORMAL,
+        ),
+        ("    return (a := 1)\n", &[]),
+        ("    return eval('a')\n", &[]),
+        ("    exec('a = 0')\n    return a\n", RETURNS_FORMAL),
+        ("    return locals()['a']\n", &[]),
+        ("    return a()\n", RETURNS_FORMAL),
+        ("    return obj.a\n", &[]),
+        ("    return f'{a}'\n", &[("a", FORMAL, "f'{a")]),
+        (
+            "    match value:\n        case a:\n            return a\n",
+            RETURNS_FORMAL,
+        ),
     ];
-    for body in bodies {
+    for (body, reads) in bodies {
         let text = format!("def written(a: int):\n{body}");
         let output = analyze(&text);
-        assert!(
-            !output
-                .document()
-                .occurrences
-                .iter()
-                .any(|site| site.syntax_kind == "python.parameter_body.reference"
-                    || (site.role == OccurrenceRole::Reference
-                        && matches!(site.target, OccurrenceTarget::Resolved { .. }))),
-            "{text}"
-        );
+        assert_formal_reads(&output, &text, reads);
+        assert!(output.document().occurrences.iter().all(|site| {
+            site.role != OccurrenceRole::CallSite
+                || site.syntactic_text_hash != content_hash(b"a")
+                || matches!(site.target, OccurrenceTarget::Unresolved { .. })
+        }));
         assert!(output.document().skipped_regions.iter().any(|gap|
             gap.domain == rootlight_ir::FactDomain::Relations
             && gap.detail == "python-function-binding-proof-is-limited-to-the-ordinary-formal-read-subset"), "{text}");
@@ -588,13 +672,22 @@ fn python_compile_time_binders_and_dynamic_scopes_do_not_receive_formal_certific
 }
 
 #[test]
-fn decorators_duplicate_and_nfkc_names_keep_explicit_binding_limits() {
+fn decorated_and_generic_formals_keep_their_lexical_slots() {
     for text in [
         "@decorator\ndef written(a: int):\n    return a\n",
+        "def written[T](a: T):\n    return a\n",
+    ] {
+        let output = analyze(text);
+        assert_formal_reads(&output, text, &[("a", "(a", "return a")]);
+    }
+}
+
+#[test]
+fn duplicate_and_nfkc_names_keep_explicit_binding_limits() {
+    for text in [
         "def written(a, a):\n    return a\n",
         "def written(K, \u{212a}):\n    return K\n",
         "def written(\u{212a}):\n    return K\n",
-        "def written[T](a: T):\n    return a\n",
         "class Box:\n    def written(self, __a, _Box__a):\n        return __a\n",
         "def written(a: ):\n    return a\n",
     ] {
@@ -839,24 +932,31 @@ fn new_formal_contexts_do_not_certify_keyword_labels_or_attribute_selectors() {
         sites[0].source.span().start_byte(),
         u64::try_from(text.rfind("return a").unwrap() + 7).unwrap()
     );
-    for body in [
-        "    other = 1\n    a = 2\n    return a\n",
-        "    return a\n    a = 2\n",
-        "    for a in values:\n        pass\n    return a\n",
-        "    other = lambda x=(a := 1): x\n    return a\n",
-        "    exec('a = 1')\n    return a\n",
-        "    return external(f'{a}')\n",
-    ] {
+    const RETURNS_A: &[FormalRead<'_>] = &[("a", "def written(a", "return a")];
+    let bodies: [(&str, &[FormalRead<'_>]); 6] = [
+        ("    other = 1\n    a = 2\n    return a\n", RETURNS_A),
+        ("    return a\n    a = 2\n", RETURNS_A),
+        (
+            "    for a in values:\n        pass\n    return a\n",
+            RETURNS_A,
+        ),
+        (
+            "    other = lambda x=(a := 1): x\n    return a\n",
+            &[
+                ("a", "def written(a", "return a"),
+                ("x", "lambda x", "): x"),
+            ],
+        ),
+        ("    exec('a = 1')\n    return a\n", RETURNS_A),
+        (
+            "    return external(f'{a}')\n",
+            &[("a", "def written(a", "external(f'{a")],
+        ),
+    ];
+    for (body, reads) in bodies {
         let source = format!("async def written(a):\n{body}");
         let output = analyze(&source);
-        assert!(
-            !output
-                .document()
-                .occurrences
-                .iter()
-                .any(|site| site.syntax_kind == "python.parameter_body.reference"),
-            "{source}"
-        );
+        assert_formal_reads(&output, &source, reads);
     }
 }
 
@@ -903,10 +1003,10 @@ fn raise_and_plain_attribute_writes_preserve_only_lexical_formal_reads() {
 
 #[test]
 fn rebound_sibling_formals_keep_same_method_reference_targets() {
-    for binding in [
-        "        weight = weight * age\n",
-        "        weight += age\n",
-        "        for weight in values:\n            pass\n",
+    for (binding, written_read) in [
+        ("        weight = weight * age\n", Some("weight = weight")),
+        ("        weight += age\n", Some("        weight")),
+        ("        for weight in values:\n            pass\n", None),
     ] {
         let source = format!(
             "class Node:\n    def other(self, now):\n        return now\n    def gossip_in(self, weight, now):\n        age = now - self.ag_since\n{binding}        self.ag_since = now\n        return now\n"
@@ -948,10 +1048,17 @@ fn rebound_sibling_formals_keep_same_method_reference_targets() {
                 source.as_bytes(),
             );
         }
-        assert!(!output.document().occurrences.iter().any(|site| {
+        let weight_reads = output.document().occurrences.iter().filter(|site| {
             site.syntax_kind == "python.parameter_body.reference"
                 && site.syntactic_text_hash == content_hash(b"weight")
-        }));
+        });
+        assert_eq!(weight_reads.count(), usize::from(written_read.is_some()));
+        if let Some(read) = written_read {
+            let weight_start = owner_start + source[owner_start..].find("weight").unwrap();
+            let weight = entity_at(&output, "weight", EntityKind::Parameter, weight_start, 6);
+            let start = source.find(read).unwrap() + read.len() - 6;
+            resolved_formal_read(&output, owner, weight, start, start + 6, source.as_bytes());
+        }
     }
 }
 
@@ -966,40 +1073,75 @@ fn later_formal_rebinding_cannot_borrow_another_methods_certificate() {
             "class Node:\n    def other(self, now):\n        return now\n    def gossip_in(self, weight, now):\n        age = now - self.ag_since\n{binding}        return now\n"
         );
         let output = analyze(&source);
-        let body = source.find("age = now").unwrap();
-        assert!(!output.document().occurrences.iter().any(|site| {
-            site.syntax_kind == "python.parameter_body.reference"
-                && site.source.span().start_byte() >= u64::try_from(body).unwrap()
-                && site.syntactic_text_hash == content_hash(b"now")
-        }));
         let other_start = source.find("other").unwrap();
         let parameter_start = other_start + source[other_start..].find("now").unwrap();
         let owner = entity_at(&output, "other", EntityKind::Method, other_start, 5);
         let parameter = entity_at(&output, "now", EntityKind::Parameter, parameter_start, 3);
         let read = source.find("return now").unwrap() + 7;
         resolved_formal_read(&output, owner, parameter, read, read + 3, source.as_bytes());
+        let write_owner_start = source.find("gossip_in").unwrap();
+        let own_parameter_start =
+            write_owner_start + source[write_owner_start..].find("now").unwrap();
+        let (own_owner, own_parameter) = formal_owner(&output, "now", own_parameter_start);
+        assert_ne!(own_parameter, parameter);
+        let mut own_reads = vec!["age = now", "return now"];
+        if binding.contains("+=") {
+            own_reads.push("        now");
+        }
+        for read in &own_reads {
+            let start = source.rfind(read).unwrap() + read.len() - 3;
+            resolved_formal_read(
+                &output,
+                own_owner,
+                own_parameter,
+                start,
+                start + 3,
+                source.as_bytes(),
+            );
+        }
+        assert_eq!(
+            output
+                .document()
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.syntax_kind == "python.parameter_body.reference"
+                        && site.syntactic_text_hash == content_hash(b"now")
+                })
+                .count(),
+            own_reads.len() + 1
+        );
     }
 }
 
 #[test]
-fn attribute_write_support_does_not_admit_binding_or_computed_target_scopes() {
-    for body in [
-        "    style = other\n    return style\n",
-        "    for style in values:\n        pass\n    return style\n",
-        "    style[0].flag = True\n    return style\n",
-        "    factory(style).flag = True\n    return style\n",
-        "    style.flag += 1\n    return style\n",
-        "    style.flag: int = 1\n    return style\n",
+fn attribute_writes_preserve_formal_reads_without_certifying_selectors() {
+    for (body, receiver_read) in [
+        ("    style = other\n    return style\n", None),
+        (
+            "    for style in values:\n        pass\n    return style\n",
+            None,
+        ),
+        (
+            "    style[0].flag = True\n    return style\n",
+            Some("    style"),
+        ),
+        (
+            "    factory(style).flag = True\n    return style\n",
+            Some("factory(style"),
+        ),
+        ("    style.flag += 1\n    return style\n", Some("    style")),
+        (
+            "    style.flag: int = 1\n    return style\n",
+            Some("    style"),
+        ),
     ] {
         let source = format!("def written(style):\n{body}");
         let output = analyze(&source);
-        assert!(
-            !output
-                .document()
-                .occurrences
-                .iter()
-                .any(|site| { site.syntax_kind == "python.parameter_body.reference" }),
-            "{source}"
-        );
+        let mut reads = vec![("style", "def written(style", "return style")];
+        if let Some(read) = receiver_read {
+            reads.push(("style", "def written(style", read));
+        }
+        assert_formal_reads(&output, &source, &reads);
     }
 }
