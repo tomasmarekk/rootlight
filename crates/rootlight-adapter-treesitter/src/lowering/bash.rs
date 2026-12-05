@@ -8,7 +8,7 @@ use rootlight_cancel::Cancellation;
 use rootlight_ids::SymbolId;
 use rootlight_ir::{
     ContainerRef, EntityKind, FactRef, OccurrenceRecord, OccurrenceRole, OccurrenceTarget,
-    RelationEndpoint, RelationRecord,
+    RelationEndpoint, RelationPredicate, RelationRecord,
 };
 
 use super::{
@@ -195,9 +195,9 @@ impl<'a> Bindings<'a> {
             .map(|_| (owner, target)))
     }
 
-    /// Derive a dependency only for a source-owned variable value containing the read.
+    /// Keep a certified read under its containing module or assignment value.
     /// Allocation/cancellation failures propagate before publication or identity creation.
-    pub(super) fn dependency(
+    pub(super) fn read_relation(
         &self,
         site: &OccurrenceRecord,
         owner: Option<&MaterializedEntity>,
@@ -205,10 +205,16 @@ impl<'a> Bindings<'a> {
         cancel: &Cancellation,
     ) -> Result<Option<RelationRecord>, AdapterError> {
         cancel.check()?;
-        let Some(owner) = owner.filter(|owner| owner.record.language == "bash"
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        let module_read = self.modules.contains(&owner.record.id);
+        let assignment_read = owner.record.language == "bash"
             && owner.record.kind == EntityKind::Variable
-            && matches!(owner.direct_parent, ContainerRef::Entity(id) if self.modules.contains(&id)))
-        else { return Ok(None); };
+            && matches!(owner.direct_parent, ContainerRef::Entity(id) if self.modules.contains(&id));
+        if !module_read && !assignment_read {
+            return Ok(None);
+        }
         if site.role != OccurrenceRole::Read
             || site.syntax_kind != "bash.module_read.reference"
             || site.enclosing != Some(owner.record.id)
@@ -230,19 +236,23 @@ impl<'a> Bindings<'a> {
         }
         let mut relation = lexical_reference_relation(site, target)?;
         relation.subject = RelationEndpoint::Entity(owner.record.id);
-        relation
-            .evidence
-            .derivation
-            .try_reserve_exact(3)
-            .map_err(|_| SinkError::AllocationFailed)?;
-        relation.evidence.derivation.extend([
-            FactRef::Entity(owner.record.id),
-            FactRef::Fact(site.id),
-            FactRef::Entity(target),
-        ]);
-        relation.evidence.derivation.sort_unstable();
+        if module_read {
+            relation.predicate = RelationPredicate::Reads;
+        } else {
+            relation
+                .evidence
+                .derivation
+                .try_reserve_exact(3)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            relation.evidence.derivation.extend([
+                FactRef::Entity(owner.record.id),
+                FactRef::Fact(site.id),
+                FactRef::Entity(target),
+            ]);
+            relation.evidence.derivation.sort_unstable();
+        }
         relation.id = derive_relation_record_id(&relation)
-            .map_err(|_| provider_failure("bash-read-dependency-identity"))?;
+            .map_err(|_| provider_failure("bash-module-read-relation-identity"))?;
         cancel.check()?;
         Ok(Some(relation))
     }

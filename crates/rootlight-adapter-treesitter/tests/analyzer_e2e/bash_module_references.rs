@@ -139,6 +139,48 @@ fn expansion_spans(source: &str, name: &str) -> Vec<(usize, usize)> {
 }
 
 #[test]
+fn direct_module_argument_reads_have_one_scope_owned_edge() {
+    for (name, command) in [("REPORT", "echo"), ("SELECTION", "printf '%s'")] {
+        let source = format!("{name}=written\n{command} \"${name}\"\n");
+        let output = run(source.as_bytes());
+        let uses = expansion_spans(&source, name);
+        let target =
+            exact_module_references(&output, source.as_bytes(), name, (0, name.len()), &uses);
+        let (start, end) = uses[0];
+        let start = u64::try_from(start).unwrap();
+        let end = u64::try_from(end).unwrap();
+        let document = output.document();
+        let reads: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Read
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == end
+            })
+            .collect();
+        assert_eq!(reads.len(), 1);
+        let read = reads[0];
+        assert_eq!(read.target, OccurrenceTarget::Resolved { symbol: target });
+        let owner = read.enclosing.expect("written module owns the argument");
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == owner && entity.kind == EntityKind::Module && entity.language == "bash"
+        }));
+        let edges: Vec<_> = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Reads
+                    && edge.evidence.source.as_ref() == Some(&read.source)
+            })
+            .collect();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].subject, RelationEndpoint::Entity(owner));
+        assert_eq!(edges[0].object, RelationEndpoint::Entity(target));
+    }
+}
+
+#[test]
 fn complete_original_version_has_four_exact_references_and_preserves_two_reads() {
     assert_eq!(VERSION_ORIGINAL.len(), 343);
     assert_eq!(

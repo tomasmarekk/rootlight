@@ -8545,7 +8545,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("treesitter-occurrence-identity"))?;
                     if let Some(relation) =
-                        bindings.dependency(&occurrence, enclosing_entity, symbol, cancellation)?
+                        bindings.read_relation(&occurrence, enclosing_entity, symbol, cancellation)?
                     {
                         relations.insert(relation.id, relation);
                     }
