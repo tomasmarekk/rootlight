@@ -10257,6 +10257,35 @@
         }
       ],
       "scope": "This review covers 82 inactive manifest findings and the 22 Dependabot proposals open at observation. The executable frontend and Lightning native npm closure passed the advisory audit. Three direct Cargo.lock advisories for zip are tracked separately until the patched source and lock are published."
+    },
+    {
+      "review_date": "2026-12-05",
+      "source_correspondence_commit": "0f103861428c7c2a7097f1763a507db1fe599f03",
+      "alert_numbers": [],
+      "recommendations": [
+        {
+          "pull_request": 33,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/33",
+          "recommendation": "Update body-parser to 1.20.9 and express to 4.22.3",
+          "advisories": ["GHSA-27r3-jxmh-p828", "GHSA-pj86-cfqh-vqx6", "GHSA-v422-hmwv-36x6"],
+          "disposition": "nonexecuted_published_metadata"
+        },
+        {
+          "pull_request": 34,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/34",
+          "recommendation": "Update qs to 6.16.2 and express to 4.22.3",
+          "advisories": ["GHSA-pj86-cfqh-vqx6"],
+          "disposition": "nonexecuted_published_metadata"
+        },
+        {
+          "pull_request": 35,
+          "url": "https://github.com/tomasmarekk/rootlight/pull/35",
+          "recommendation": "Update postcss-selector-parser from 6.0.11 to 6.1.6",
+          "disposition": "nonexecuted_published_metadata"
+        }
+      ],
+      "proposed_path": "source-inputs/producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package-lock.json",
+      "scope": "The published documentation lock is evidence from the original archive. The canonical frontend lock and the reviewed Lightning native overlay have no pins for the four proposed packages. The root Cargo lock now selects zip 9.0.5. GitHub lists no open Dependabot alerts."
     }
   ]
 }
