@@ -3391,11 +3391,10 @@ fn scan_partitioned_java_receivers<'a, T: ProjectIncludeSource>(
                     .get(provider.include_path())
                     .copied()
                     .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
-                if (matches!(scope, ProjectPartitionDependencyScope::All)
-                    || consumer_partition != provider_partition)
-                    && !visit(consumer, provider, demand, test_context)?
+                if matches!(scope, ProjectPartitionDependencyScope::All)
+                    || consumer_partition != provider_partition
                 {
-                    return Ok(false);
+                    return visit(consumer, provider, demand, test_context);
                 }
                 Ok(true)
             },
