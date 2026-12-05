@@ -6390,7 +6390,9 @@ fn extracted_counts_restore_legacy_manifests_and_reject_false_current_counts() {
     let book = root.path().join("book.xlsm");
     fs::write(&book, fixture::book(&[("Alpha", FIRST), ("Beta", SECOND)])).unwrap();
     let mut service = FirstSliceService::new_durable(2, paths.state_dir(), &deadline()).unwrap();
-    let receipt = service.index_repository(root.path(), &deadline()).unwrap();
+    let receipt = crate::with_files_only_manifest_fixture(|| {
+        service.index_repository(root.path(), &deadline()).unwrap()
+    });
     let manifest_path = paths
         .state_dir()
         .join("first-slice/repositories")
@@ -6401,6 +6403,7 @@ fn extracted_counts_restore_legacy_manifests_and_reject_false_current_counts() {
     let manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
     assert_eq!(manifest["version"], 5);
     assert!(manifest.get("source_authority").is_some());
+    assert!(manifest.get("editorconfig_evidence").is_none());
     assert_eq!(manifest["receipt"]["extracted_files"], 2);
     let retained_without_manifest = receipt
         .retained_durable_bytes

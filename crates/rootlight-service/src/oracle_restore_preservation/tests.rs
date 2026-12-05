@@ -671,7 +671,8 @@ fn ordinary_restore_limit_preserves_prefix_later_files_metadata_and_exact_source
         memory.sidecar_staging_bytes,
         (sidecars["incremental_encoded_bytes"].as_u64().unwrap()
             + sidecars["authority_encoded_bytes"].as_u64().unwrap()
-            + sidecars["packed_index_encoded_bytes"].as_u64().unwrap())
+            + sidecars["packed_index_encoded_bytes"].as_u64().unwrap()
+            + sidecars["editorconfig_encoded_bytes"].as_u64().unwrap())
             * sidecars["memory_multiplier"].as_u64().unwrap()
             + sidecars["fixed_overhead_bytes"].as_u64().unwrap()
     );

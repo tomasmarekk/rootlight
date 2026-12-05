@@ -11053,7 +11053,7 @@ impl FirstSliceService {
                 let metadata = GenerationMetadata::new(repository, generation, parent, manifest_hash,
                     self.config.hash(), provider_set_hash).map_err(|_| FirstSliceError::Identity)?
                     .with_editorconfig_observation_hash(editorconfig_hash);
-                let value = oracle_restore_preservation::Reservation::new(metadata, &manifest.inputs,
+                let value = oracle_restore_preservation::Reservation::new(metadata, editorconfig.as_ref(), &manifest.inputs,
                     file_claims, &sources, &source_languages,
                     file_capacity.as_mut().ok_or(FirstSliceError::Identity)?, &document, host,
                     &restore_context, cancellation, &mut |bytes| {

@@ -274,6 +274,14 @@ fn producer_and_consumer_share_actual_sidecar_and_catalog_charges() {
                 .write_source_file_catalog(snapshot.source_files(), &cancellation)
                 .unwrap();
         }
+        service
+            .durable
+            .as_ref()
+            .unwrap()
+            .with_editorconfig_evidence(verified.metadata(), &cancellation, |evidence| {
+                prepared.write_editorconfig_evidence(&verified, evidence.unwrap(), &cancellation)
+            })
+            .unwrap();
         prepared
             .write_source_authority(&verified, &cancellation)
             .unwrap();
@@ -309,6 +317,7 @@ fn producer_and_consumer_share_actual_sidecar_and_catalog_charges() {
         manifest.incremental_state = *prepared.incremental_state.lock().unwrap();
         manifest.source_file_catalog = *prepared.source_file_catalog.lock().unwrap();
         manifest.source_authority = *prepared.source_authority.lock().unwrap();
+        manifest.editorconfig_evidence = *prepared.editorconfig_evidence.lock().unwrap();
         manifest.source_storage = *prepared.source_storage.lock().unwrap();
         let actual_nonempty = !snapshot.source_files().is_empty();
         assert_eq!(actual_nonempty, mode == 2);

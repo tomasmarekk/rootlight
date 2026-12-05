@@ -266,6 +266,7 @@ impl Reservation {
     )]
     pub(super) fn new(
         metadata: GenerationMetadata,
+        editorconfig: Option<&rootlight_discovery::EditorConfigDiscovery>,
         inputs: &[ManifestInput],
         claims: &[FileIdentityClaim],
         sources: &[RustSourceInput],
@@ -351,7 +352,8 @@ impl Reservation {
                     admission,
                 )
             },
-        )?;
+        )?
+        .with_editorconfig(metadata, editorconfig, cancellation)?;
         drop(descriptions);
         let table_bytes = sources
             .len()

@@ -111,6 +111,22 @@ fn actual_authority_packed_index_incremental_and_restore_owners_fit_the_same_res
     assert!(storage.index_bytes.unwrap() <= envelope.packed_index);
     assert!(storage.packs.unwrap() <= u64::try_from(physical.len()).unwrap());
     let verified = IdentityVerifiedGeneration::verify_snapshot(snapshot.clone(), &context).unwrap();
+    let without_editorconfig = envelope.restore_bytes().unwrap();
+    let envelope = service
+        .durable
+        .as_ref()
+        .unwrap()
+        .with_editorconfig_evidence(verified.metadata(), &cancellation, |evidence| {
+            prepared.write_editorconfig_evidence(&verified, evidence.unwrap(), &cancellation)?;
+            envelope.with_editorconfig(verified.metadata(), evidence, &cancellation)
+        })
+        .unwrap();
+    let editorconfig = *prepared.editorconfig_evidence.lock().unwrap();
+    assert!(editorconfig.unwrap().bytes > 0);
+    assert_eq!(
+        envelope.restore_bytes().unwrap() - without_editorconfig,
+        editorconfig_evidence_memory_bytes(editorconfig).unwrap()
+    );
     prepared
         .write_source_authority(&verified, &cancellation)
         .unwrap();

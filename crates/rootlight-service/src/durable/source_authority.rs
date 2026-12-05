@@ -203,7 +203,7 @@ fn restore_editorconfig_evidence(
         .map_err(|error| editorconfig_error(error, cancellation))
 }
 
-fn editorconfig_error(
+pub(super) fn editorconfig_error(
     error: EditorConfigEvidenceError,
     cancellation: &Cancellation,
 ) -> FirstSliceError {

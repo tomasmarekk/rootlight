@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::{FirstSliceResource, current_cancellation};
+use rootlight_discovery::EditorConfigDiscovery;
 use std::io::Write;
 
 pub(crate) struct Source<'a> {
@@ -20,6 +21,7 @@ pub(crate) struct Envelope {
     authority: u64,
     packed_index: u64,
     payload_bytes: u64,
+    editorconfig: Option<DurableSidecarDescriptor>,
 }
 
 #[derive(Debug, Serialize)]
@@ -27,6 +29,7 @@ pub(crate) struct ReservedSidecarInputs {
     incremental_encoded_bytes: u64,
     authority_encoded_bytes: u64,
     packed_index_encoded_bytes: u64,
+    editorconfig_encoded_bytes: u64,
     memory_multiplier: u64,
     fixed_overhead_bytes: u64,
 }
@@ -159,11 +162,38 @@ impl Envelope {
             authority: authority.min(source_authority::maximum_bytes()),
             packed_index: packed.bytes.min(MAX_SOURCE_PACK_INDEX_BYTES),
             payload_bytes,
+            editorconfig: None,
         };
         // The restore envelope is a logical future ownership charge in every
         // restore comparison. Only the actual codec workspace above belongs in
         // the current producer's heap reservation.
         Ok(envelope)
+    }
+
+    pub(crate) fn with_editorconfig(
+        mut self,
+        metadata: GenerationMetadata,
+        evidence: Option<&EditorConfigDiscovery>,
+        cancellation: &Cancellation,
+    ) -> Result<Self, FirstSliceError> {
+        if metadata.repository() != self.repository || metadata.generation() != self.generation {
+            return Err(FirstSliceError::Identity);
+        }
+        self.editorconfig = match (metadata.editorconfig_observation_hash(), evidence) {
+            (None, None) => None,
+            (Some(digest), Some(evidence)) if evidence.repository() == self.repository => {
+                let mut encoded = Counter::new(cancellation);
+                evidence
+                    .write_evidence(&mut encoded, cancellation)
+                    .map_err(|error| source_authority::editorconfig_error(error, cancellation))?;
+                Some(DurableSidecarDescriptor {
+                    bytes: encoded.bytes,
+                    digest,
+                })
+            }
+            _ => return Err(FirstSliceError::Identity),
+        };
+        Ok(self)
     }
 
     pub(crate) fn restore_bytes(&self) -> Result<u64, FirstSliceError> {
@@ -187,6 +217,11 @@ impl Envelope {
             }),
             self.files,
         )
+        .and_then(|bytes| {
+            bytes
+                .checked_add(editorconfig_evidence_memory_bytes(self.editorconfig)?)
+                .ok_or(FirstSliceError::Limits)
+        })
     }
 
     /// Checks that the actual ordinary descriptor owners satisfy the reserved envelope.
@@ -205,6 +240,10 @@ impl Envelope {
             .source_authority
             .lock()
             .map_err(|_| FirstSliceError::Catalog)?;
+        let editorconfig = *prepared
+            .editorconfig_evidence
+            .lock()
+            .map_err(|_| FirstSliceError::Catalog)?;
         let catalog = *prepared
             .source_file_catalog
             .lock()
@@ -217,6 +256,8 @@ impl Envelope {
             || incremental
                 .is_none_or(|value| value.bytes == 0 || value.bytes > MAX_INCREMENTAL_STATE_BYTES)
             || authority.is_none_or(|value| value.bytes == 0 || value.bytes > self.authority)
+            || editorconfig.map(|value| (value.bytes, value.digest))
+                != self.editorconfig.map(|value| (value.bytes, value.digest))
         {
             return Err(FirstSliceError::CatalogCorrupt);
         }
@@ -255,6 +296,7 @@ impl Envelope {
             incremental_encoded_bytes: MAX_INCREMENTAL_STATE_BYTES,
             authority_encoded_bytes: self.authority,
             packed_index_encoded_bytes: self.packed_index,
+            editorconfig_encoded_bytes: self.editorconfig.map_or(0, |value| value.bytes),
             memory_multiplier: RECOVERY_SIDECAR_MEMORY_MULTIPLIER,
             fixed_overhead_bytes: crate::GENERATION_MEMORY_FIXED_OVERHEAD_BYTES,
         }
