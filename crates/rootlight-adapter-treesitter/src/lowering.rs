@@ -8544,9 +8544,12 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("treesitter-occurrence-identity"))?;
-                    if let Some(relation) =
-                        bindings.read_relation(&occurrence, enclosing_entity, symbol, cancellation)?
-                    {
+                    if let Some(relation) = bindings.read_relation(
+                        &occurrence,
+                        enclosing_entity,
+                        symbol,
+                        cancellation,
+                    )? {
                         relations.insert(relation.id, relation);
                     }
                 }
