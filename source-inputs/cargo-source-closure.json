@@ -34254,7 +34254,7 @@
   },
   "frontend_external_source_closure_verified": false,
   "licensing_scope": "supplied metadata and present files; not a completeness or authorship assessment",
-  "local_package_count": 144,
+  "local_package_count": 169,
   "local_packages": [
     {
       "name": "dekobon-tree-sitter-groovy",
@@ -34366,6 +34366,10 @@
     },
     {
       "name": "rootlight-discovery",
+      "version": "0.1.0"
+    },
+    {
+      "name": "rootlight-ecmascript",
       "version": "0.1.0"
     },
     {
@@ -34481,6 +34485,22 @@
       "version": "0.1.0"
     },
     {
+      "name": "rootlight-tree-sitter-dql",
+      "version": "0.1.0"
+    },
+    {
+      "name": "rootlight-tree-sitter-nquads",
+      "version": "0.1.0"
+    },
+    {
+      "name": "rootlight-tree-sitter-nquads-dgraph",
+      "version": "0.1.0"
+    },
+    {
+      "name": "rootlight-tree-sitter-ntriples",
+      "version": "0.1.0"
+    },
+    {
       "name": "rootlight-unicode",
       "version": "0.1.0"
     },
@@ -34507,6 +34527,14 @@
     {
       "name": "static-self-derive",
       "version": "0.1.1"
+    },
+    {
+      "name": "tree-sitter-abap",
+      "version": "0.1.0"
+    },
+    {
+      "name": "tree-sitter-actionscript",
+      "version": "0.1.0"
     },
     {
       "name": "tree-sitter-ada",
@@ -34585,6 +34613,10 @@
       "version": "0.3.5"
     },
     {
+      "name": "tree-sitter-embedded-template",
+      "version": "0.25.0"
+    },
+    {
       "name": "tree-sitter-fish",
       "version": "3.7.0"
     },
@@ -34601,6 +34633,10 @@
       "version": "6.1.0"
     },
     {
+      "name": "tree-sitter-glimmer",
+      "version": "0.0.1"
+    },
+    {
       "name": "tree-sitter-glsl",
       "version": "0.2.0"
     },
@@ -34611,6 +34647,10 @@
     {
       "name": "tree-sitter-gsed",
       "version": "0.4.0"
+    },
+    {
+      "name": "tree-sitter-hack",
+      "version": "0.0.4"
     },
     {
       "name": "tree-sitter-hare",
@@ -34645,6 +34685,10 @@
       "version": "0.24.8"
     },
     {
+      "name": "tree-sitter-jsonnet",
+      "version": "0.0.1"
+    },
+    {
       "name": "tree-sitter-julia",
       "version": "0.25.0"
     },
@@ -34659,6 +34703,10 @@
     {
       "name": "tree-sitter-liquid",
       "version": "0.0.1"
+    },
+    {
+      "name": "tree-sitter-llvm",
+      "version": "1.1.0"
     },
     {
       "name": "tree-sitter-matlab",
@@ -34681,12 +34729,20 @@
       "version": "0.25.0"
     },
     {
+      "name": "tree-sitter-n3",
+      "version": "0.1.0"
+    },
+    {
       "name": "tree-sitter-nim",
       "version": "0.6.2"
     },
     {
       "name": "tree-sitter-nix",
       "version": "0.3.0"
+    },
+    {
+      "name": "tree-sitter-nu",
+      "version": "0.0.1"
     },
     {
       "name": "tree-sitter-objc",
@@ -34721,6 +34777,10 @@
       "version": "0.0.1"
     },
     {
+      "name": "tree-sitter-q",
+      "version": "0.2.12"
+    },
+    {
       "name": "tree-sitter-qmljs",
       "version": "0.3.1"
     },
@@ -34745,6 +34805,10 @@
       "version": "0.2.0"
     },
     {
+      "name": "tree-sitter-ron",
+      "version": "0.2.0"
+    },
+    {
       "name": "tree-sitter-sas",
       "version": "0.4.2"
     },
@@ -34765,8 +34829,24 @@
       "version": "3.0.1"
     },
     {
+      "name": "tree-sitter-slang",
+      "version": "0.3.1"
+    },
+    {
       "name": "tree-sitter-sml",
       "version": "0.25.0"
+    },
+    {
+      "name": "tree-sitter-sparql",
+      "version": "0.1.0"
+    },
+    {
+      "name": "tree-sitter-starlark",
+      "version": "1.3.0"
+    },
+    {
+      "name": "tree-sitter-svelte-ng",
+      "version": "1.0.2"
     },
     {
       "name": "tree-sitter-swift",
@@ -34785,8 +34865,16 @@
       "version": "0.7.0"
     },
     {
+      "name": "tree-sitter-turtle",
+      "version": "0.2.0"
+    },
+    {
       "name": "tree-sitter-typescript",
       "version": "0.23.2"
+    },
+    {
+      "name": "tree-sitter-typespec",
+      "version": "0.0.1"
     },
     {
       "name": "tree-sitter-v",
@@ -34797,11 +34885,23 @@
       "version": "0.14.1"
     },
     {
+      "name": "tree-sitter-vbnet",
+      "version": "0.3.0"
+    },
+    {
+      "name": "tree-sitter-vento",
+      "version": "0.21.0"
+    },
+    {
       "name": "tree-sitter-vhdl",
       "version": "2.0.3"
     },
     {
       "name": "tree-sitter-wat",
+      "version": "0.1.0"
+    },
+    {
+      "name": "tree-sitter-wesl",
       "version": "0.1.0"
     },
     {
@@ -34835,10 +34935,10 @@
   ],
   "lockfiles": [
     {
-      "local_package_count": 133,
+      "local_package_count": 158,
       "path": "Cargo.lock",
       "registry_package_count": 308,
-      "sha256": "650e600df8d14ddb9fc67aa918f382a5b3d85795f12921c43543a8227a57a633"
+      "sha256": "3c1685e103b6de855d9235179b6c847852f57b44230171f1478a6e129ea4bfeb"
     },
     {
       "local_package_count": 7,
@@ -34865,10 +34965,10 @@
       "sha256": "907581b789997511b0e60ec6eea0e9e42f29cea5705bf641c5b7a112b2731794"
     },
     {
-      "local_package_count": 70,
+      "local_package_count": 77,
       "path": "tests/native-grammars/Cargo.lock",
-      "registry_package_count": 32,
-      "sha256": "c2c0236e3dd8f7c91cbbcd85c899112e40a7fc007cf8c478e6bc280155f4bc9b"
+      "registry_package_count": 33,
+      "sha256": "23c5706292ed123319860269c2e4aaee2321d8ed34eec04b725f0a90b0d778cf"
     }
   ],
   "package_count": 565,
