@@ -255,49 +255,49 @@ fn source_signature_batches(
                 let [FactRef::Entity(symbol)] = child.evidence.derivation.as_slice() else {
                     return Err(FirstSliceError::Identity);
                 };
-                if project_producers
-                    .get(symbol)
-                    .is_some_and(|producer| *producer != child.provenance)
-                {
-                    let index = document
+                let project_producer = project_producers.get(symbol).copied();
+                if project_producer != Some(child.provenance) {
+                    let native = document
                         .entities
                         .binary_search_by_key(symbol, |entity| entity.id)
-                        .map_err(|_| FirstSliceError::Identity)?;
-                    let owner = &document.entities[index];
-                    if owner.provenance != child.provenance
-                        || child
-                            .evidence
-                            .source
-                            .as_ref()
-                            .zip(owner.evidence.source.as_ref())
-                            .is_none_or(|(signature, definition)| {
-                                signature.span().file() != definition.span().file()
-                                    || signature.content_hash() != definition.content_hash()
-                            })
+                        .ok()
+                        .map(|index| &document.entities[index]);
+                    if project_producer.is_some()
+                        && native.is_none_or(|owner| {
+                            owner.provenance != child.provenance
+                                || child
+                                    .evidence
+                                    .source
+                                    .as_ref()
+                                    .zip(owner.evidence.source.as_ref())
+                                    .is_none_or(|(signature, definition)| {
+                                        signature.span().file() != definition.span().file()
+                                            || signature.content_hash() != definition.content_hash()
+                                    })
+                        })
                     {
                         return Err(FirstSliceError::Identity);
                     }
-                    // This producer's signature cannot follow an identity whose
-                    // authoritative entity is now owned by the project producer.
-                    continue;
-                }
-                if !project_producers.contains_key(symbol)
-                    && let Ok(index) = document
-                        .entities
-                        .binary_search_by_key(symbol, |entity| entity.id)
-                    && let Some(rebound) = rebind_source_signature(
-                        &child,
-                        &document.entities[index],
-                        &project_functions,
-                        cancellation,
-                    )?
-                {
-                    if let Some(previous) = signatures.rebound.insert(rebound.id, rebound.clone())
-                        && previous != rebound
+                    if let Some(native) = native
+                        && let Some(rebound) = rebind_source_signature(
+                            &child,
+                            native,
+                            &project_functions,
+                            cancellation,
+                        )?
                     {
-                        return Err(FirstSliceError::Identity);
+                        if let Some(previous) =
+                            signatures.rebound.insert(rebound.id, rebound.clone())
+                            && previous != rebound
+                        {
+                            return Err(FirstSliceError::Identity);
+                        }
+                        continue;
                     }
-                    continue;
+                    // A signature batch must retain a single producer's ownership.
+                    if project_producer.is_some() {
+                        continue;
+                    }
                 }
                 retained.push(child);
             }
@@ -812,11 +812,11 @@ pub(super) fn retain_structural_occurrences(
         }
     }
     drop(current_files);
-    if pending.is_empty() {
+    let signatures = source_signature_batches(&project, structural, cancellation)?;
+    if pending.is_empty() && signatures.rebound.is_empty() {
         return Ok(project);
     }
 
-    let signatures = source_signature_batches(&project, structural, cancellation)?;
     let mut index = BTreeMap::new();
     for signature in signatures.rebound.values() {
         check_cancellation(cancellation)?;

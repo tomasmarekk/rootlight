@@ -1246,7 +1246,7 @@ const GENERATED_HEADER_MAX_LINES: usize = 64;
 // Host admission policy must requalify old whole-source fallbacks even when
 // language parsers and resolver facts retain their independent revisions.
 const PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.providers/14";
-const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/89";
+const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/90";
 const PARSER_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.parser-providers/1";
 const BUILD_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.build-context/1";
 const PROJECT_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.project-context/1";
@@ -26107,6 +26107,7 @@ fn compact_lexical_summaries_with_cancellation(
 ) -> Result<(), FirstSliceError> {
     check_cancellation(cancellation)?;
     let mut grouped = BTreeMap::<(FileId, FactId, bool), Vec<ExtensionEnvelope>>::new();
+    let mut signature_owners = None;
     let mut retained = Vec::new();
     retained
         .try_reserve_exact(source.extensions.len())
@@ -26134,7 +26135,29 @@ fn compact_lexical_summaries_with_cancellation(
         if signature {
             let evidence = rootlight_ir::decode_lexical_evidence_envelope(&extension)
                 .map_err(|_| FirstSliceError::Identity)?;
-            if evidence.is_truncated() || !matches!(evidence.subject(), FactRef::Entity(_)) {
+            let FactRef::Entity(symbol) = evidence.subject() else {
+                retained.push(extension);
+                continue;
+            };
+            if evidence.is_truncated() {
+                retained.push(extension);
+                continue;
+            }
+            if signature_owners.is_none() {
+                let mut owners = BTreeMap::new();
+                for entity in &source.entities {
+                    check_cancellation(cancellation)?;
+                    owners.insert(entity.id, entity.provenance);
+                }
+                signature_owners = Some(owners);
+            }
+            // A standalone signature can retain native provenance after the
+            // same declaration acquires a different project producer.
+            if signature_owners
+                .as_ref()
+                .and_then(|owners| owners.get(&symbol))
+                .is_some_and(|producer| *producer != extension.provenance)
+            {
                 retained.push(extension);
                 continue;
             }
@@ -28610,7 +28633,7 @@ fn elapsed_micros(started: Instant) -> u64 {
 mod tests {
     const EXPECTED_ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/551";
     const EXPECTED_RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/280";
-    const EXPECTED_PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/89";
+    const EXPECTED_PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/90";
 
     mod abap_native;
     mod ada_written_source;
