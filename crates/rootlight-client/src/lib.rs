@@ -19647,6 +19647,7 @@ mod tests {
                 "repository.status.logical-snapshot.v1",
                 "source.find.v1",
                 "code.occurrences.v1",
+                "source.editorconfig.v1",
                 "source.read.v1",
                 "symbol.explain.v1",
                 "support.bundle.v1",
