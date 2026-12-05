@@ -34,7 +34,9 @@ NATIVE_CLOSURE = (
     "source-inputs/producer-security/"
     "lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/native-source-closure.json"
 )
+PREVIOUS_NATIVE_CLOSURE = "96d01bbb6669311da6aa19a4a441e96d4ad8d73b"
 GRAMMAR_LOCK = "adapters/grammars.lock"
+SVELTE_UPSTREAM = "third_party/tree-sitter-svelte-ng-1.0.2/upstream"
 FLUX_ROOT = "source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11"
 HCL_ROOT = "third_party/tree-sitter-hcl-1.2.0"
 YARN_NONASCII_DOC = (
@@ -465,16 +467,33 @@ class GitleaksPolicyTests(unittest.TestCase):
             self.assertEqual(rule["regexTarget"], target)
             if name == NATIVE_CLOSURE:
                 document = json.loads((ROOT / name).read_bytes())
-                self.assertEqual(len(rule["regexes"]), 3)
+                previous = json.loads(subprocess.check_output(
+                    ["git", "show", f"{PREVIOUS_NATIVE_CLOSURE}:{name}"], cwd=ROOT,
+                ))
+                self.assertEqual(len(rule["regexes"]), 4)
                 matches = []
+
+                def matching_pins(profile, expression):
+                    return [package["pin"] for package in profile["packages"]
+                            if re.fullmatch(expression, f'token": "{package["pin"]["integrity"]}"')]
+
                 for expression in rule["regexes"]:
-                    packages = [package for package in document["packages"]
-                                if re.fullmatch(expression, f'token": "{package["pin"]["integrity"]}"')]
-                    self.assertEqual(len(packages), 1, "integrity exception must name one archive")
-                    pin = packages[0]["pin"]
+                    pins = matching_pins(document, expression)
+                    historical = not pins
+                    if historical:
+                        pins = matching_pins(previous, expression)
+                    self.assertEqual(len(pins), 1, "integrity exception must name one archive")
+                    pin = pins[0]
                     self.assertRegex(pin["archive_filename"], r"\A[a-f0-9]{64}\.tgz\Z")
-                    archive = ROOT / Path(name).parent / "archives" / pin["archive_filename"]
-                    token = "sha512-" + base64.b64encode(hashlib.sha512(archive.read_bytes()).digest()).decode()
+                    archive = Path(name).parent / "archives" / pin["archive_filename"]
+                    if historical:
+                        archive_bytes = subprocess.check_output(
+                            ["git", "show", f"{PREVIOUS_NATIVE_CLOSURE}:{archive.as_posix()}"],
+                            cwd=ROOT,
+                        )
+                    else:
+                        archive_bytes = (ROOT / archive).read_bytes()
+                    token = "sha512-" + base64.b64encode(hashlib.sha512(archive_bytes).digest()).decode()
                     self.assertEqual(token, pin["integrity"])
                     match = f'token": "{token}"'
                     self.assertEqual(expression, "^" + re.escape(match) + "$")
@@ -489,7 +508,39 @@ class GitleaksPolicyTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), digest)
                 self.assertEqual(rule["regexes"], ["^" + digest + "$"])
                 result[name] = f'api_key = "{digest}"\n'.encode()
+        result.update(self.reviewed_svelte_archive_digest_exceptions())
         return result
+
+    def reviewed_svelte_archive_digest_exceptions(self) -> dict[str, bytes]:
+        """Check both receipts against the retained official crate metadata."""
+        policy = tomllib.loads(CONFIG.read_text(encoding="utf-8"))
+        rules = [rule for rule in policy["allowlists"]
+                 if rule["description"] == "Published Svelte grammar crate authentication digest"]
+        self.assertEqual(len(rules), 1)
+        rule = rules[0]
+        acquisition = f"{SVELTE_UPSTREAM}/acquisition.json"
+        publication = f"{SVELTE_UPSTREAM}/publication/inventory.json"
+        self.assertEqual(rule["paths"], [
+            "^" + re.escape(name).replace(r"\-", "-") + "$" for name in (acquisition, publication)
+        ])
+        self.assertEqual(rule["targetRules"], ["generic-api-key"])
+        self.assertEqual(rule["condition"], "AND")
+        self.assertEqual(rule["regexTarget"], "match")
+        metadata = json.loads((ROOT / SVELTE_UPSTREAM / "publication/metadata.json").read_bytes())
+        version = metadata["data"]["version"]
+        self.assertEqual((version["crate"], version["num"]), ("tree-sitter-svelte-ng", "1.0.2"))
+        self.assertEqual(metadata["url"], "https://crates.io/api/v1/crates/tree-sitter-svelte-ng/1.0.2")
+        digest = version["checksum"]
+        self.assertRegex(digest, r"\A[0-9a-f]{64}\Z")
+        acquisition_rows = json.loads((ROOT / acquisition).read_bytes())
+        recorded = next(row for row in acquisition_rows if row["name"] == "published-crate")
+        inventory = json.loads((ROOT / publication).read_bytes())
+        self.assertEqual(recorded, inventory["archive"])
+        self.assertEqual(recorded["sha256"], digest)
+        self.assertEqual(recorded["authenticated_by"], digest)
+        match = f'authenticated_by": "{digest}"'
+        self.assertEqual(rule["regexes"], ["^" + re.escape(match) + "$"])
+        return {name: ('"' + match + "\n").encode() for name in (acquisition, publication)}
 
     def test_reviewed_source_metadata_and_exact_exceptions_scan_clean(self) -> None:
         fixtures = self.reviewed_source_metadata_exceptions()

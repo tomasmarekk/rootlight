@@ -2308,7 +2308,21 @@ paths = ['''^source-inputs/producer-security/lightningcss-1d680fa14e9a089c92dc09
 regexes = [
   '''^token":\ "sha512\-AVbw3UJ2e9bq64vSaS9Am0fje1Pa8pbGqTTsmXfaIiMpnr5DlDhfJOuLj9Sf95ZPVDAUerDfEk88MPmPe7UCQg=="$''',
   '''^token":\ "sha512\-DqGhF5IKoBl8WNf8C1gu8q0xZSInh9j1kJJMqT3a94w1JzVaBU4EXOSMrz9yDqMT0xt3selp83fuFMQ0uzv6qA=="$''',
+  '''^token":\ "sha512\-SbKbANkN603Vi4jEZv49LeVJMn4yGwsbzZworEoyEiutsN3nJYdbO36zfhGJ6QEDpOZIFkDtnq5JRxmvl3jsoQ=="$''',
   '''^token":\ "sha512\-agE4QfB2Lkp9uICn7BAqoscw4SZP9kTE2hxiFI3jBPmXJfdqiahTbUuKGsMoN2GtqL9AxhYioAcVvgsb1HvRbA=="$''',
+]
+
+[[allowlists]]
+description = "Published Svelte grammar crate authentication digest"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "match"
+paths = [
+  '''^third_party/tree-sitter-svelte-ng-1\.0\.2/upstream/acquisition\.json$''',
+  '''^third_party/tree-sitter-svelte-ng-1\.0\.2/upstream/publication/inventory\.json$''',
+]
+regexes = [
+  '''^authenticated_by":\ "ef0a71f9cf5e94373cc86c64893630c8a29bb25d3390a248268d08af2165fa37"$''',
 ]
 
 [[allowlists]]
@@ -2382,6 +2396,7 @@ regexes = [
   '''^20172d982af5a508b773f6fa39cc934fc50d5f17acadad4b69c579a78381a76e$''',
   '''^22b799df1b2224f22259ef4a99e66c774cb5d3746e1505e1f320eb975d8c1abf$''',
   '''^2a2af8ee32f1c4c65873fb7fa235b1e36768bd11169c11ca2fd5178ba2c3aabb$''',
+  '''^2e3c8a3e07608273a55e7674fa70ac1be4910a96c61bddcfbb299aaeb5cc2eb8$''',
   '''^32c40227a2b532ee560369c2cf75c67f64142254ce16ca53a724e4ef68d0920b$''',
   '''^33b47d8786a995fa405a10f899b705ec1651d59157033cccbee1fb904744d491$''',
   '''^3504be81f8e7d38bec882a8fbbe5bcea31641e80ef992746ab3a40a7c40fe6cb$''',
