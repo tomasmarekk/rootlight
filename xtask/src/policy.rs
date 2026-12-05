@@ -2410,7 +2410,7 @@ mod tests {
         fs::create_dir_all(&source_root).expect("source directory creates");
         fs::write(
             package_root.join("Cargo.toml"),
-            "[package]\nname = \"hyphenated-package\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nname = \"custom_crate\"\n",
+            "[package]\nname = \"hyphenated-package\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nname = \"custom_crate\"\n\n[workspace]\n",
         )
         .expect("manifest writes");
         fs::write(source_root.join("lib.rs"), "mod logical;\n").expect("target source writes");
