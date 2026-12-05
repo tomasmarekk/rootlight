@@ -1638,7 +1638,7 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
         GrammarFamily::Slang => GrammarIdentity {
             language_id: "slang",
             grammar_version: "0.3.1",
-            source_package_sha256: "aed2c983b8e262e2f244c97b07509b7365fded0b380a84232403f973d7e267c3",
+            source_package_sha256: "6d5ffd99423cb4b217fd2f73a5b263c7e9df39cdde7120f511048eebb81c7a6d",
             parser_sha256: "41c8d8ccdb61a7a33862a247d60937b5340fae2c88d6d98845f2066bcb7c1ebd",
             scanner_sha256: Some(
                 "0677add09045c9a9e4aee731462b205101fe09929c94351cbff79d8f98fd68e0",
@@ -2299,7 +2299,7 @@ mod tests {
         assert_eq!(descriptor.abi_version(), 15);
         assert_eq!(
             descriptor.grammar_source_sha256(),
-            "aed2c983b8e262e2f244c97b07509b7365fded0b380a84232403f973d7e267c3"
+            "6d5ffd99423cb4b217fd2f73a5b263c7e9df39cdde7120f511048eebb81c7a6d"
         );
         assert_eq!(
             descriptor.scanner_sha256(),
