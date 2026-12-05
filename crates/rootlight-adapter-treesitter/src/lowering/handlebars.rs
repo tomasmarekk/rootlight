@@ -88,11 +88,11 @@ fn matches_projection(
         "utf-16be" if input.original.starts_with(&[0xfe, 0xff]) => false,
         _ => return Ok(false),
     };
-    if !input.original.len().is_multiple_of(2) {
+    let (pairs, remainder) = input.original.as_chunks::<2>();
+    if !remainder.is_empty() {
         return Ok(false);
     }
-    let units = input.original.chunks_exact(2).map(|chunk| {
-        let pair = [chunk[0], chunk[1]];
+    let units = pairs.iter().copied().map(|pair| {
         if little {
             u16::from_le_bytes(pair)
         } else {

@@ -1845,13 +1845,10 @@ impl<'a> VbaBindings<'a> {
                 return Ok(false);
             }
         }
-        if parameters.iter().any(|(declaration, _, symbol)| {
+        Ok(!parameters.iter().any(|(declaration, _, symbol)| {
             declaration.syntax_kind().as_str() == "vba.parameter.declaration"
                 && !supplied.contains(symbol)
-        }) {
-            return Ok(false);
-        }
-        Ok(true)
+        }))
     }
 
     fn enum_member_precedes_initializer(

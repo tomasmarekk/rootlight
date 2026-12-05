@@ -758,7 +758,8 @@ fn text(bytes: &[u8]) -> Result<Option<Cow<'_, str>>, TypeScriptConfigError> {
         }
         _ => return Ok(std::str::from_utf8(bytes).ok().map(Cow::Borrowed)),
     };
-    if body.len() % 2 != 0 {
+    let (pairs, remainder) = body.as_chunks::<2>();
+    if !remainder.is_empty() {
         return Ok(None);
     }
     let mut decoded = String::new();
@@ -769,8 +770,7 @@ fn text(bytes: &[u8]) -> Result<Option<Cow<'_, str>>, TypeScriptConfigError> {
                 .ok_or(ResolutionError::CountOverflow)?,
         )
         .map_err(|_| TypeScriptConfigError::Limit)?;
-    for value in char::decode_utf16(body.chunks_exact(2).map(|pair| {
-        let pair = [pair[0], pair[1]];
+    for value in char::decode_utf16(pairs.iter().copied().map(|pair| {
         if little {
             u16::from_le_bytes(pair)
         } else {

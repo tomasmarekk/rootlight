@@ -465,14 +465,18 @@ fn encoded_native_names_keep_physical_spans_and_decoded_spelling_hashes() {
                 )
                 .unwrap()
             } else {
-                let units: Vec<_> = raw[usize::try_from(span.start_byte()).unwrap()
+                let (pairs, remainder) = raw[usize::try_from(span.start_byte()).unwrap()
                     ..usize::try_from(span.end_byte()).unwrap()]
-                    .chunks_exact(2)
-                    .map(|part| {
+                    .as_chunks::<2>();
+                assert!(remainder.is_empty());
+                let units: Vec<_> = pairs
+                    .iter()
+                    .copied()
+                    .map(|pair| {
                         if encoding == "utf-16le" {
-                            u16::from_le_bytes([part[0], part[1]])
+                            u16::from_le_bytes(pair)
                         } else {
-                            u16::from_be_bytes([part[0], part[1]])
+                            u16::from_be_bytes(pair)
                         }
                     })
                     .collect();

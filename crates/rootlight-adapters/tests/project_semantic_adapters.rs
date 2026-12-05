@@ -5281,7 +5281,9 @@ fn python_lambda_parameters_keep_distinct_source_owners_and_reads() {
             .map(|(start, _)| span(file, start, start + name.len()))
             .collect::<Vec<_>>();
         let mut lambda_ids = Vec::new();
-        for (index, written) in identifiers.chunks_exact(2).enumerate() {
+        let (pairs, remainder) = identifiers.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        for (index, written) in pairs.iter().enumerate() {
             let definition = document
                 .occurrences
                 .iter()
