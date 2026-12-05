@@ -1089,10 +1089,9 @@ fn property_compiler_binds_a_computed_field_at_its_bracketed_definition() {
         rootlight_ir::TypeScriptCompilerPropertyKind::ComputedMemberDeclaration
     );
     let name = proof.declaration_name.span();
-    assert_eq!(
-        &rewritten.as_bytes()[name.start_byte() as usize..name.end_byte() as usize],
-        b"[flag]"
-    );
+    let start = usize::try_from(name.start_byte()).unwrap();
+    let end = usize::try_from(name.end_byte()).unwrap();
+    assert_eq!(&rewritten.as_bytes()[start..end], b"[flag]");
 }
 
 #[test]

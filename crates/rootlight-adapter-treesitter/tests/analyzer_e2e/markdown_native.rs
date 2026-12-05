@@ -5430,6 +5430,11 @@ fn markdown_python_transcript_projects_prompt_code_and_excludes_output() {
     for source in [lf.to_owned(), lf.replace('\n', "\r\n")] {
         let result = output(&source);
         let document = result.document();
+        let written_text = |span: SourceSpan| {
+            let start = usize::try_from(span.start_byte()).unwrap();
+            let end = usize::try_from(span.end_byte()).unwrap();
+            &source[start..end]
+        };
         let first = source.find(">>> import").unwrap() as u64;
         let last = (source.find(">>> flush()").unwrap() + ">>> flush()".len()) as u64;
         assert!(document.skipped_regions.iter().all(|region| {
@@ -5442,10 +5447,7 @@ fn markdown_python_transcript_projects_prompt_code_and_excludes_output() {
             .occurrences
             .iter()
             .filter(|row| row.role == OccurrenceRole::CallSite)
-            .map(|row| {
-                let span = row.source.span();
-                &source[span.start_byte() as usize..span.end_byte() as usize]
-            })
+            .map(|row| written_text(row.source.span()))
             .collect();
         for name in ["emit", "load", "flush"] {
             assert_eq!(
@@ -5478,9 +5480,8 @@ fn markdown_python_transcript_projects_prompt_code_and_excludes_output() {
                 .iter()
                 .filter(|row| row.role == OccurrenceRole::Read)
                 .all(|row| {
-                    let span = row.source.span();
                     !matches!(
-                        &source[span.start_byte() as usize..span.end_byte() as usize],
+                        written_text(row.source.span()),
                         "alpha" | "beta" | "sample" | "remote"
                     )
                 })

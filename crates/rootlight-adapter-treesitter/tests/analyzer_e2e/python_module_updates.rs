@@ -1325,7 +1325,8 @@ fn nested_python_functions_read_their_enclosing_assignment_slots() {
                 && entity.kind == EntityKind::Variable
                 && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner.id))
         }));
-        let reader_start = reader.evidence.source.as_ref().unwrap().span().start_byte() as usize;
+        let reader_start =
+            usize::try_from(reader.evidence.source.as_ref().unwrap().span().start_byte()).unwrap();
         let written_read = format!("{prefix}{name}");
         let start = (reader_start
             + source[reader_start..].find(&written_read).unwrap()

@@ -232,10 +232,9 @@ class Maker:
             let OccurrenceTarget::Resolved { symbol: owner } = definition.target else {
                 panic!("expected written docstring owner")
             };
-            let transcript_start = source[definition.source.span().end_byte() as usize..]
-                .find("\"\"\"")
-                .unwrap()
-                + definition.source.span().end_byte() as usize;
+            let definition_end = usize::try_from(definition.source.span().end_byte()).unwrap();
+            let transcript_start =
+                source[definition_end..].find("\"\"\"").unwrap() + definition_end;
             let transcript_end =
                 source[transcript_start + 3..].find("\"\"\"").unwrap() + transcript_start + 6;
             let scope = document
