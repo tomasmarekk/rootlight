@@ -14,8 +14,9 @@ import subprocess
 import sys
 import textwrap
 import unittest
+from unittest.mock import patch
 
-from run_intel_service_tests import SERVICE_TESTS, run_service_tests, test_filters
+from run_intel_service_tests import is_service_unit_test, run_test
 from test_workflow_checkout_paths import workflow_jobs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,24 +96,36 @@ class WorkflowQualityTests(unittest.TestCase):
         self.assertLess(platform.index(test), platform.index("cargo test --workspace --all-features"))
         self.assertIn("-- --ignored --exact --test-threads=1", platform)
 
-    def test_intel_partition_retains_workspace_docs_and_requires_each_service_test(self) -> None:
+    def test_both_intel_partitions_are_required(self) -> None:
         workflow = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(workflow)
         self.assertIn("intel-service", required_jobs(workflow, "ci-required"))
         self.assertIn("python -B scripts/run_intel_service_tests.py workspace", jobs["platform"])
         self.assertIn("python -B scripts/run_intel_service_tests.py service", jobs["intel-service"])
         self.assertIn("runs-on: macos-15-intel", jobs["intel-service"])
-        selected, remaining = test_filters()
-        self.assertEqual(selected, ["--exact", *SERVICE_TESTS])
-        self.assertEqual(remaining[0], "--exact")
-        self.assertEqual(remaining[1::2], ["--skip"] * len(SERVICE_TESTS))
-        self.assertEqual(tuple(remaining[2::2]), SERVICE_TESTS)
-        lines = "\n".join(f"test {name} ... ok" for name in SERVICE_TESTS)
-        with redirect_stdout(StringIO()):
-            run_service_tests([sys.executable, "-B", "-c", f"print({lines!r})"])
-            with self.assertRaisesRegex(ValueError, "did not all run successfully"):
-                partial = lines.rsplit("\n", 1)[0]
-                run_service_tests([sys.executable, "-B", "-c", f"print({partial!r})"])
+
+    def test_intel_partitions_route_only_the_service_unit_binary(self) -> None:
+        service = Path("rootlight_service-01ab")
+        integration = Path("service_integration-02cd")
+        self.assertTrue(is_service_unit_test("rootlight-service", service))
+        self.assertFalse(is_service_unit_test("another-crate", service))
+        self.assertFalse(is_service_unit_test("rootlight-service", integration))
+        self.assertFalse(is_service_unit_test("rootlight-service", Path("rust_out")))
+
+        for partition, expected in (("service", service), ("workspace", integration)):
+            with (
+                self.subTest(partition=partition),
+                patch.dict(os.environ, {"CARGO_PKG_NAME": "rootlight-service"}),
+                patch("run_intel_service_tests.subprocess.check_output", return_value="tests::one: test\n"),
+                patch("run_intel_service_tests.subprocess.call", return_value=7) as execute,
+                patch.object(Path, "open", unittest.mock.mock_open()) as record,
+                redirect_stdout(StringIO()),
+            ):
+                for executable in (service, integration):
+                    result = run_test(partition, Path("inventory.json"), executable, ["--quiet"])
+                    self.assertEqual(result, 7 if executable == expected else 0)
+                record.assert_called_once_with("x", encoding="utf-8")
+                execute.assert_called_once_with([expected, "--quiet"])
 
     def test_ci_declares_every_python_test_script(self) -> None:
         workflows = [p.read_text(encoding="utf-8") for p in WORKFLOWS.glob("*.yml")]

@@ -1,56 +1,77 @@
 #!/usr/bin/env python3
-"""Split the measured slow Intel service tests from the workspace test run."""
+"""Run the Intel service library and the remaining workspace tests in parallel."""
 
-import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
 import subprocess
+import sys
+import tempfile
 
 
-SERVICE_TESTS = (
-    "fresh_projection_capacity_tests::earlier_document_footprint_refusal_preserves_actual_expanded_native_sources",
-    "fresh_projection_capacity_tests::explicit_deep_and_custom_limits_keep_their_real_refusal",
-    "fresh_projection_capacity_tests::generated_physical_make_and_erlang_sources_survive_fresh_capacity_lifecycle",
-    "fresh_projection_capacity_tests::native_fresh_projection_preserves_exact_sources_under_the_same_ceiling",
-    "tests::typescript_source_shapes::anonymous_type_members_survive_project_merge_edits_and_durable_reopen",
-)
+def is_service_unit_test(package: str, executable: Path) -> bool:
+    return (
+        package == "rootlight-service"
+        and re.fullmatch(r"rootlight_service-[0-9a-f]+", executable.stem) is not None
+    )
 
 
-def test_filters() -> tuple[list[str], list[str]]:
-    selected = ["--exact", *SERVICE_TESTS]
-    remaining = ["--exact"]
-    for name in SERVICE_TESTS:
-        remaining.extend(("--skip", name))
-    return selected, remaining
+def run_test(partition: str, record: Path, executable: Path, arguments: list[str]) -> int:
+    is_service = is_service_unit_test(os.environ.get("CARGO_PKG_NAME", ""), executable)
+    if is_service:
+        listed = subprocess.check_output(
+            [executable, "--list", "--format", "terse"], text=True
+        )
+        tests = sorted(line for line in listed.splitlines() if line.endswith(": test"))
+        if not tests or len(set(tests)) != len(tests):
+            raise ValueError("the Intel service library test inventory is missing or ambiguous")
+        inventory = {
+            "partition": partition,
+            "test_binary": executable.name,
+            "tests": len(tests),
+            "inventory_sha256": hashlib.sha256("\n".join(tests).encode()).hexdigest(),
+        }
+        serialized = json.dumps(inventory)
+        with record.open("x", encoding="utf-8") as output:
+            print(serialized, file=output)
+        print(serialized, flush=True)
+    if is_service == (partition == "service"):
+        return subprocess.call([executable, *arguments])
+    return 0
 
 
-def run_service_tests(command: list[str]) -> None:
-    expected = {f"test {name} ... ok" for name in SERVICE_TESTS}
-    completed = set()
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="utf-8") as cargo:
-        for line in cargo.stdout:
-            print(line, end="", flush=True)
-            result = line.rstrip()
-            if result in expected:
-                if result in completed:
-                    raise ValueError(f"duplicate Intel service test result: {result}")
-                completed.add(result)
-        if cargo.wait():
-            raise SystemExit(cargo.returncode)
-    if expected != completed:
-        missing = "\n".join(sorted(expected - completed))
-        raise ValueError(f"Intel service tests did not all run successfully:\n{missing}")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("partition", choices=("service", "workspace"))
-    args = parser.parse_args()
-    command = ["cargo", "test", "--workspace", "--all-features", "--locked"]
-    selected, remaining = test_filters()
-    if args.partition == "service":
-        run_service_tests([*command, "--lib", "--", "--color", "never", *selected])
-    else:
-        subprocess.run([*command, "--", *remaining], check=True)
+def run_partition(partition: str) -> None:
+    version = subprocess.check_output(["rustc", "-vV"], text=True)
+    [host] = [
+        line.removeprefix("host: ")
+        for line in version.splitlines()
+        if line.startswith("host: ")
+    ]
+    workspace_tests = ["test", "--workspace", "--all-features", "--locked"]
+    with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as directory:
+        record = Path(directory) / "service-tests.json"
+        runner = [sys.executable, "-B", str(Path(__file__).resolve()), partition, str(record)]
+        config = f"target.{host}.runner={json.dumps(runner)}"
+        target = "--lib" if partition == "service" else "--tests"
+        subprocess.run(
+            ["cargo", "--config", config, *workspace_tests, target],
+            check=True,
+        )
+        if not record.is_file():
+            raise ValueError("Cargo did not offer the rootlight-service unit test binary")
+    if partition == "workspace":
+        subprocess.run(["cargo", *workspace_tests, "--doc"], check=True)
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) < 2 or len(sys.argv) == 3 or sys.argv[1] not in {
+        "service", "workspace"
+    }:
+        raise SystemExit("usage: run_intel_service_tests.py {service|workspace}")
+    partition, *options = sys.argv[1:]
+    if options:
+        record, executable, *arguments = options
+        raise SystemExit(run_test(partition, Path(record), Path(executable), arguments))
+    run_partition(partition)

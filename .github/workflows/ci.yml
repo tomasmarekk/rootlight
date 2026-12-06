@@ -593,7 +593,7 @@ jobs:
         run: git diff --exit-code
 
   intel-service:
-    name: service capacity and restore / macos-15-intel
+    name: service unit tests / macos-15-intel
     runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
@@ -612,7 +612,7 @@ jobs:
             target/debug/deps
             target/debug/.fingerprint
           key: rootlight-ci-platform-macos-15-intel-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}-all-features-devtest0-inc0-v3
-      - name: Test selected workspace service library cases
+      - name: Test the workspace service library
         run: python -B scripts/run_intel_service_tests.py service
 
   daemon-lifecycle:
