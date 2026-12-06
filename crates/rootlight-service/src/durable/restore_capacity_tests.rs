@@ -2,7 +2,7 @@
 //! A thread-local test ceiling models the unchanged production hard ceiling;
 //! production builds never consult this state or relax their normal guards.
 
-use std::{cell::Cell, fs};
+use std::{cell::Cell, fs, sync::OnceLock};
 
 use rootlight_runtime::RuntimePaths;
 use rootlight_source::{SourceEncoding, SourceFindBudget, SourceFindStop, SourceReadOptions};
@@ -118,6 +118,13 @@ fn force_file_catalog(service: &mut FirstSliceService) {
 }
 
 pub(super) fn measured_ceiling() -> u64 {
+    // The policy tests share this immutable calibration. Each test still
+    // indexes and reopens its own independently isolated repository.
+    static MEASURED_CEILING: OnceLock<u64> = OnceLock::new();
+    *MEASURED_CEILING.get_or_init(calibrate_ceiling)
+}
+
+fn calibrate_ceiling() -> u64 {
     let (_storage, root, paths) = fixture();
     let cancellation = Cancellation::new();
     let mut full = FirstSliceService::new_durable(2, paths.state_dir(), &cancellation).unwrap();
