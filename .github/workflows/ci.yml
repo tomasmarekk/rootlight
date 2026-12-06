@@ -572,6 +572,13 @@ jobs:
       - name: Test platform native grammar contracts
         shell: bash
         run: cargo test --manifest-path tests/native-grammars/Cargo.toml --target-dir target/native-grammars --locked
+      - name: Release native grammar build space before linking the workspace tools
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          df -k "$GITHUB_WORKSPACE"
+          cargo clean --manifest-path tests/native-grammars/Cargo.toml --target-dir target/native-grammars --locked
+          df -k "$GITHUB_WORKSPACE"
       - name: Check platform architecture and compatibility
         shell: bash
         run: |

@@ -96,6 +96,16 @@ class WorkflowQualityTests(unittest.TestCase):
         self.assertLess(platform.index(test), platform.index("cargo test --workspace --all-features"))
         self.assertIn("-- --ignored --exact --test-threads=1", platform)
 
+    def test_platform_releases_the_completed_grammar_target_before_linking_xtask(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+        platform = jobs["platform"]
+        target = "--manifest-path tests/native-grammars/Cargo.toml --target-dir target/native-grammars"
+        build = platform.index(f"cargo test {target} --locked")
+        clean = platform.index(f"cargo clean {target} --locked")
+        link = platform.index("cargo run --locked --quiet --package xtask -- architecture-check")
+        self.assertLess(build, clean)
+        self.assertLess(clean, link)
+
     def test_both_intel_partitions_are_required(self) -> None:
         workflow = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(workflow)
