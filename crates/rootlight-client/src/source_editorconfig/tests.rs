@@ -94,22 +94,32 @@ fn parse(
 #[tokio::test]
 async fn sync_and_async_methods_exchange_the_same_typed_request() {
     let (source, response) = fixture();
-    let (_temporary, endpoint) = async_test_endpoint("editorconfig");
+    let (_sync_temporary, endpoint) = async_test_endpoint("editorconfig-sync");
     let listener = AsyncLocalListener::bind(endpoint.clone()).unwrap();
     let nonce = [21; 16];
-    let client = Client::new(endpoint, nonce, [22; 16]);
-    let server = tokio::spawn(serve_async_responses(
+    let sync_client = Client::new(endpoint, nonce, [22; 16]);
+    let sync_server = tokio::spawn(serve_async_responses(
         listener,
         nonce,
-        vec![envelope(response.clone()), envelope(response)],
+        vec![envelope(response.clone())],
     ));
-
-    let (sync_result, client) = tokio::task::spawn_blocking({
+    let sync_result = tokio::task::spawn_blocking({
         let source = source.clone();
-        move || (client.source_editorconfig(&source), client)
+        move || sync_client.source_editorconfig(&source)
     })
     .await
     .unwrap();
+    let sync_requests = sync_server.await.unwrap();
+
+    // The async fixture listens only when its client is ready to connect.
+    let (_async_temporary, endpoint) = async_test_endpoint("editorconfig-async");
+    let listener = AsyncLocalListener::bind(endpoint.clone()).unwrap();
+    let client = Client::new(endpoint, nonce, [22; 16]);
+    let async_server = tokio::spawn(serve_async_responses(
+        listener,
+        nonce,
+        vec![envelope(response)],
+    ));
     let options = RequestOptions::new()
         .with_effective_budget(EffectiveBudget::new(valid_effective_budget_limits()).unwrap());
     let async_result = client
@@ -130,13 +140,19 @@ async fn sync_and_async_methods_exchange_the_same_typed_request() {
     );
     assert!(json["outcome"]["settings"]["root"]["section"].is_null());
 
-    let requests = server.await.unwrap();
-    for request in &requests {
-        assert_eq!(request.request, Some(build_request(&source).unwrap()));
-    }
-    assert!(requests[0].effective_budget.is_none());
+    let async_requests = async_server.await.unwrap();
+    let [sync_request] = sync_requests.as_slice() else {
+        panic!("one synchronous settings request expected");
+    };
+    let [async_request] = async_requests.as_slice() else {
+        panic!("one asynchronous settings request expected");
+    };
+    let expected = Some(build_request(&source).unwrap());
+    assert_eq!(sync_request.request, expected);
+    assert_eq!(async_request.request, expected);
+    assert!(sync_request.effective_budget.is_none());
     assert_eq!(
-        requests[1].effective_budget,
+        async_request.effective_budget,
         effective_budget_to_wire(options.effective_budget(), Some(DEFAULT_REQUEST_TIMEOUT))
             .unwrap(),
     );
