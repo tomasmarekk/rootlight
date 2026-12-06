@@ -51,6 +51,7 @@ printf 'Offline source and dependency verification\n'
 time python3 scripts/prepare_rust_source_bundle.py --destination "$PWD" --verify-only
 cargo metadata --locked --offline --format-version 1 > /dev/null
 printf 'Offline workspace build and tests\n'
+printf 'Offline test threads: %s\n' "${RUST_TEST_THREADS:-default}"
 time cargo test --workspace --all-features --locked --offline
 printf 'Offline native grammar build and tests\n'
 time cargo test --manifest-path tests/native-grammars/Cargo.toml --locked --offline

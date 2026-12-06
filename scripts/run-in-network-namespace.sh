@@ -38,7 +38,7 @@ exec unshare --net -- \
             CARGO_TARGET_DIR="$runner_target_dir" \
             RUSTUP_HOME="${RUNNER_RUSTUP_HOME:-$runner_home/.rustup}" \
             CARGO_BUILD_JOBS="${RUNNER_BUILD_JOBS:-2}" \
-            RUST_TEST_THREADS=2 \
+            RUST_TEST_THREADS="${RUNNER_TEST_THREADS:-2}" \
             PYTHONDONTWRITEBYTECODE=1 \
             CARGO_NET_OFFLINE=true \
             CARGO_HTTP_TIMEOUT=1 \

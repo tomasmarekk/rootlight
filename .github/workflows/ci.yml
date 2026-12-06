@@ -1202,6 +1202,7 @@ jobs:
           sudo RUNNER_HOME="$HOME" RUNNER_PATH="$PATH" \
             RUNNER_CARGO_HOME="$RUNNER_TEMP/rootlight-empty-cargo" \
             RUNNER_TARGET_DIR="$RUNNER_TEMP/rootlight-empty-target" \
+            RUNNER_TEST_THREADS=4 \
             bash scripts/run-in-network-namespace.sh scripts/run-offline-tests.sh
           df -B1 . "$RUNNER_TEMP"
           du -sx -B1 -- "$RUNNER_TEMP/rootlight-empty-target"

@@ -425,6 +425,7 @@ class SourceBundleGateTests(unittest.TestCase):
         self.assertEqual(environment["REQUIRE_BLOCKED_EGRESS"], "1")
         self.assertEqual(environment["CARGO_NET_OFFLINE"], "true")
         self.assertEqual(environment["CARGO_BUILD_JOBS"], "2")
+        self.assertEqual(environment["RUST_TEST_THREADS"], "2")
         self.assertEqual(argv[-4:], ["bash", *arguments])
         self.assertEqual(retained.read_bytes(), b"must not be used")
         self.assertEqual(list(self.cargo_home.iterdir()), [])
@@ -434,11 +435,13 @@ class SourceBundleGateTests(unittest.TestCase):
         toolchain = self.root / "provisioned toolchain"
         result = self._run(NAMESPACE_SCRIPT, ["fixture.sh"], overrides={
             "RUNNER_RUSTUP_HOME": str(toolchain), "RUNNER_BUILD_JOBS": "3",
+            "RUNNER_TEST_THREADS": "4",
         })
         self.assertEqual(result.returncode, 0, result.stderr)
         environment = self._namespace_environment(self._calls()[-1]["args"])
         self.assertEqual(environment["RUSTUP_HOME"], str(toolchain))
         self.assertEqual(environment["CARGO_BUILD_JOBS"], "3")
+        self.assertEqual(environment["RUST_TEST_THREADS"], "4")
 
     def _namespace_environment(self, argv: list[str]) -> dict[str, str]:
         start = argv.index("env") + 1
