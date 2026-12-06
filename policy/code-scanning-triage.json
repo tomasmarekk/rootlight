@@ -6268,6 +6268,120 @@
       ],
       "disposition": "not_used",
       "github_dismissed_reason": "used in tests"
+    },
+    {
+      "number": 331,
+      "rule": "rust/hard-coded-cryptographic-value",
+      "source_commit": "2e58a009e5a48d4f26e2f5644a933d26d96260b0",
+      "path": "source-inputs/cargo/zip-9.0.5/src/aes.rs",
+      "source_lines": {
+        "start": 578,
+        "end": 578
+      },
+      "function": "tests::test_aes_password_verification_constant_time",
+      "source_sha256": "914b1dee0c4c62dc31ff35913b3c9d9878776136c4001d4d4f10566332c14fca",
+      "source_hash_basis": "git_blob_at_source_commit",
+      "evidence": [
+        "The upstream test generates an AES-encrypted byte buffer in memory and checks that the reader accepts the fixture password and rejects two variants.",
+        "The module is conditionally compiled for upstream tests. Rootlight consumes the registry library without building this test."
+      ],
+      "disposition": "not_used",
+      "github_dismissed_reason": "used in tests"
+    },
+    {
+      "number": 332,
+      "rule": "rust/hard-coded-cryptographic-value",
+      "source_commit": "2e58a009e5a48d4f26e2f5644a933d26d96260b0",
+      "path": "source-inputs/cargo/zip-9.0.5/src/write.rs",
+      "source_lines": {
+        "start": 3151,
+        "end": 3151
+      },
+      "function": "tests::remove_encrypted_file",
+      "source_sha256": "81ed3aaa8c8cbd40f8f38fcfecbd5f678783550ecd7ddf503deb718ac545842c",
+      "source_hash_basis": "git_blob_at_source_commit",
+      "evidence": [
+        "An upstream unit test sets a fixture password for an in-memory encrypted file before aborting the entry and exercising the writer.",
+        "The containing module is guarded by cfg(test). Rootlight links the dependency as a library."
+      ],
+      "disposition": "not_used",
+      "github_dismissed_reason": "used in tests"
+    },
+    {
+      "number": 333,
+      "rule": "rust/hard-coded-cryptographic-value",
+      "source_commit": "2e58a009e5a48d4f26e2f5644a933d26d96260b0",
+      "path": "source-inputs/cargo/zip-9.0.5/src/write.rs",
+      "source_lines": {
+        "start": 3163,
+        "end": 3163
+      },
+      "function": "tests::remove_encrypted_aligned_symlink",
+      "source_sha256": "81ed3aaa8c8cbd40f8f38fcfecbd5f678783550ecd7ddf503deb718ac545842c",
+      "source_hash_basis": "git_blob_at_source_commit",
+      "evidence": [
+        "An upstream unit test uses a fixture password to write an aligned symlink to an in-memory archive and reopen the archive for appending.",
+        "The containing module is guarded by cfg(test). Rootlight links the dependency as a library."
+      ],
+      "disposition": "not_used",
+      "github_dismissed_reason": "used in tests"
+    },
+    {
+      "number": 334,
+      "rule": "rust/hard-coded-cryptographic-value",
+      "source_commit": "2e58a009e5a48d4f26e2f5644a933d26d96260b0",
+      "path": "source-inputs/cargo/zip-9.0.5/src/write.rs",
+      "source_lines": {
+        "start": 3275,
+        "end": 3275
+      },
+      "function": "tests::test_fuzz_failure_2024_05_08",
+      "source_sha256": "81ed3aaa8c8cbd40f8f38fcfecbd5f678783550ecd7ddf503deb718ac545842c",
+      "source_hash_basis": "git_blob_at_source_commit",
+      "evidence": [
+        "The upstream regression test uses fixed encryption inputs when generating in-memory archives for an archive merge.",
+        "The containing module is guarded by cfg(test). Rootlight links the dependency as a library."
+      ],
+      "disposition": "not_used",
+      "github_dismissed_reason": "used in tests"
+    },
+    {
+      "number": 335,
+      "rule": "rust/access-invalid-pointer",
+      "source_commit": "2e58a009e5a48d4f26e2f5644a933d26d96260b0",
+      "path": "source-inputs/cargo/typed-path-0.12.3/src/common/non_utf8/path.rs",
+      "source_lines": {
+        "start": 129,
+        "end": 129
+      },
+      "function": "Path::new",
+      "source_sha256": "4635e57d9fe2001d519cfbb198c61d6c8357f494f000ae12a00f777a7c4bfd58",
+      "source_hash_basis": "git_blob_at_source_commit",
+      "evidence": [
+        "The cast starts from an already valid shared byte-slice reference returned by AsRef. Path<T> is repr(transparent) over [u8] with a zero-sized, alignment-one PhantomData<T> field.",
+        "The wide-pointer cast preserves the data address and slice length. The resulting shared reference keeps the input borrow lifetime and introduces no new byte validity requirements."
+      ],
+      "disposition": "false_positive",
+      "github_dismissed_reason": "false positive"
+    },
+    {
+      "number": 336,
+      "rule": "rust/access-invalid-pointer",
+      "source_commit": "2e58a009e5a48d4f26e2f5644a933d26d96260b0",
+      "path": "source-inputs/cargo/typed-path-0.12.3/src/common/utf8/path.rs",
+      "source_lines": {
+        "start": 127,
+        "end": 127
+      },
+      "function": "Utf8Path::new",
+      "source_sha256": "d874afe6bbbac3f1d6ffa4e29a0f0ea82492201572ec4672bdc99a56d135f220",
+      "source_hash_basis": "git_blob_at_source_commit",
+      "evidence": [
+        "The cast starts from an already valid shared str reference returned by AsRef. Utf8Path<T> is repr(transparent) over str with a zero-sized, alignment-one PhantomData<T> field.",
+        "The wide-pointer cast preserves the data address and byte length. The source reference already guarantees UTF-8 and the result keeps its shared borrow lifetime."
+      ],
+      "disposition": "false_positive",
+      "github_dismissed_reason": "false positive"
     }
   ],
   "follow_up_reviews": [
@@ -6358,6 +6472,16 @@
         "not_used": 1
       },
       "scope": "Exact locations of the four full-scan Rust pointer findings. The reported byte sources were independently checked against the current Git revision."
+    },
+    {
+      "review_date": "2026-12-06",
+      "source_correspondence_commit": "1179cc43db19bd79397ddde035d2dc882a84b8d9",
+      "alert_numbers": [331, 332, 333, 334, 335, 336],
+      "dispositions": {
+        "false_positive": 2,
+        "not_used": 4
+      },
+      "scope": "All six new alerts from the processed complete-source Rust analysis of 2e58a009e5a48d4f26e2f5644a933d26d96260b0. Each reported Git blob matches the corresponding blob at the review revision."
     }
   ]
 }
