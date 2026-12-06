@@ -562,8 +562,13 @@ jobs:
         shell: bash
         run: cargo check --workspace --all-targets --all-features --locked
       - name: Test platform workspace and documentation
+        if: matrix.os != 'macos-15-intel'
         shell: bash
         run: cargo test --workspace --all-features --locked
+      - name: Test Intel workspace and documentation
+        if: matrix.os == 'macos-15-intel'
+        shell: bash
+        run: python -B scripts/run_intel_service_tests.py workspace
       - name: Test platform native grammar contracts
         shell: bash
         run: cargo test --manifest-path tests/native-grammars/Cargo.toml --target-dir target/native-grammars --locked
@@ -586,6 +591,29 @@ jobs:
       - name: Clean generated tree
         shell: bash
         run: git diff --exit-code
+
+  intel-service:
+    name: service capacity and restore / macos-15-intel
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
+      - name: Install pinned Rust
+        run: rustup show active-toolchain
+      - name: Restore exact Intel platform build inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+          key: rootlight-ci-platform-macos-15-intel-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}-all-features-devtest0-inc0-v3
+      - name: Test selected workspace service library cases
+        run: python -B scripts/run_intel_service_tests.py service
 
   daemon-lifecycle:
     name: daemon lifecycle / ${{ matrix.os }}
@@ -2586,7 +2614,7 @@ jobs:
   ci-required:
     name: ci-required
     if: ${{ always() && !cancelled() }}
-    needs: [quick, fast, web-build, web-e2e, msrv, current-stable, platform, daemon-lifecycle, vertical-slice, durability-platform, durability-evidence, incident-evidence, dataset-evidence, supply-chain, unsafe-inventory-linux, unsafe-inventory-windows, unsafe-inventory-macos, offline, parser-evidence, semantic-evidence, language-workspace-evidence, capability-evidence, adapter-isolation, budget-evidence, agent-workflow-quality, installed-package]
+    needs: [quick, fast, web-build, web-e2e, msrv, current-stable, platform, intel-service, daemon-lifecycle, vertical-slice, durability-platform, durability-evidence, incident-evidence, dataset-evidence, supply-chain, unsafe-inventory-linux, unsafe-inventory-windows, unsafe-inventory-macos, offline, parser-evidence, semantic-evidence, language-workspace-evidence, capability-evidence, adapter-isolation, budget-evidence, agent-workflow-quality, installed-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

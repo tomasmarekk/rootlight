@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
 import fnmatch
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,7 @@ import sys
 import textwrap
 import unittest
 
+from run_intel_service_tests import SERVICE_TESTS, run_service_tests, test_filters
 from test_workflow_checkout_paths import workflow_jobs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,6 +94,25 @@ class WorkflowQualityTests(unittest.TestCase):
         platform = jobs["platform"]
         self.assertLess(platform.index(test), platform.index("cargo test --workspace --all-features"))
         self.assertIn("-- --ignored --exact --test-threads=1", platform)
+
+    def test_intel_partition_retains_workspace_docs_and_requires_each_service_test(self) -> None:
+        workflow = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        jobs = workflow_jobs(workflow)
+        self.assertIn("intel-service", required_jobs(workflow, "ci-required"))
+        self.assertIn("python -B scripts/run_intel_service_tests.py workspace", jobs["platform"])
+        self.assertIn("python -B scripts/run_intel_service_tests.py service", jobs["intel-service"])
+        self.assertIn("runs-on: macos-15-intel", jobs["intel-service"])
+        selected, remaining = test_filters()
+        self.assertEqual(selected, ["--exact", *SERVICE_TESTS])
+        self.assertEqual(remaining[0], "--exact")
+        self.assertEqual(remaining[1::2], ["--skip"] * len(SERVICE_TESTS))
+        self.assertEqual(tuple(remaining[2::2]), SERVICE_TESTS)
+        lines = "\n".join(f"test {name} ... ok" for name in SERVICE_TESTS)
+        with redirect_stdout(StringIO()):
+            run_service_tests([sys.executable, "-B", "-c", f"print({lines!r})"])
+            with self.assertRaisesRegex(ValueError, "did not all run successfully"):
+                partial = lines.rsplit("\n", 1)[0]
+                run_service_tests([sys.executable, "-B", "-c", f"print({partial!r})"])
 
     def test_ci_declares_every_python_test_script(self) -> None:
         workflows = [p.read_text(encoding="utf-8") for p in WORKFLOWS.glob("*.yml")]
