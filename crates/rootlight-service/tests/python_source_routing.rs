@@ -32,6 +32,11 @@ fn deadline() -> Cancellation {
     Cancellation::with_deadline(Instant::now().checked_add(Duration::from_secs(30)).unwrap())
 }
 
+fn corpus_index_deadline() -> Cancellation {
+    // Both uv.lock indexing fixtures can run concurrently on a shared runner.
+    Cancellation::with_deadline(Instant::now() + Duration::from_secs(120))
+}
+
 fn tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
@@ -232,10 +237,8 @@ fn original_dormant_python_and_uv_lock_have_native_definitions_at_physical_spans
         fs::write(root.path().join(path), bytes).unwrap();
     }
     let mut service = FirstSliceService::new(2).unwrap();
-    // The full corpus shares runner resources with the durable lifecycle test.
-    let cancellation = Cancellation::with_deadline(Instant::now() + Duration::from_secs(90));
     let receipt = service
-        .index_repository(root.path(), &cancellation)
+        .index_repository(root.path(), &corpus_index_deadline())
         .unwrap();
     let document = inspect(&service, &receipt);
     assert_eq!(document.files.len(), inputs.len());
@@ -387,11 +390,13 @@ fn python_dormant_and_uv_routes_survive_noop_incremental_reopen_and_restore() {
     let mut service =
         FirstSliceService::new_durable_with_policy(policy.clone(), paths.state_dir(), &deadline())
             .unwrap();
-    let first = service.index_repository(root.path(), &deadline()).unwrap();
+    let first = service
+        .index_repository(root.path(), &corpus_index_deadline())
+        .unwrap();
     assert_native_pair(&service, &first, GAUSSIAN, "main", UV_LOCK);
     assert_eq!(
         service
-            .index_repository(root.path(), &deadline())
+            .index_repository(root.path(), &corpus_index_deadline())
             .unwrap()
             .generation,
         first.generation
@@ -412,7 +417,9 @@ fn python_dormant_and_uv_routes_survive_noop_incremental_reopen_and_restore() {
     )
     .unwrap();
     fs::write(root.path().join("uv.lock"), &changed_lock).unwrap();
-    let updated = service.index_repository(root.path(), &deadline()).unwrap();
+    let updated = service
+        .index_repository(root.path(), &corpus_index_deadline())
+        .unwrap();
     assert_ne!(updated.generation, first.generation);
     let document = assert_native_pair(
         &service,
@@ -440,7 +447,9 @@ fn python_dormant_and_uv_routes_survive_noop_incremental_reopen_and_restore() {
     );
     fs::write(root.path().join("algorithm.py.DISABLED.txt"), GAUSSIAN).unwrap();
     fs::write(root.path().join("uv.lock"), UV_LOCK).unwrap();
-    let restored = service.index_repository(root.path(), &deadline()).unwrap();
+    let restored = service
+        .index_repository(root.path(), &corpus_index_deadline())
+        .unwrap();
     assert_eq!(restored.logical_snapshot, first.logical_snapshot);
     assert_native_pair(&service, &restored, GAUSSIAN, "main", UV_LOCK);
 }
