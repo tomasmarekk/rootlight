@@ -530,10 +530,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rootlight-ci-platform-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-all-features-devtest0-inc0-v2
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+          key: rootlight-ci-platform-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}-all-features-devtest0-inc0-v3
       # Saving the full Windows target exceeded the job budget after all checks passed.
       - name: Restore exact Windows platform build inputs
         if: runner.os == 'Windows'
@@ -551,6 +551,13 @@ jobs:
           cargo test --locked --package rootlight-sandbox --lib
           platform::unix::tests::macos_profile_compiles_in_fresh_process
           -- --exact --nocapture --test-threads=1
+      - name: Durable workspace scale contract
+        shell: bash
+        run: |
+          df -k "$GITHUB_WORKSPACE" "${TMPDIR:-/tmp}"
+          cargo test --locked --package rootlight-bench \
+            workspace_scale::tests::one_repository_exercises_durable_restart_and_isolation \
+            -- --ignored --exact --test-threads=1
       - name: Check platform workspace targets
         shell: bash
         run: cargo check --workspace --all-targets --all-features --locked
@@ -568,12 +575,6 @@ jobs:
           cargo run --locked --quiet --package xtask -- compatibility-check
           cargo run --locked --quiet --package xtask -- policy-check
           cargo run --locked --quiet --package xtask -- id-vectors > target/id-vectors.actual.json
-      - name: Durable workspace scale contract
-        shell: bash
-        run: >-
-          cargo test --locked --package rootlight-bench
-          workspace_scale::tests::one_repository_exercises_durable_restart_and_isolation
-          -- --ignored --exact --test-threads=1
       - name: Compare identifier vectors
         shell: pwsh
         run: |

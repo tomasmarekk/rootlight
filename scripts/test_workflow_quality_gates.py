@@ -84,6 +84,14 @@ class WorkflowQualityTests(unittest.TestCase):
             self.assertIn("scripts/audit_npm_dependencies.py --project", jobs[web_job])
             self.assertIn("rootlight-vfs", jobs["unsafe-inventory-windows"])
 
+    def test_platform_checks_preserve_scale_admission_before_large_builds(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+        test = "workspace_scale::tests::one_repository_exercises_durable_restart_and_isolation"
+        self.assertIn(test, jobs["fast"])
+        platform = jobs["platform"]
+        self.assertLess(platform.index(test), platform.index("cargo test --workspace --all-features"))
+        self.assertIn("-- --ignored --exact --test-threads=1", platform)
+
     def test_ci_declares_every_python_test_script(self) -> None:
         workflows = [p.read_text(encoding="utf-8") for p in WORKFLOWS.glob("*.yml")]
         invoked_shell_scripts = set(re.findall(r"\bscripts/[-\w]+\.sh", "\n".join(workflows)))
