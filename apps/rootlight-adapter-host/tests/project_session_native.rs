@@ -13,7 +13,7 @@ use std::{
 };
 
 use rootlight_adapter_host::{
-    AdapterHostError, PROJECT_ADAPTER_NAME, PROJECT_ADAPTER_VERSION,
+    AdapterHostError, PROJECT_ADAPTER_HARD_LIMITS, PROJECT_ADAPTER_NAME, PROJECT_ADAPTER_VERSION,
     execute_isolated_project_adapter, negotiate_project_adapter_session,
     project_adapter_advertisement,
 };
@@ -857,25 +857,46 @@ fn actual_isolated_binary_bounds_large_semantic_fact_sets() {
         ),
         ("src/main.py", repeated_calls.as_bytes(), false, Vec::new()),
     ];
-    let tight = negotiated_session(&executable, resource_limits(16 * 1024 * 1024));
+    // Let the largest fixture reach its output boundary on shared runners.
+    let fixture_limits = |output_bytes| ResourceLimits {
+        wall_time_ms: PROJECT_ADAPTER_HARD_LIMITS.wall_time_ms,
+        cpu_time_ms: PROJECT_ADAPTER_HARD_LIMITS.cpu_time_ms,
+        ..resource_limits(output_bytes)
+    };
+    let fixture_deadline = || Cancellation::with_deadline(Instant::now() + Duration::from_secs(75));
+    let tight = negotiated_session(&executable, fixture_limits(16 * 1024 * 1024));
     let request = project_request(&tight, "python", &sources);
     let limited = execute_isolated_project_adapter(
         &executable,
         &tight,
         &request,
         &ExtensionSupport::default(),
-        &deadline(),
+        &fixture_deadline(),
     );
-    assert!(matches!(limited, Err(AdapterHostError::ProjectOutputLimit)));
+    let observed = match &limited {
+        Ok(_) => "accepted output",
+        Err(AdapterHostError::ProcessTimeout | AdapterHostError::ProjectChildDeadline) => {
+            "adapter deadline"
+        }
+        Err(AdapterHostError::Cancelled(_)) => "caller cancellation",
+        Err(AdapterHostError::ProjectMemoryLimit) => "adapter memory limit",
+        Err(AdapterHostError::ProcessResourceUnavailable) => "process resource unavailable",
+        Err(AdapterHostError::ObservedProjectExit(_)) => "unclassified worker exit",
+        Err(_) => "adapter error",
+    };
+    assert!(
+        matches!(limited, Err(AdapterHostError::ProjectOutputLimit)),
+        "expected the adapter output limit, observed {observed}"
+    );
 
-    let session = negotiated_session(&executable, resource_limits(64 * 1024 * 1024));
+    let session = negotiated_session(&executable, fixture_limits(64 * 1024 * 1024));
     let request = project_request(&session, "python", &sources);
     let output = execute_isolated_project_adapter(
         &executable,
         &session,
         &request,
         &ExtensionSupport::default(),
-        &deadline(),
+        &fixture_deadline(),
     )
     .expect("large semantic fact sets commit bounded output");
 
