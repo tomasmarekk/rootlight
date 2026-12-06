@@ -608,9 +608,9 @@ async fn lossless_prefix_older_minor_closes_before_writing_an_operation() {
 
 #[tokio::test]
 async fn lossless_prefix_async_transport_keeps_context_cap_and_single_text_payload() {
-    use rootlight_ipc::AsyncLocalListener;
+    use rootlight_ipc::LocalListener;
     let (_temporary, endpoint) = crate::tests::async_test_endpoint("prefix-current-minor");
-    let listener = AsyncLocalListener::bind(endpoint.clone()).unwrap();
+    let listener = LocalListener::bind(endpoint.clone()).unwrap();
     let nonce = [18; 16];
     let client = Client::new(endpoint, nonce, [19; 16]);
     let source = test_source(4, 0, 12);
@@ -629,7 +629,7 @@ async fn lossless_prefix_async_transport_keeps_context_cap_and_single_text_paylo
         ))
     })
     .collect();
-    let server = tokio::spawn(crate::tests::serve_async_responses(
+    let server = tokio::spawn(crate::tests::serve_scripted_responses(
         listener, nonce, responses,
     ));
     let options = SourceTextReadOptions {

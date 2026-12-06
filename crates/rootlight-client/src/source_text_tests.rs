@@ -668,9 +668,9 @@ async fn lossless_source_read_older_minor_closes_before_writing_an_operation() {
 
 #[tokio::test]
 async fn lossless_source_read_async_transport_retains_controls_and_single_text_payload() {
-    use rootlight_ipc::AsyncLocalListener;
+    use rootlight_ipc::LocalListener;
     let (_temporary, endpoint) = crate::tests::async_test_endpoint("lossless-current-minor");
-    let listener = AsyncLocalListener::bind(endpoint.clone()).unwrap();
+    let listener = LocalListener::bind(endpoint.clone()).unwrap();
     let nonce = [14; 16];
     let client = Client::new(endpoint, nonce, [15; 16]);
     let source = test_source(4, 0, 10);
@@ -679,7 +679,7 @@ async fn lossless_source_read_async_transport_retains_controls_and_single_text_p
         "\u{feff}a\u{1f9ed}z",
         daemon::SourcePhysicalEncoding::Utf16Be,
     );
-    let server = tokio::spawn(crate::tests::serve_async_responses(
+    let server = tokio::spawn(crate::tests::serve_scripted_responses(
         listener,
         nonce,
         vec![daemon::response_envelope::Response::SourceRead(wire)],

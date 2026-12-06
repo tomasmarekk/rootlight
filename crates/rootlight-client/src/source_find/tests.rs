@@ -508,12 +508,12 @@ fn literal_zero_result_capacity_cannot_claim_empty_eof() {
 
 #[tokio::test]
 async fn literal_async_transport_preserves_controls_and_source_free_matches() {
-    use rootlight_ipc::AsyncLocalListener;
+    use rootlight_ipc::LocalListener;
     let (_temporary, endpoint) = crate::tests::async_test_endpoint("source-find");
-    let listener = AsyncLocalListener::bind(endpoint.clone()).unwrap();
+    let listener = LocalListener::bind(endpoint.clone()).unwrap();
     let nonce = [41; 16];
     let client = Client::new(endpoint, nonce, [42; 16]);
-    let server = tokio::spawn(crate::tests::serve_async_responses(
+    let server = tokio::spawn(crate::tests::serve_scripted_responses(
         listener,
         nonce,
         vec![daemon::response_envelope::Response::SourceFind(fixture())],

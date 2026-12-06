@@ -1,10 +1,10 @@
 //! Real transport and response admission tests for typed settings.
 
-use rootlight_ipc::AsyncLocalListener;
+use rootlight_ipc::LocalListener;
 
 use super::*;
 use crate::tests::{
-    async_test_endpoint, serve_async_responses, test_source, valid_effective_budget_limits,
+    async_test_endpoint, serve_scripted_responses, test_source, valid_effective_budget_limits,
 };
 use daemon::source_editor_config_evaluation_unknown::Kind as Evaluation;
 use daemon::source_editor_config_response::Outcome;
@@ -95,10 +95,10 @@ fn parse(
 async fn sync_and_async_methods_exchange_the_same_typed_request() {
     let (source, response) = fixture();
     let (_sync_temporary, endpoint) = async_test_endpoint("editorconfig-sync");
-    let listener = AsyncLocalListener::bind(endpoint.clone()).unwrap();
+    let listener = LocalListener::bind(endpoint.clone()).unwrap();
     let nonce = [21; 16];
     let sync_client = Client::new(endpoint, nonce, [22; 16]);
-    let sync_server = tokio::spawn(serve_async_responses(
+    let sync_server = tokio::spawn(serve_scripted_responses(
         listener,
         nonce,
         vec![envelope(response.clone())],
@@ -113,9 +113,9 @@ async fn sync_and_async_methods_exchange_the_same_typed_request() {
 
     // The async fixture listens only when its client is ready to connect.
     let (_async_temporary, endpoint) = async_test_endpoint("editorconfig-async");
-    let listener = AsyncLocalListener::bind(endpoint.clone()).unwrap();
+    let listener = LocalListener::bind(endpoint.clone()).unwrap();
     let client = Client::new(endpoint, nonce, [22; 16]);
-    let async_server = tokio::spawn(serve_async_responses(
+    let async_server = tokio::spawn(serve_scripted_responses(
         listener,
         nonce,
         vec![envelope(response)],

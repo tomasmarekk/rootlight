@@ -15810,8 +15810,9 @@ impl ClientError {
 mod tests {
     use super::*;
     use rootlight_ipc::{
-        AsyncLocalListener, AsyncLocalStream, read_client_hello_async, read_request_async,
-        write_response_async, write_server_hello_async,
+        AsyncLocalListener, AsyncLocalStream, LocalListener, read_client_hello,
+        read_client_hello_async, read_request, read_request_async, write_response,
+        write_response_async, write_server_hello, write_server_hello_async,
     };
     use std::sync::{
         Arc,
@@ -15951,27 +15952,39 @@ mod tests {
         (stream, request)
     }
 
-    pub(super) async fn serve_async_responses(
-        listener: AsyncLocalListener,
+    pub(super) async fn serve_scripted_responses(
+        listener: LocalListener,
         instance_nonce: [u8; 16],
         responses: Vec<daemon::response_envelope::Response>,
     ) -> Vec<daemon::RequestEnvelope> {
-        let mut requests = Vec::with_capacity(responses.len());
-        for response in responses {
-            let (mut stream, request) = receive_async_request(&listener, instance_nonce).await;
-            write_response_async(
-                FrameCodec::default(),
-                &mut stream,
-                &daemon::ResponseEnvelope {
-                    request_id: request.request_id,
-                    response: Some(response),
-                },
-            )
-            .await
-            .expect("server response writes");
-            requests.push(request);
-        }
-        requests
+        // The blocking transport drains Windows pipe writes independently of Tokio test runtimes.
+        tokio::task::spawn_blocking(move || {
+            let codec = FrameCodec::default();
+            let mut requests = Vec::with_capacity(responses.len());
+            for response in responses {
+                let mut stream = listener
+                    .accept_timeout(Duration::from_secs(2))
+                    .expect("scripted client connects");
+                let hello = read_client_hello(codec, &mut stream).expect("client hello decodes");
+                assert_eq!(hello.expected_instance_nonce, instance_nonce);
+                write_server_hello(codec, &mut stream, &async_server_hello(instance_nonce))
+                    .expect("server hello writes");
+                let request = read_request(codec, &mut stream).expect("client request decodes");
+                write_response(
+                    codec,
+                    &mut stream,
+                    &daemon::ResponseEnvelope {
+                        request_id: request.request_id,
+                        response: Some(response),
+                    },
+                )
+                .expect("server response writes");
+                requests.push(request);
+            }
+            requests
+        })
+        .await
+        .expect("scripted server task joins")
     }
 
     pub(super) fn test_repository() -> RepositoryId {
@@ -18150,7 +18163,7 @@ mod tests {
     #[tokio::test]
     async fn async_first_slice_calls_match_checked_sync_decoders() {
         let (_temporary, endpoint) = async_test_endpoint("parity");
-        let listener = AsyncLocalListener::bind(endpoint.clone()).expect("listener binds");
+        let listener = LocalListener::bind(endpoint.clone()).expect("listener binds");
         let instance_nonce = [7; 16];
         let client_instance_id = [8; 16];
         let client = Client::new(endpoint, instance_nonce, client_instance_id);
@@ -18194,7 +18207,7 @@ mod tests {
         )
         .expect("source fixture parses");
 
-        let server = tokio::spawn(serve_async_responses(
+        let server = tokio::spawn(serve_scripted_responses(
             listener,
             instance_nonce,
             vec![
@@ -18311,7 +18324,7 @@ mod tests {
     #[tokio::test]
     async fn async_control_reads_preserve_checked_decoders() {
         let (_temporary, endpoint) = async_test_endpoint("async-control-reads");
-        let listener = AsyncLocalListener::bind(endpoint.clone()).expect("listener binds");
+        let listener = LocalListener::bind(endpoint.clone()).expect("listener binds");
         let instance_nonce = [17; 16];
         let client = Client::new(endpoint, instance_nonce, [18; 16]);
         let timeout =
@@ -18359,7 +18372,7 @@ mod tests {
                 .expect("diagnostics fixture parses");
         let expected_support = parse_support_bundle(support_wire.clone(), CURRENT_PROTOCOL_MINOR)
             .expect("support fixture parses");
-        let server = tokio::spawn(serve_async_responses(
+        let server = tokio::spawn(serve_scripted_responses(
             listener,
             instance_nonce,
             vec![
@@ -18466,7 +18479,7 @@ mod tests {
     #[tokio::test]
     async fn analytical_request_options_transport_budget_and_preserve_legacy_absence() {
         let (_temporary, endpoint) = async_test_endpoint("analytical-request-options");
-        let listener = AsyncLocalListener::bind(endpoint.clone()).expect("listener binds");
+        let listener = LocalListener::bind(endpoint.clone()).expect("listener binds");
         let instance_nonce = [12; 16];
         let client = Client::new(endpoint, instance_nonce, [13; 16]);
         let timeout =
@@ -18479,7 +18492,7 @@ mod tests {
         let symbol = SymbolId::from_bytes([5; 20]);
         let source = test_source(4, 0, 3);
 
-        let server = tokio::spawn(serve_async_responses(
+        let server = tokio::spawn(serve_scripted_responses(
             listener,
             instance_nonce,
             vec![
