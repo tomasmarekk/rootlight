@@ -15,61 +15,180 @@ concurrency:
 
 jobs:
   analyze:
-    name: full source analysis / ${{ matrix.language }}
+    name: full source analysis / rust
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.language == 'javascript-typescript' && 300 || 180 }}
+    timeout-minutes: 180
     permissions:
       actions: read
       contents: read
       security-events: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - language: rust
-            build-mode: none
-          - language: javascript-typescript
-            build-mode: none
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
       - name: Acquire authenticated scanner prerequisite
-        env:
-          LANGUAGE: ${{ matrix.language }}
-        run: |
-          if [ "$LANGUAGE" = "rust" ]; then
-            bash scripts/setup-codeql-rust.sh "$RUNNER_TEMP/codeql-tools"
-          else
-            bash scripts/setup-codeql-javascript.sh "$RUNNER_TEMP/codeql-tools"
-          fi
+        run: bash scripts/setup-codeql-rust.sh "$RUNNER_TEMP/codeql-tools"
       - name: Initialize complete-source CodeQL
         uses: github/codeql-action/init@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
         with:
           tools: ${{ env.CODEQL_BUNDLE }}
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
+          languages: rust
+          build-mode: none
           queries: security-extended
       - name: Analyze complete repository source
         uses: github/codeql-action/analyze@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
         with:
-          # Limit simultaneous evaluator work for the complete JS/TS database.
-          threads: ${{ matrix.language == 'javascript-typescript' && '2' || '' }}
-          category: /scope:full/language:${{ matrix.language }}
+          category: /scope:full/language:rust
           output: ${{ runner.temp }}/codeql-results
           upload: never
           upload-database: false
       - name: Retain complete-source results before upload
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: codeql-full-${{ matrix.language }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: codeql-full-rust-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/codeql-results/*.sarif
+          if-no-files-found: error
+          retention-days: 7
+  javascript-database:
+    name: full JavaScript database
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.database.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Acquire authenticated scanner prerequisite
+        run: bash scripts/setup-codeql-javascript.sh "$RUNNER_TEMP/codeql-tools"
+      - name: Extract complete JavaScript and TypeScript source once
+        run: |
+          "$CODEQL" database create --language=javascript --build-mode=none --threads=4 \
+            --sublanguage-file-coverage --source-root="$GITHUB_WORKSPACE" \
+            --codescanning-config="$GITHUB_WORKSPACE/.github/codeql/full-javascript.yml" \
+            "$RUNNER_TEMP/javascript"
+          "$CODEQL" database print-baseline "$RUNNER_TEMP/javascript"
+          "$CODEQL" database bundle --include-diagnostics --include-temp \
+            --output="$RUNNER_TEMP/javascript.zip" "$RUNNER_TEMP/javascript"
+      - name: Retain the complete database for all query batches
+        id: database
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codeql-full-js-database-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/javascript.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+  javascript-queries:
+    name: full JavaScript queries / ${{ matrix.batch }}
+    needs: [javascript-database]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/codeql
+            scripts
+      - name: Acquire authenticated scanner prerequisite
+        run: bash scripts/setup-codeql-javascript.sh "$RUNNER_TEMP/codeql-tools"
+      - name: Download the exact complete database
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.javascript-database.outputs.artifact-id }}
+          digest-mismatch: error
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: ${{ runner.temp }}/codeql-database
+      - name: Evaluate this batch over the complete database
+        env:
+          BATCH: ${{ matrix.batch }}
+          DATABASE_ARTIFACT: ${{ needs.javascript-database.outputs.artifact-id }}
+        run: |
+          "$CODEQL" database unbundle --target="$RUNNER_TEMP" "$RUNNER_TEMP/codeql-database/javascript.zip"
+          python -B scripts/codeql_full_javascript.py --codeql "$CODEQL" \
+            --database "$RUNNER_TEMP/javascript" --database-artifact "$DATABASE_ARTIFACT" \
+            evaluate --batch "$BATCH" --output "$RUNNER_TEMP/query-batch"
+      - name: Retain the complete outputs for this query batch
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codeql-full-js-queries-${{ matrix.batch }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/query-batch
+          if-no-files-found: error
+          retention-days: 2
+  javascript-results:
+    name: full source analysis / javascript-typescript
+    needs: [javascript-database, javascript-queries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/codeql
+            scripts
+      - name: Acquire authenticated scanner prerequisite
+        run: bash scripts/setup-codeql-javascript.sh "$RUNNER_TEMP/codeql-tools"
+      - name: Download the exact complete database
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.javascript-database.outputs.artifact-id }}
+          digest-mismatch: error
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: ${{ runner.temp }}/codeql-database
+      - name: Resolve all successful query batch artifacts
+        id: queries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          specs=()
+          for batch in {0..7}; do
+            specs+=(--artifact "full JavaScript queries / $batch|codeql-full-js-queries-$batch")
+          done
+          python -B scripts/resolve_workflow_artifacts.py "${specs[@]}"
+      - name: Download the exact query batch artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ steps.queries.outputs.artifact-ids }}
+          digest-mismatch: error
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: ${{ runner.temp }}/codeql-batches
+      - name: Interpret all queries as one complete-source analysis
+        env:
+          DATABASE_ARTIFACT: ${{ needs.javascript-database.outputs.artifact-id }}
+        run: |
+          "$CODEQL" database unbundle --target="$RUNNER_TEMP" "$RUNNER_TEMP/codeql-database/javascript.zip"
+          python -B scripts/codeql_full_javascript.py --codeql "$CODEQL" \
+            --database "$RUNNER_TEMP/javascript" --database-artifact "$DATABASE_ARTIFACT" \
+            assemble --input "$RUNNER_TEMP/codeql-batches" \
+            --output "$RUNNER_TEMP/codeql-results/javascript.sarif"
+      - name: Retain complete-source results before upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codeql-full-javascript-typescript-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/codeql-results/*.sarif
           if-no-files-found: error
           retention-days: 7
   upload:
     name: full source processing / ${{ matrix.language }}
-    needs: [analyze]
+    needs: [analyze, javascript-results]
     if: always() && !cancelled() && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 20

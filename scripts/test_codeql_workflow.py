@@ -15,10 +15,13 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import textwrap
 import tomllib
 import unittest
+from unittest.mock import patch
 
+from codeql_full_javascript import BATCHES, CATEGORY, assemble, result_paths
 from report_codeql_full import extraction_diagnostics, results_for_upload
 from test_workflow_checkout_paths import workflow_jobs
 
@@ -198,7 +201,7 @@ class CodeQLWorkflowTests(unittest.TestCase):
 
     def test_language_matrix_preserves_analysis_identity_and_real_tool_selection(self) -> None:
         self.assertEqual(set(self.jobs), {"analyze-upload", "analyze-pull-request", "codeql-required"})
-        self.assertEqual(set(self.full_jobs), {"analyze", "upload"})
+        self.assertEqual(set(self.full_jobs), {"analyze", "javascript-database", "javascript-queries", "javascript-results", "upload"})
         expected_matrix = """\
         include:
           - language: rust
@@ -206,7 +209,7 @@ class CodeQLWorkflowTests(unittest.TestCase):
           - language: javascript-typescript
             build-mode: none
 """
-        for job in (self.jobs["analyze-upload"], self.jobs["analyze-pull-request"], self.full_jobs["analyze"]):
+        for job in (self.jobs["analyze-upload"], self.jobs["analyze-pull-request"]):
             with self.subTest(job=_fields(job, 4)["name"]):
                 self.assertEqual(_block(job, "matrix", 6), expected_matrix)
                 self.assertEqual(_fields(_block(job, "strategy", 4), 6)["fail-fast"], "false")
@@ -241,6 +244,9 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self.assertEqual(_fields(job, 4)["if"], "github.event_name != 'pull_request'")
         self.assertEqual(_fields(_block(job, "permissions", 4), 6), {"actions": "read", "contents": "read", "security-events": "write"})
         self.assertEqual(_fields(_block(self.full_jobs["analyze"], "permissions", 4), 6), {"actions": "read", "contents": "read", "security-events": "read"})
+        for key in ("javascript-database", "javascript-queries", "javascript-results"):
+            permissions = _fields(_block(self.full_jobs[key], "permissions", 4), 6)
+            self.assertEqual(set(permissions.values()), {"read"})
         upload = self.full_jobs["upload"]
         self.assertEqual(_fields(upload, 4)["if"], "always() && !cancelled() && github.event_name != 'pull_request'")
         self.assertEqual(_fields(_block(upload, "permissions", 4), 6), {"actions": "read", "contents": "read", "security-events": "write"})
@@ -259,7 +265,7 @@ class CodeQLWorkflowTests(unittest.TestCase):
                 self.assertLess(job.index(retained), job.index(upload))
                 upload_path = _inputs(analysis)["output"]
             else:
-                self.assertEqual(_fields(upload_job, 4)["needs"], "[analyze]")
+                self.assertEqual(_fields(upload_job, 4)["needs"], "[analyze, javascript-results]")
                 download = _action(upload_job, "actions/download-artifact")
                 self.assertLess(upload_job.index(download), upload_job.index(upload))
                 self.assertEqual(_inputs(download)["digest-mismatch"], "error")
@@ -270,7 +276,8 @@ class CodeQLWorkflowTests(unittest.TestCase):
                 self.assertNotIn("if", _fields(step, 8))
             self.assertEqual(_inputs(analysis)["upload"], "never")
             self.assertEqual(_inputs(analysis)["upload-database"], "false")
-            self.assertEqual(_inputs(analysis)["category"], category)
+            analysis_category = category if job == upload_job else "/scope:full/language:rust"
+            self.assertEqual(_inputs(analysis)["category"], analysis_category)
             self.assertEqual(_inputs(retained)["if-no-files-found"], "error")
             self.assertEqual(_inputs(retained)["path"], _inputs(analysis)["output"] + "/*.sarif")
             self.assertIn("${{ github.run_attempt }}", _inputs(retained)["name"])
@@ -320,11 +327,62 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self.assertEqual(main_concurrency["cancel-in-progress"], "true")
         self.assertEqual(full_concurrency["cancel-in-progress"], "false")
         initialization = _inputs(_action(self.full_jobs["analyze"], "github/codeql-action/init"))
-        self.assertEqual(initialization, {"tools": "${{ env.CODEQL_BUNDLE }}", "languages": "${{ matrix.language }}", "build-mode": "${{ matrix.build-mode }}", "queries": "security-extended"})
-        analysis = _inputs(_action(self.full_jobs["analyze"], "github/codeql-action/analyze"))
-        self.assertEqual(analysis["threads"], "${{ matrix.language == 'javascript-typescript' && '2' || '' }}")
+        self.assertEqual(initialization, {"tools": "${{ env.CODEQL_BUNDLE }}", "languages": "rust", "build-mode": "none", "queries": "security-extended"})
+        full_js = (REPOSITORY / ".github/codeql/full-javascript.yml").read_text(encoding="utf-8")
+        self.assertEqual(set(_fields(full_js, 0)), {"name", "queries"})
+        self.assertEqual(_block(full_js, "queries", 0).strip(), "- uses: security-extended")
         for forbidden in ("paths:", "paths-ignore:", "query-filters:", "disable-default-queries:"):
-            self.assertNotIn(forbidden, self.full)
+            self.assertNotIn(forbidden, self.full + full_js)
+
+    def test_javascript_batching_uses_one_complete_database_and_one_analysis(self) -> None:
+        database = self.full_jobs["javascript-database"]
+        workers = self.full_jobs["javascript-queries"]
+        collector = self.full_jobs["javascript-results"]
+        self.assertIn('--source-root="$GITHUB_WORKSPACE"', database)
+        self.assertIn('database bundle --include-diagnostics --include-temp', database)
+        self.assertNotIn("sparse-checkout", database)
+        self.assertEqual(_fields(workers, 4)["needs"], "[javascript-database]")
+        self.assertEqual(_fields(collector, 4)["needs"], "[javascript-database, javascript-queries]")
+        self.assertEqual(_fields(_block(workers, "matrix", 6), 8)["batch"], str(list(BATCHES)))
+        self.assertIn(f"for batch in {{{BATCHES[0]}..{BATCHES[-1]}}}; do", collector)
+        database_id = "${{ needs.javascript-database.outputs.artifact-id }}"
+        for job in (workers, collector):
+            self.assertIn('scripts/setup-codeql-javascript.sh "$RUNNER_TEMP/codeql-tools"', job)
+            downloads = [_inputs(step) for step in _steps(job) if "uses: actions/download-artifact@" in step]
+            self.assertEqual(downloads[0]["artifact-ids"], database_id)
+            self.assertTrue(all(step["digest-mismatch"] == "error" for step in downloads))
+            self.assertIn(f"DATABASE_ARTIFACT: {database_id}", job)
+        self.assertEqual(_fields(collector, 4)["name"], "full source analysis / javascript-typescript")
+        retained = _inputs(_action(collector, "actions/upload-artifact"))
+        self.assertEqual(retained["path"], "${{ runner.temp }}/codeql-results/*.sarif")
+        self.assertTrue(retained["name"].startswith("codeql-full-javascript-typescript-"))
+        self.assertEqual(CATEGORY, "/scope:full/language:javascript-typescript")
+
+    def test_javascript_batch_inputs_reject_missing_results_or_foreign_database(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = root / "batches"
+            inputs.mkdir()
+            one_bin = Path("query.bqrs")
+            manifests = [dict.fromkeys([Path("query.ql")], one_bin)] * len(BATCHES)
+            with patch("codeql_full_javascript.query_batches", return_value=manifests):
+                with self.assertRaisesRegex(ValueError, "missing complete-source query batches"):
+                    assemble(Path("codeql"), root, inputs, "123", root / "missing.sarif")
+                shard = inputs / "first"
+                shard.mkdir()
+                (shard / "origin.json").write_text('{"batch":0,"database_artifact":"456"}', encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "different database artifact"):
+                    assemble(Path("codeql"), root, inputs, "123", root / "foreign.sarif")
+            results = shard / "results"
+            results.mkdir()
+            (results / one_bin).touch()
+            with self.assertRaisesRegex(ValueError, "incomplete or unexpected"):
+                result_paths(results, {one_bin})
+            run_info = Path("run-info-20261206.100432.114.yml")
+            (results / run_info).touch()
+            self.assertEqual(result_paths(results, {one_bin}), {one_bin, run_info})
+            with self.assertRaisesRegex(ValueError, "incomplete or unexpected"):
+                result_paths(results, {one_bin, Path("missing.bqrs")})
 
     def test_scanner_archives_and_actions_are_immutable_and_policy_authorized(self) -> None:
         policy = tomllib.loads((REPOSITORY / "policy/github-actions.toml").read_text(encoding="utf-8"))
