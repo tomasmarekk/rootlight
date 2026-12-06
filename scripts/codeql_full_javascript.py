@@ -10,7 +10,16 @@ import subprocess
 
 
 QUERY_COUNT = 105
-BATCHES = tuple(range(8))
+SHARED_BATCH_COUNT = 8
+# Each of these occupied its previous runner until the job timed out.
+ISOLATED_QUERIES = (
+    "Performance/PolynomialReDoS.ql",
+    "Security/CWE-078/IndirectCommandInjection.ql",
+    "Security/CWE-078/UnsafeShellCommandConstruction.ql",
+    "Security/CWE-094/UnsafeCodeConstruction.ql",
+    "Security/CWE-730/RegExpInjection.ql",
+)
+BATCHES = tuple(range(SHARED_BATCH_COUNT + len(ISOLATED_QUERIES)))
 RUN_INFO = re.compile(r"run-info-[0-9.]+\.yml")
 CATEGORY = "/scope:full/language:javascript-typescript"
 
@@ -26,13 +35,18 @@ def query_batches(codeql: Path) -> list[dict[Path, Path]]:
         raise ValueError(f"unexpected number of unique complete-source queries: {len(set(resolved))}")
     pack = extended.parent.parent
     # Independent evaluators must agree on batch membership even if resolution order differs.
-    queries = sorted(map(Path, resolved), key=lambda path: path.relative_to(pack).as_posix())
+    by_name = {Path(path).relative_to(pack).as_posix(): Path(path) for path in resolved}
+    if not set(ISOLATED_QUERIES) <= by_name.keys():
+        raise ValueError("a separately scheduled query is missing from the complete suite")
+    isolated = [[by_name.pop(name)] for name in ISOLATED_QUERIES]
+    queries = [by_name[name] for name in sorted(by_name)]
+    groups = [queries[index::SHARED_BATCH_COUNT] for index in range(SHARED_BATCH_COUNT)] + isolated
     return [
         {
             query: Path("codeql/javascript-queries") / query.relative_to(pack).with_suffix(".bqrs")
-            for query in queries[index::len(BATCHES)]
+            for query in group
         }
-        for index in BATCHES
+        for group in groups
     ]
 
 
@@ -49,10 +63,11 @@ def result_paths(root: Path, expected: set[Path]) -> set[Path]:
 
 def evaluate(codeql: Path, database: Path, destination: Path, database_id: str, index: int) -> None:
     options = query_batches(codeql)[index]
+    threads = 1 if index >= SHARED_BATCH_COUNT else 4
     print(f"Evaluating {len(options)} of {QUERY_COUNT} queries in batch {index}", flush=True)
     subprocess.run(
         [
-            codeql, "database", "run-queries", "--threads=4", "--expect-discarded-cache",
+            codeql, "database", "run-queries", f"--threads={threads}", "--expect-discarded-cache",
             "--min-disk-free=1024", "-v", database, *options,
         ],
         check=True,

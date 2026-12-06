@@ -22,7 +22,10 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from codeql_full_javascript import BATCHES, CATEGORY, QUERY_COUNT, assemble, query_batches, result_paths
+from codeql_full_javascript import (
+    BATCHES, CATEGORY, ISOLATED_QUERIES, QUERY_COUNT, SHARED_BATCH_COUNT,
+    assemble, query_batches, result_paths,
+)
 from report_codeql_full import extraction_diagnostics, results_for_upload
 from test_workflow_checkout_paths import workflow_jobs
 
@@ -366,7 +369,9 @@ class CodeQLWorkflowTests(unittest.TestCase):
             suites = pack / "codeql-suites"
             suites.mkdir(parents=True)
             (suites / "javascript-security-extended.qls").touch()
-            paths = [str(pack / "Security" / f"query-{index:03d}.ql") for index in range(QUERY_COUNT)]
+            remaining = QUERY_COUNT - len(ISOLATED_QUERIES)
+            paths = [str(pack / "Security" / f"query-{index:03d}.ql") for index in range(remaining)]
+            paths.extend(str(pack / name) for name in ISOLATED_QUERIES)
             rotated = paths[1:] + paths[:1]
             with patch(
                 "codeql_full_javascript.subprocess.check_output",
@@ -378,6 +383,8 @@ class CodeQLWorkflowTests(unittest.TestCase):
             assigned = [str(query) for batch in expected for query in batch]
             self.assertCountEqual(assigned, paths)
             self.assertEqual(len(set(assigned)), QUERY_COUNT)
+            for batch, name in zip(expected[SHARED_BATCH_COUNT:], ISOLATED_QUERIES, strict=True):
+                self.assertEqual(list(batch), [pack / name])
 
     def test_javascript_batch_inputs_reject_missing_results_or_foreign_database(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

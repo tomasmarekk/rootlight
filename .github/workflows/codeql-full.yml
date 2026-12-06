@@ -18,7 +18,7 @@ jobs:
     name: full source analysis / rust
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 195
     permissions:
       actions: read
       contents: read
@@ -93,7 +93,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        batch: [0, 1, 2, 3, 4, 5, 6, 7]
+        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -158,7 +158,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           specs=()
-          for batch in {0..7}; do
+          for batch in {0..12}; do
             specs+=(--artifact "full JavaScript queries / $batch|codeql-full-js-queries-$batch")
           done
           python -B scripts/resolve_workflow_artifacts.py "${specs[@]}"
