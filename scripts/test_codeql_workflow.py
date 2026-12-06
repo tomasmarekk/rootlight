@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 from copy import deepcopy
+import json
 import os
 from pathlib import Path
 import re
@@ -21,7 +22,7 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from codeql_full_javascript import BATCHES, CATEGORY, assemble, result_paths
+from codeql_full_javascript import BATCHES, CATEGORY, QUERY_COUNT, assemble, query_batches, result_paths
 from report_codeql_full import extraction_diagnostics, results_for_upload
 from test_workflow_checkout_paths import workflow_jobs
 
@@ -357,6 +358,26 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self.assertEqual(retained["path"], "${{ runner.temp }}/codeql-results/*.sarif")
         self.assertTrue(retained["name"].startswith("codeql-full-javascript-typescript-"))
         self.assertEqual(CATEGORY, "/scope:full/language:javascript-typescript")
+
+    def test_javascript_batch_membership_is_independent_of_resolution_order(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            scanner = Path(directory) / "codeql"
+            pack = scanner.parent / "qlpacks" / "codeql" / "javascript-queries" / "test-version"
+            suites = pack / "codeql-suites"
+            suites.mkdir(parents=True)
+            (suites / "javascript-security-extended.qls").touch()
+            paths = [str(pack / "Security" / f"query-{index:03d}.ql") for index in range(QUERY_COUNT)]
+            rotated = paths[1:] + paths[:1]
+            with patch(
+                "codeql_full_javascript.subprocess.check_output",
+                side_effect=[json.dumps(order) for order in (paths, rotated, paths[::-1])],
+            ):
+                expected = query_batches(scanner)
+                self.assertEqual(list(map(list, query_batches(scanner))), list(map(list, expected)))
+                self.assertEqual(list(map(list, query_batches(scanner))), list(map(list, expected)))
+            assigned = [str(query) for batch in expected for query in batch]
+            self.assertCountEqual(assigned, paths)
+            self.assertEqual(len(set(assigned)), QUERY_COUNT)
 
     def test_javascript_batch_inputs_reject_missing_results_or_foreign_database(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -25,7 +25,8 @@ def query_batches(codeql: Path) -> list[dict[Path, Path]]:
     if len(resolved) != QUERY_COUNT or len(set(resolved)) != QUERY_COUNT:
         raise ValueError(f"unexpected number of unique complete-source queries: {len(set(resolved))}")
     pack = extended.parent.parent
-    queries = [Path(path) for path in resolved]
+    # Independent evaluators must agree on batch membership even if resolution order differs.
+    queries = sorted(map(Path, resolved), key=lambda path: path.relative_to(pack).as_posix())
     return [
         {
             query: Path("codeql/javascript-queries") / query.relative_to(pack).with_suffix(".bqrs")
