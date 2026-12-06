@@ -22,6 +22,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      security-events: read
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +54,8 @@ jobs:
       - name: Analyze complete repository source
         uses: github/codeql-action/analyze@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
         with:
+          # Limit simultaneous evaluator work for the complete JS/TS database.
+          threads: ${{ matrix.language == 'javascript-typescript' && '2' || '' }}
           category: /scope:full/language:${{ matrix.language }}
           output: ${{ runner.temp }}/codeql-results
           upload: never

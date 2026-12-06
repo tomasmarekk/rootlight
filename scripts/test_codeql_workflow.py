@@ -217,7 +217,7 @@ class CodeQLWorkflowTests(unittest.TestCase):
         job = self.jobs["analyze-upload"]
         self.assertEqual(_fields(job, 4)["if"], "github.event_name != 'pull_request'")
         self.assertEqual(_fields(_block(job, "permissions", 4), 6), {"actions": "read", "contents": "read", "security-events": "write"})
-        self.assertEqual(_fields(_block(self.full_jobs["analyze"], "permissions", 4), 6), {"actions": "read", "contents": "read"})
+        self.assertEqual(_fields(_block(self.full_jobs["analyze"], "permissions", 4), 6), {"actions": "read", "contents": "read", "security-events": "read"})
         upload = self.full_jobs["upload"]
         self.assertEqual(_fields(upload, 4)["if"], "always() && !cancelled() && github.event_name != 'pull_request'")
         self.assertEqual(_fields(_block(upload, "permissions", 4), 6), {"actions": "read", "contents": "read", "security-events": "write"})
@@ -295,6 +295,8 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self.assertEqual(full_concurrency["cancel-in-progress"], "false")
         initialization = _inputs(_action(self.full_jobs["analyze"], "github/codeql-action/init"))
         self.assertEqual(initialization, {"tools": "${{ env.CODEQL_BUNDLE }}", "languages": "${{ matrix.language }}", "build-mode": "${{ matrix.build-mode }}", "queries": "security-extended"})
+        analysis = _inputs(_action(self.full_jobs["analyze"], "github/codeql-action/analyze"))
+        self.assertEqual(analysis["threads"], "${{ matrix.language == 'javascript-typescript' && '2' || '' }}")
         for forbidden in ("paths:", "paths-ignore:", "query-filters:", "disable-default-queries:"):
             self.assertNotIn(forbidden, self.full)
 
