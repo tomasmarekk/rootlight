@@ -505,9 +505,9 @@ jobs:
   platform:
     name: platform / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # Cold Intel runners can spend more than 150 minutes on workspace tests
-    # before the remaining grammar and scale checks.
-    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 210 || 120 }}
+    # Cold Intel and Windows runners need more time for the complete workspace
+    # and grammar suites than the Apple Silicon runner.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 210 || matrix.os == 'windows-2025' && 180 || 120 }}
     strategy:
       fail-fast: false
       matrix:
