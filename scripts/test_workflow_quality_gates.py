@@ -106,6 +106,18 @@ class WorkflowQualityTests(unittest.TestCase):
         self.assertLess(build, clean)
         self.assertLess(clean, link)
 
+    def test_platform_cache_publishes_only_on_the_intel_mac(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+        platform = jobs["platform"]
+        intel = platform.split("name: Restore exact Intel Mac platform build inputs", 1)[1]
+        intel, arm = intel.split("name: Restore exact Apple Silicon platform build inputs", 1)
+        arm = arm.split("name: Restore exact Windows platform build inputs", 1)[0]
+        self.assertIn("if: matrix.os == 'macos-15-intel'", intel)
+        self.assertIn("uses: actions/cache@", intel)
+        self.assertIn("if: matrix.os == 'macos-15'", arm)
+        self.assertIn("uses: actions/cache/restore@", arm)
+        self.assertNotIn("uses: actions/cache@", arm)
+
     def test_both_intel_partitions_are_required(self) -> None:
         workflow = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(workflow)

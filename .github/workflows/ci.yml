@@ -525,9 +525,20 @@ jobs:
       - name: Install pinned Rust
         shell: bash
         run: rustup show active-toolchain
-      - name: Restore exact platform build inputs
-        if: runner.os != 'Windows'
+      - name: Restore exact Intel Mac platform build inputs
+        if: matrix.os == 'macos-15-intel'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+          key: rootlight-ci-platform-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}-all-features-devtest0-inc0-v3
+      # On Apple Silicon even the compressed build cache can exhaust the disk
+      # after the workspace, native grammars, and architecture checks succeed.
+      - name: Restore exact Apple Silicon platform build inputs
+        if: matrix.os == 'macos-15'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             target/debug/build
