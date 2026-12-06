@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the Intel service library and the remaining workspace tests in parallel."""
+"""Run the service library and the remaining workspace tests in parallel."""
 
 import hashlib
 import json
@@ -26,7 +26,7 @@ def run_test(partition: str, record: Path, executable: Path, arguments: list[str
         )
         tests = sorted(line for line in listed.splitlines() if line.endswith(": test"))
         if not tests or len(set(tests)) != len(tests):
-            raise ValueError("the Intel service library test inventory is missing or ambiguous")
+            raise ValueError("the service library test inventory is missing or ambiguous")
         inventory = {
             "partition": partition,
             "test_binary": executable.name,
@@ -50,6 +50,8 @@ def run_partition(partition: str) -> None:
         if line.startswith("host: ")
     ]
     workspace_tests = ["test", "--workspace", "--all-features", "--locked"]
+    if os.environ.get("CARGO_NET_OFFLINE") == "true":
+        workspace_tests.append("--offline")
     with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as directory:
         record = Path(directory) / "service-tests.json"
         runner = [sys.executable, "-B", str(Path(__file__).resolve()), partition, str(record)]
@@ -69,7 +71,7 @@ if __name__ == "__main__":
     if len(sys.argv) < 2 or len(sys.argv) == 3 or sys.argv[1] not in {
         "service", "workspace"
     }:
-        raise SystemExit("usage: run_intel_service_tests.py {service|workspace}")
+        raise SystemExit("usage: run_workspace_service_tests.py {service|workspace}")
     partition, *options = sys.argv[1:]
     if options:
         record, executable, *arguments = options

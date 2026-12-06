@@ -13,6 +13,12 @@ export CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_PROFILE_TEST_DEBUG=0
 export CARGO_INCREMENTAL=0
 
+partition="${1:-all}"
+case "$partition" in
+    all|workspace|service) ;;
+    *) printf 'usage: %s [all|workspace|service]\n' "$0" >&2; exit 2 ;;
+esac
+
 run_xtask() {
     cargo run --locked --offline --quiet --package xtask -- "$@"
 }
@@ -52,17 +58,23 @@ time python3 scripts/prepare_rust_source_bundle.py --destination "$PWD" --verify
 cargo metadata --locked --offline --format-version 1 > /dev/null
 printf 'Offline workspace build and tests\n'
 printf 'Offline test threads: %s\n' "${RUST_TEST_THREADS:-default}"
-time cargo test --workspace --all-features --locked --offline
-printf 'Offline native grammar build and tests\n'
-time cargo test --manifest-path tests/native-grammars/Cargo.toml --locked --offline
-cargo metadata --manifest-path fuzz/Cargo.toml --locked --offline \
-    --format-version 1 > /dev/null
-run_xtask architecture-check
-run_xtask generate --check
-run_xtask compatibility-check
-run_xtask policy-check
-run_xtask id-vectors > "$CARGO_TARGET_DIR/id-vectors.actual.json"
-cmp tests/fixtures/id-vectors.json "$CARGO_TARGET_DIR/id-vectors.actual.json"
+if [[ "$partition" == all ]]; then
+    time cargo test --workspace --all-features --locked --offline
+else
+    time python3 -B scripts/run_workspace_service_tests.py "$partition"
+fi
+if [[ "$partition" != service ]]; then
+    printf 'Offline native grammar build and tests\n'
+    time cargo test --manifest-path tests/native-grammars/Cargo.toml --locked --offline
+    cargo metadata --manifest-path fuzz/Cargo.toml --locked --offline \
+        --format-version 1 > /dev/null
+    run_xtask architecture-check
+    run_xtask generate --check
+    run_xtask compatibility-check
+    run_xtask policy-check
+    run_xtask id-vectors > "$CARGO_TARGET_DIR/id-vectors.actual.json"
+    cmp tests/fixtures/id-vectors.json "$CARGO_TARGET_DIR/id-vectors.actual.json"
+fi
 registry="$CARGO_HOME/registry"
 marker="$registry/CACHEDIR.TAG"
 expected_marker=$'Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n# For information about cache directory tags see https://bford.info/cachedir/'

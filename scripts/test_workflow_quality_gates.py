@@ -16,7 +16,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from run_intel_service_tests import is_service_unit_test, run_test
+from run_workspace_service_tests import is_service_unit_test, run_test
 from test_workflow_checkout_paths import workflow_jobs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,8 +100,8 @@ class WorkflowQualityTests(unittest.TestCase):
         workflow = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(workflow)
         self.assertIn("intel-service", required_jobs(workflow, "ci-required"))
-        self.assertIn("python -B scripts/run_intel_service_tests.py workspace", jobs["platform"])
-        self.assertIn("python -B scripts/run_intel_service_tests.py service", jobs["intel-service"])
+        self.assertIn("python -B scripts/run_workspace_service_tests.py workspace", jobs["platform"])
+        self.assertIn("python -B scripts/run_workspace_service_tests.py service", jobs["intel-service"])
         self.assertIn("runs-on: macos-15-intel", jobs["intel-service"])
 
     def test_intel_partitions_route_only_the_service_unit_binary(self) -> None:
@@ -116,8 +116,8 @@ class WorkflowQualityTests(unittest.TestCase):
             with (
                 self.subTest(partition=partition),
                 patch.dict(os.environ, {"CARGO_PKG_NAME": "rootlight-service"}),
-                patch("run_intel_service_tests.subprocess.check_output", return_value="tests::one: test\n"),
-                patch("run_intel_service_tests.subprocess.call", return_value=7) as execute,
+                patch("run_workspace_service_tests.subprocess.check_output", return_value="tests::one: test\n"),
+                patch("run_workspace_service_tests.subprocess.call", return_value=7) as execute,
                 patch.object(Path, "open", unittest.mock.mock_open()) as record,
                 redirect_stdout(StringIO()),
             ):
@@ -126,6 +126,19 @@ class WorkflowQualityTests(unittest.TestCase):
                     self.assertEqual(result, 7 if executable == expected else 0)
                 record.assert_called_once_with("x", encoding="utf-8")
                 execute.assert_called_once_with([expected, "--quiet"])
+
+    def test_both_offline_partitions_restore_the_exact_archive_and_empty_caches(self) -> None:
+        workflow = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        jobs = workflow_jobs(workflow)
+        self.assertLessEqual({"offline-source-bundle", "offline"}, required_jobs(workflow, "ci-required"))
+        self.assertIn("steps.bundle.outputs.artifact-id", jobs["offline-source-bundle"])
+        offline = jobs["offline"]
+        self.assertIn("needs: [offline-source-bundle]", offline)
+        self.assertIn("partition: [workspace, service]", offline)
+        self.assertIn("needs.offline-source-bundle.outputs.artifact-id", offline)
+        self.assertIn("digest-mismatch: error", offline)
+        self.assertIn('mkdir "$RUNNER_TEMP/rootlight-empty-cargo" "$RUNNER_TEMP/rootlight-empty-target"', offline)
+        self.assertIn('bash scripts/run-in-network-namespace.sh scripts/run-offline-tests.sh "$PARTITION"', offline)
 
     def test_ci_declares_every_python_test_script(self) -> None:
         workflows = [p.read_text(encoding="utf-8") for p in WORKFLOWS.glob("*.yml")]

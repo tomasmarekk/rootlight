@@ -201,6 +201,38 @@ class SourceBundleGateTests(unittest.TestCase):
                 )
         self.assertEqual(self._calls(), [])
 
+    def test_offline_partitions_share_verification_and_run_their_assigned_targets(self) -> None:
+        for partition in ("workspace", "service"):
+            with self.subTest(partition=partition):
+                cargo_home = self.root / f"{partition} cargo home"
+                target = self.root / f"{partition} target"
+                cargo_home.mkdir()
+                target.mkdir()
+                result = self._run(OFFLINE_SCRIPT, [partition], overrides={
+                    "CARGO_HOME": str(cargo_home),
+                    "CARGO_TARGET_DIR": str(target),
+                })
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = self._calls()
+                verifications = [call for call in calls if "--verify-only" in call["args"]]
+                self.assertEqual(len(verifications), 2)
+                partition_call = {
+                    "command": "python3",
+                    "args": ["-B", "scripts/run_workspace_service_tests.py", partition],
+                }
+                self.assertIn(partition_call, calls)
+                self.assertLess(calls.index(verifications[0]), calls.index(partition_call))
+                self.assertLess(calls.index(partition_call), len(calls) - 1)
+                self.assertEqual(
+                    any("tests/native-grammars/Cargo.toml" in call["args"] for call in calls),
+                    partition == "workspace",
+                )
+                self.assertEqual(
+                    any("architecture-check" in call["args"] for call in calls),
+                    partition == "workspace",
+                )
+                self.calls.unlink()
+
     def test_preparation_exports_sources_without_enabling_acquisition(self) -> None:
         result = self._run(PREPARE_SCRIPT)
         self.assertEqual(result.returncode, 0, result.stderr)
