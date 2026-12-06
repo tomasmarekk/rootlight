@@ -69,6 +69,28 @@ def diagnose(directory: Path) -> None:
                 print("\nFile groups may overlap between the two measures. Query findings are counted separately.", file=summary)
 
 
+def results_for_upload(document: dict) -> int:
+    removed = 0
+    for run in document["runs"]:
+        for invocation in run.get("invocations", []):
+            removed += len(invocation.pop("toolExecutionNotifications", []))
+    return removed
+
+
+def prepare_upload(source: Path, destination: Path) -> None:
+    paths = sorted(source.glob("*.sarif"))
+    if not paths:
+        raise ValueError("no complete-source SARIF results for upload")
+    destination.mkdir()
+    for path in paths:
+        document = json.loads(path.read_bytes())
+        removed = results_for_upload(document)
+        with (destination / path.name).open("x", encoding="utf-8") as output:
+            json.dump(document, output, ensure_ascii=False, separators=(",", ":"))
+        findings = sum(len(run.get("results", [])) for run in document["runs"])
+        print(f"Prepared {findings} findings for upload. Raw SARIF retains {removed} tool notifications.")
+
+
 def last_success(repository: str, language: str, run_id: int) -> str:
     base = f"/repos/{repository}/actions"
     recent = gh_json(f"{base}/workflows/codeql-full.yml/runs?branch=main&per_page=12")
@@ -109,5 +131,7 @@ def main(language: str, outcome: str) -> None:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--sarif"]:
         diagnose(Path(sys.argv[2]))
+    elif sys.argv[1:2] == ["--prepare-upload"]:
+        prepare_upload(Path(sys.argv[2]), Path(sys.argv[3]))
     else:
         main(*sys.argv[1:])

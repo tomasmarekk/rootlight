@@ -8,6 +8,7 @@ tools; source-scope checks retain the files behind existing security regressions
 from __future__ import annotations
 
 import itertools
+from copy import deepcopy
 import os
 from pathlib import Path
 import re
@@ -18,7 +19,7 @@ import textwrap
 import tomllib
 import unittest
 
-from report_codeql_full import extraction_diagnostics
+from report_codeql_full import extraction_diagnostics, results_for_upload
 from test_workflow_checkout_paths import workflow_jobs
 
 
@@ -138,6 +139,28 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self.assertEqual(len(extracted["Upstream sources"]), 1)
         self.assertEqual(set(warned), {"Test inputs", "Upstream sources"})
 
+    def test_complete_source_upload_preserves_all_finding_metadata(self) -> None:
+        original = {
+            "version": "2.1.0",
+            "runs": [{
+                "automationDetails": {"id": "/scope:full/language:rust"},
+                "tool": {"driver": {"name": "CodeQL", "rules": [{"id": "test/example"}]}},
+                "artifacts": [{"location": {"uri": "example.rs"}}],
+                "results": [{
+                    "ruleId": "test/example",
+                    "message": {"text": "Test finding"},
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": "example.rs"}}}],
+                    "partialFingerprints": {"primaryLocationLineHash": "test-fingerprint"},
+                }],
+                "invocations": [{"executionSuccessful": True, "toolExecutionNotifications": [{"level": "warning"}]}],
+            }],
+        }
+        submitted = deepcopy(original)
+        self.assertEqual(results_for_upload(submitted), 1)
+        self.assertEqual(submitted["runs"][0]["invocations"], [{"executionSuccessful": True}])
+        for key in ("automationDetails", "tool", "artifacts", "results"):
+            self.assertEqual(submitted["runs"][0][key], original["runs"][0][key])
+
     def test_required_gate_executes_the_complete_result_truth_table(self) -> None:
         gate = self.jobs["codeql-required"]
         self.assertEqual(_fields(gate, 4)["if"], "${{ always() && !cancelled() }}")
@@ -234,12 +257,15 @@ class CodeQLWorkflowTests(unittest.TestCase):
             self.assertLess(job.index(analysis), job.index(retained))
             if job == upload_job:
                 self.assertLess(job.index(retained), job.index(upload))
+                upload_path = _inputs(analysis)["output"]
             else:
                 self.assertEqual(_fields(upload_job, 4)["needs"], "[analyze]")
                 download = _action(upload_job, "actions/download-artifact")
                 self.assertLess(upload_job.index(download), upload_job.index(upload))
                 self.assertEqual(_inputs(download)["digest-mismatch"], "error")
                 self.assertIn("scripts/resolve_workflow_artifacts.py", upload_job)
+                self.assertIn("--prepare-upload", upload_job)
+                upload_path = "${{ runner.temp }}/codeql-upload"
             for step in (analysis, retained, upload):
                 self.assertNotIn("if", _fields(step, 8))
             self.assertEqual(_inputs(analysis)["upload"], "never")
@@ -248,7 +274,7 @@ class CodeQLWorkflowTests(unittest.TestCase):
             self.assertEqual(_inputs(retained)["if-no-files-found"], "error")
             self.assertEqual(_inputs(retained)["path"], _inputs(analysis)["output"] + "/*.sarif")
             self.assertIn("${{ github.run_attempt }}", _inputs(retained)["name"])
-            self.assertEqual(_inputs(upload), {"sarif_file": _inputs(analysis)["output"], "category": category, "sha": "${{ github.sha }}", "ref": "${{ github.ref }}", "wait-for-processing": "true"})
+            self.assertEqual(_inputs(upload), {"sarif_file": upload_path, "category": category, "sha": "${{ github.sha }}", "ref": "${{ github.ref }}", "wait-for-processing": "true"})
 
     def test_maintained_scope_keeps_alert_files_tests_and_local_dependency_patches(self) -> None:
         self.assertEqual(set(_fields(self.source, 0)), {"name", "queries", "paths-ignore"})

@@ -103,12 +103,16 @@ jobs:
           path: ${{ runner.temp }}/codeql-results
       - name: Summarize file-level extractor diagnostics
         run: python -B scripts/report_codeql_full.py --sarif "$RUNNER_TEMP/codeql-results"
+      - name: Prepare code scanning upload with all findings
+        run: |
+          python -B scripts/report_codeql_full.py --prepare-upload \
+            "$RUNNER_TEMP/codeql-results" "$RUNNER_TEMP/codeql-upload"
       - name: Upload and require processed results
         timeout-minutes: 15
         id: processed
         uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
         with:
-          sarif_file: ${{ runner.temp }}/codeql-results
+          sarif_file: ${{ runner.temp }}/codeql-upload
           category: /scope:full/language:${{ matrix.language }}
           sha: ${{ github.sha }}
           ref: ${{ github.ref }}
