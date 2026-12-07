@@ -348,6 +348,7 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self.assertEqual(_fields(workers, 4)["needs"], "[javascript-database]")
         self.assertEqual(_fields(collector, 4)["needs"], "[javascript-database, javascript-queries]")
         self.assertEqual(_fields(_block(workers, "matrix", 6), 8)["batch"], str(list(BATCHES)))
+        self.assertIn('evaluate --batch "$BATCH" --ram=14500', workers)
         self.assertIn(f"for batch in {{{BATCHES[0]}..{BATCHES[-1]}}}; do", collector)
         database_id = "${{ needs.javascript-database.outputs.artifact-id }}"
         for job in (workers, collector):

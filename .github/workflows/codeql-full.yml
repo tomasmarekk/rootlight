@@ -93,7 +93,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -117,9 +117,10 @@ jobs:
           DATABASE_ARTIFACT: ${{ needs.javascript-database.outputs.artifact-id }}
         run: |
           "$CODEQL" database unbundle --target="$RUNNER_TEMP" "$RUNNER_TEMP/codeql-database/javascript.zip"
+          # Match the memory budget of the CodeQL Action on this 16 GiB runner.
           python -B scripts/codeql_full_javascript.py --codeql "$CODEQL" \
             --database "$RUNNER_TEMP/javascript" --database-artifact "$DATABASE_ARTIFACT" \
-            evaluate --batch "$BATCH" --output "$RUNNER_TEMP/query-batch"
+            evaluate --batch "$BATCH" --ram=14500 --output "$RUNNER_TEMP/query-batch"
       - name: Retain the complete outputs for this query batch
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -158,7 +159,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           specs=()
-          for batch in {0..12}; do
+          for batch in {0..13}; do
             specs+=(--artifact "full JavaScript queries / $batch|codeql-full-js-queries-$batch")
           done
           python -B scripts/resolve_workflow_artifacts.py "${specs[@]}"

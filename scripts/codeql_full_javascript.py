@@ -18,6 +18,7 @@ ISOLATED_QUERIES = (
     "Security/CWE-078/UnsafeShellCommandConstruction.ql",
     "Security/CWE-094/UnsafeCodeConstruction.ql",
     "Security/CWE-730/RegExpInjection.ql",
+    "Security/CWE-915/PrototypePollutingAssignment.ql",
 )
 BATCHES = tuple(range(SHARED_BATCH_COUNT + len(ISOLATED_QUERIES)))
 RUN_INFO = re.compile(r"run-info-[0-9.]+\.yml")
@@ -61,13 +62,12 @@ def result_paths(root: Path, expected: set[Path]) -> set[Path]:
     return files
 
 
-def evaluate(codeql: Path, database: Path, destination: Path, database_id: str, index: int) -> None:
+def evaluate(codeql: Path, database: Path, destination: Path, database_id: str, index: int, ram: int) -> None:
     options = query_batches(codeql)[index]
-    threads = 1 if index >= SHARED_BATCH_COUNT else 4
-    print(f"Evaluating {len(options)} of {QUERY_COUNT} queries in batch {index}", flush=True)
+    print(f"Evaluating {len(options)} of {QUERY_COUNT} queries in batch {index} with {ram} MiB", flush=True)
     subprocess.run(
         [
-            codeql, "database", "run-queries", f"--threads={threads}", "--expect-discarded-cache",
+            codeql, "database", "run-queries", "--threads=4", f"--ram={ram}", "--expect-discarded-cache",
             "--min-disk-free=1024", "-v", database, *options,
         ],
         check=True,
@@ -126,6 +126,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     worker = commands.add_parser("evaluate")
     worker.add_argument("--batch", type=int, choices=BATCHES, required=True)
+    worker.add_argument("--ram", type=int, required=True, help="evaluator memory budget in MiB")
     worker.add_argument("--output", type=Path, required=True)
     collector = commands.add_parser("assemble")
     collector.add_argument("--input", type=Path, required=True)
@@ -134,7 +135,7 @@ def main() -> None:
     if re.fullmatch(r"[1-9][0-9]*", args.database_artifact) is None:
         parser.error("invalid database artifact identity")
     if args.command == "evaluate":
-        evaluate(args.codeql, args.database, args.output, args.database_artifact, args.batch)
+        evaluate(args.codeql, args.database, args.output, args.database_artifact, args.batch, args.ram)
     else:
         assemble(args.codeql, args.database, args.input, args.database_artifact, args.output)
 
