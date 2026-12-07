@@ -139,6 +139,14 @@ class WorkflowQualityTests(unittest.TestCase):
         self.assertIn("'.cargo/config.toml'", platform_cache)
         self.assertEqual(platform_cache, service_cache)
 
+    def test_ci_can_recover_verification_with_a_manual_run(self) -> None:
+        workflow = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        triggers, _ = workflow.split("\npermissions:", 1)
+        self.assertIn("\n  push:\n    branches: [main]\n", triggers)
+        self.assertIn("\n  pull_request:\n", triggers)
+        self.assertIn("\n  workflow_dispatch:\n", triggers)
+        required_jobs(workflow, "ci-required")
+
     def test_partitions_keep_default_example_builds_and_native_doctests(self) -> None:
         cargo_test = ["test", "--workspace", "--all-features", "--locked", "--offline"]
         for partition, target in (("workspace", "--tests"), ("service", "--lib")):
