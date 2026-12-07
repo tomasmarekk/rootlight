@@ -633,10 +633,10 @@ jobs:
       - name: Test the workspace service library
         run: python -B scripts/run_workspace_service_tests.py service
 
-  daemon-lifecycle:
-    name: daemon lifecycle / ${{ matrix.os }}
+  native-integration:
+    name: daemon and MCP integration / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -654,60 +654,33 @@ jobs:
       - name: Install pinned Rust
         shell: bash
         run: rustup show active-toolchain
-      - name: Restore exact daemon lifecycle build inputs
+      - name: Restore exact native integration build inputs
+        id: integration-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rootlight-ci-daemon-lifecycle-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-devtest0-inc0-v2
-      - name: Build lifecycle binaries
-        shell: bash
-        run: cargo build --locked --package rootlight --package rootlight-daemon --package xtask
+          key: rootlight-ci-native-integration-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}-devtest0-inc0-v1
+      # Building the package sets separately preserves each check's Cargo features.
       - name: Exercise startup, control, recovery, and shutdown
+        timeout-minutes: 30
         shell: bash
-        run: cargo run --locked --quiet --package xtask -- daemon-lifecycle-check --bin-dir target/debug
-
-  vertical-slice:
-    name: vertical slice / ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    # A cold Intel macOS checkout and binary build consumed 25 minutes before
-    # the integration command could finish compiling its own feature closure.
-    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 60 || 30 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
-    steps:
-      - name: Enable long Git paths on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: git config --global core.longpaths true
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - name: Restore authenticated Cargo archive members
-        run: python -B scripts/restore_cargo_published_locks.py
-      - name: Install pinned Rust
-        shell: bash
-        run: rustup show active-toolchain
-      - name: Restore exact vertical-slice build inputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rootlight-ci-vertical-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-devtest0-inc0-v2
-      - name: Build vertical-slice binaries
-        shell: bash
-        run: cargo build --locked --package rootlight-daemon --package rootlight-mcp --package xtask
+        run: |
+          time cargo build --locked --package rootlight --package rootlight-daemon --package xtask
+          time cargo run --locked --quiet --package xtask -- daemon-lifecycle-check --bin-dir target/debug
+      # A cold Intel build needs extra time for the MCP feature closure.
       - name: Run vertical-slice integration check
+        id: vertical-slice
+        if: ${{ !cancelled() && steps.integration-cache.outcome == 'success' }}
+        timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 60 || 30 }}
         shell: bash
-        run: cargo run --locked --quiet --package xtask -- mcp-vertical-check --bin-dir target/debug --output-dir artifacts/vertical-slice/${{ matrix.os }}
+        run: |
+          time cargo build --locked --package rootlight-daemon --package rootlight-mcp --package xtask
+          time cargo run --locked --quiet --package xtask -- mcp-vertical-check --bin-dir target/debug --output-dir artifacts/vertical-slice/${{ matrix.os }}
       - name: Upload vertical-slice evidence
-        if: failure()
+        if: failure() && steps.vertical-slice.outcome == 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: vertical-slice-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -2661,7 +2634,7 @@ jobs:
   ci-required:
     name: ci-required
     if: ${{ always() && !cancelled() }}
-    needs: [quick, fast, web-build, web-e2e, msrv, current-stable, platform, intel-service, daemon-lifecycle, vertical-slice, durability-platform, durability-evidence, incident-evidence, dataset-evidence, supply-chain, unsafe-inventory-linux, unsafe-inventory-windows, unsafe-inventory-macos, offline-source-bundle, offline, parser-evidence, semantic-evidence, language-workspace-evidence, capability-evidence, adapter-isolation, budget-evidence, agent-workflow-quality, installed-package]
+    needs: [quick, fast, web-build, web-e2e, msrv, current-stable, platform, intel-service, native-integration, durability-platform, durability-evidence, incident-evidence, dataset-evidence, supply-chain, unsafe-inventory-linux, unsafe-inventory-windows, unsafe-inventory-macos, offline-source-bundle, offline, parser-evidence, semantic-evidence, language-workspace-evidence, capability-evidence, adapter-isolation, budget-evidence, agent-workflow-quality, installed-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

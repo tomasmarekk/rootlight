@@ -162,6 +162,19 @@ class WorkflowQualityTests(unittest.TestCase):
         self.assertIn('mkdir "$RUNNER_TEMP/rootlight-empty-cargo" "$RUNNER_TEMP/rootlight-empty-target"', offline)
         self.assertIn('bash scripts/run-in-network-namespace.sh scripts/run-offline-tests.sh "$PARTITION"', offline)
 
+    def test_native_integration_keeps_both_checks_on_all_four_platforms(self) -> None:
+        workflow = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("native-integration", required_jobs(workflow, "ci-required"))
+        job = workflow_jobs(workflow)["native-integration"]
+        self.assertIn("os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]", job)
+        lifecycle, vertical = job.split("name: Run vertical-slice integration check", 1)
+        self.assertIn("cargo build --locked --package rootlight --package rootlight-daemon --package xtask", lifecycle)
+        self.assertIn("daemon-lifecycle-check --bin-dir target/debug", lifecycle)
+        self.assertIn("if: ${{ !cancelled() && steps.integration-cache.outcome == 'success' }}", vertical)
+        self.assertIn("cargo build --locked --package rootlight-daemon --package rootlight-mcp --package xtask", vertical)
+        self.assertIn("mcp-vertical-check --bin-dir target/debug", vertical)
+        self.assertIn("if: failure() && steps.vertical-slice.outcome == 'failure'", vertical)
+
     def test_ci_declares_every_python_test_script(self) -> None:
         workflows = [p.read_text(encoding="utf-8") for p in WORKFLOWS.glob("*.yml")]
         invoked_shell_scripts = set(re.findall(r"\bscripts/[-\w]+\.sh", "\n".join(workflows)))
