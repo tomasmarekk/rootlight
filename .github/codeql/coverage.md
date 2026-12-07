@@ -30,7 +30,8 @@ require GitHub to finish processing it. `codeql-required` succeeds only when the
 expected complete language matrix succeeds for the current event. Timeouts and
 cancelled analyses remain failures; a shorter deadline is not proof of speed.
 
-Both scanner archives are checksum-pinned in the setup scripts. Review their
-versions and published query suites together when updating the tooling.
+Scanner archives are checksum-pinned in the setup scripts. The JavaScript
+query workers use the same release on x64 and ARM64. Review the versions and
+published query suites together when updating the tooling.
 GitHub documents this separation of routine and scheduled complete analysis in
 [its guidance for slow scans](https://docs.github.com/en/code-security/reference/code-scanning/troubleshoot-analysis-errors/analysis-takes-too-long).

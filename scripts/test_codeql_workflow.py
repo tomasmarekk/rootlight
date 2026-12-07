@@ -348,6 +348,19 @@ class CodeQLWorkflowTests(unittest.TestCase):
         self.assertEqual(_fields(workers, 4)["needs"], "[javascript-database]")
         self.assertEqual(_fields(collector, 4)["needs"], "[javascript-database, javascript-queries]")
         self.assertEqual(_fields(_block(workers, "matrix", 6), 8)["batch"], str(list(BATCHES)))
+        routing = _fields(workers, 4)["runs-on"]
+        arm = re.fullmatch(
+            r"\$\{\{ contains\(fromJSON\('(\[[0-9, ]+\])'\), matrix.batch\)"
+            r" && 'ubuntu-24.04-arm' \|\| 'ubuntu-24.04' \}\}",
+            routing,
+        )
+        self.assertIsNotNone(arm)
+        self.assertEqual([ISOLATED_QUERIES[index - SHARED_BATCH_COUNT] for index in json.loads(arm[1])], [
+            "Performance/PolynomialReDoS.ql",
+            "Security/CWE-078/UnsafeShellCommandConstruction.ql",
+            "Security/CWE-094/UnsafeCodeConstruction.ql",
+            "Security/CWE-915/PrototypePollutingAssignment.ql",
+        ])
         self.assertIn('evaluate --batch "$BATCH" --ram=14500', workers)
         self.assertIn(f"for batch in {{{BATCHES[0]}..{BATCHES[-1]}}}; do", collector)
         database_id = "${{ needs.javascript-database.outputs.artifact-id }}"
@@ -423,7 +436,9 @@ class CodeQLWorkflowTests(unittest.TestCase):
             helper = (REPOSITORY / f"scripts/setup-codeql-{language}.sh").read_text(encoding="utf-8")
             self.assertIn("set -euo pipefail", helper)
             self.assertRegex(helper, rf"https://github.com/github/codeql-action/releases/download/codeql-bundle-v[0-9.]+/codeql-bundle-{language}-linux64.tar.zst")
-            self.assertRegex(helper, r"'[0-9a-f]{64}' \"\$archive\" \| sha256sum --check --strict")
+            self.assertIn('"$archive" | sha256sum --check --strict', helper)
+            if language == "rust":
+                self.assertRegex(helper, r"'[0-9a-f]{64}' \"\$archive\"")
             self.assertLess(helper.index("sha256sum --check --strict"), helper.index("tar --extract"))
             self.assertLess(helper.index("tar --extract"), helper.index('>> "$GITHUB_ENV"'))
         for workflow, job, condition in (
@@ -432,6 +447,30 @@ class CodeQLWorkflowTests(unittest.TestCase):
         ):
             writes = [entry for entry in policy["write_permission_jobs"] if entry["workflow"] == f".github/workflows/{workflow}"]
             self.assertEqual(writes, [{"workflow": f".github/workflows/{workflow}", "job": job, "condition": condition, "permissions": ["actions=read", "contents=read", "security-events=write"]}])
+
+    def test_javascript_scanner_uses_the_pinned_release_for_each_native_runner(self) -> None:
+        release = "https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.2"
+        for arch, archive, digest in (
+            (
+                "x86_64", "codeql-bundle-javascript-linux64.tar.zst",
+                "c85010379fa10172b7a59c6689171cbfe692bcd1a2ab92cdc902e83c375deab5",
+            ),
+            (
+                "aarch64", "codeql-bundle-linux-arm64.tar.zst",
+                "05edcc33992b383aa8daeea1c45e7b3192a95ff4a63883563b41ead6386f7d89",
+            ),
+        ):
+            with self.subTest(arch=arch):
+                script = (
+                    f"uname() {{ printf '%s\\n' {shlex.quote(arch)}; }}\n"
+                    "mkdir() { :; }\n"
+                    "curl() { for argument in \"$@\"; do "
+                    "if [[ $argument == https:* ]]; then printf '%s\\n' \"$argument\"; fi; done; }\n"
+                    "sha256sum() { read -r digest file; printf '%s\\n' \"$digest\"; }\n"
+                    "tar() { printf 'verified before extraction\\n'; exit 0; }\n"
+                    "source scripts/setup-codeql-javascript.sh /test/scanner\n"
+                )
+                self.assertEqual(_bash(script).splitlines(), [f"{release}/{archive}", digest, "verified before extraction"])
 
     def test_quick_ci_executes_this_contract_suite(self) -> None:
         ci = (REPOSITORY / ".github/workflows/ci.yml").read_text(encoding="utf-8")

@@ -85,7 +85,8 @@ jobs:
   javascript-queries:
     name: full JavaScript queries / ${{ matrix.batch }}
     needs: [javascript-database]
-    runs-on: ubuntu-24.04
+    # These four queries exceeded the x64 job limit with the full evaluator budget.
+    runs-on: ${{ contains(fromJSON('[8, 10, 11, 13]'), matrix.batch) && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 300
     permissions:
       actions: read
