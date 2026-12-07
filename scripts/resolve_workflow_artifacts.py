@@ -21,6 +21,26 @@ RELEASE_TARGETS = (
 )
 
 
+def producer_execution(candidates):
+    ordered = sorted(candidates, key=lambda job: validated_run_id(str(job.get("run_attempt"))), reverse=True)
+    execution_fields = ("head_sha", "status", "conclusion", "runner_id", "started_at", "completed_at", "steps")
+    for index, job in enumerate(ordered):
+        previous = ordered[index + 1] if index + 1 < len(ordered) else None
+        if previous is not None and job.get("run_attempt") == previous.get("run_attempt"):
+            raise ReleaseGateError(f"expected exactly one current producer for {job.get('name')}")
+        created_at = job.get("created_at")
+        completed_at = job.get("completed_at")
+        if not (isinstance(created_at, str) and isinstance(completed_at, str) and completed_at < created_at):
+            return job
+        # GitHub copies completed jobs forward on partial retries, including their original execution timestamps.
+        if (
+            previous is None or not job.get("runner_id") or not job.get("started_at") or not job.get("steps")
+            or any(job.get(field) != previous.get(field) for field in execution_fields)
+        ):
+            raise ReleaseGateError(f"cannot verify the retained producer execution for {job.get('name')}")
+    raise ReleaseGateError("producer execution is missing")
+
+
 def select_artifacts(jobs, artifacts, run_id, run_head, revision, specs, same_attempt=None):
     results = []
     for spec in specs:
@@ -30,11 +50,8 @@ def select_artifacts(jobs, artifacts, run_id, run_head, revision, specs, same_at
         candidates = [job for job in jobs if job.get("name") == job_name]
         if not candidates:
             raise ReleaseGateError(f"producer is missing: {job_name}")
-        attempt = max(validated_run_id(str(job.get("run_attempt"))) for job in candidates)
-        matches = [job for job in candidates if job.get("run_attempt") == attempt]
-        if len(matches) != 1:
-            raise ReleaseGateError(f"expected exactly one current producer for {job_name}")
-        job = matches[0]
+        job = producer_execution(candidates)
+        attempt = validated_run_id(str(job.get("run_attempt")))
         if (
             job.get("head_sha") != run_head
             or job.get("status") != "completed"
