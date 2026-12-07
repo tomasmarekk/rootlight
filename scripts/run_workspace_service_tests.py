@@ -52,6 +52,9 @@ def run_partition(partition: str) -> None:
     workspace_tests = ["test", "--workspace", "--all-features", "--locked"]
     if os.environ.get("CARGO_NET_OFFLINE") == "true":
         workspace_tests.append("--offline")
+    if partition == "workspace":
+        # Cargo's default build includes examples that --tests omits.
+        subprocess.run(["cargo", *workspace_tests, "--no-run"], check=True)
     with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as directory:
         record = Path(directory) / "service-tests.json"
         runner = [sys.executable, "-B", str(Path(__file__).resolve()), partition, str(record)]
@@ -64,6 +67,7 @@ def run_partition(partition: str) -> None:
         if not record.is_file():
             raise ValueError("Cargo did not offer the rootlight-service unit test binary")
     if partition == "workspace":
+        # Keep rustdoc's native process isolation outside the custom Cargo runner.
         subprocess.run(["cargo", *workspace_tests, "--doc"], check=True)
 
 

@@ -574,11 +574,11 @@ jobs:
         shell: bash
         run: cargo check --workspace --all-targets --all-features --locked
       - name: Test platform workspace and documentation
-        if: matrix.os != 'macos-15-intel'
+        if: matrix.os != 'macos-15-intel' && matrix.os != 'windows-2025'
         shell: bash
         run: cargo test --workspace --all-features --locked
-      - name: Test Intel workspace and documentation
-        if: matrix.os == 'macos-15-intel'
+      - name: Test partitioned workspace and documentation
+        if: matrix.os == 'macos-15-intel' || matrix.os == 'windows-2025'
         shell: bash
         run: python -B scripts/run_workspace_service_tests.py workspace
       - name: Test platform native grammar contracts
@@ -611,11 +611,19 @@ jobs:
         shell: bash
         run: git diff --exit-code
 
-  intel-service:
-    name: service unit tests / macos-15-intel
-    runs-on: macos-15-intel
+  platform-service:
+    name: service unit tests / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, windows-2025]
     steps:
+      - name: Enable long Git paths on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: git config --global core.longpaths true
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
@@ -624,6 +632,7 @@ jobs:
       - name: Install pinned Rust
         run: rustup show active-toolchain
       - name: Restore exact Intel platform build inputs
+        if: matrix.os == 'macos-15-intel'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -631,6 +640,15 @@ jobs:
             target/debug/deps
             target/debug/.fingerprint
           key: rootlight-ci-platform-macos-15-intel-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}-all-features-devtest0-inc0-v3
+      - name: Restore exact Windows platform build inputs
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rootlight-ci-platform-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}-all-features-devtest0-inc0-v2
       - name: Test the workspace service library
         run: python -B scripts/run_workspace_service_tests.py service
 
@@ -2643,7 +2661,7 @@ jobs:
   ci-required:
     name: ci-required
     if: ${{ always() && !cancelled() }}
-    needs: [quick, fast, web-build, web-e2e, msrv, current-stable, platform, intel-service, native-integration, durability-platform, durability-evidence, incident-evidence, dataset-evidence, supply-chain, unsafe-inventory-linux, unsafe-inventory-windows, unsafe-inventory-macos, offline-source-bundle, offline, parser-evidence, semantic-evidence, language-workspace-evidence, capability-evidence, adapter-isolation, budget-evidence, agent-workflow-quality, installed-package]
+    needs: [quick, fast, web-build, web-e2e, msrv, current-stable, platform, platform-service, native-integration, durability-platform, durability-evidence, incident-evidence, dataset-evidence, supply-chain, unsafe-inventory-linux, unsafe-inventory-windows, unsafe-inventory-macos, offline-source-bundle, offline, parser-evidence, semantic-evidence, language-workspace-evidence, capability-evidence, adapter-isolation, budget-evidence, agent-workflow-quality, installed-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

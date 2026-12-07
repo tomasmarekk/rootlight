@@ -16,7 +16,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from run_workspace_service_tests import is_service_unit_test, run_test
+from run_workspace_service_tests import is_service_unit_test, run_partition, run_test
 from test_workflow_checkout_paths import workflow_jobs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -118,18 +118,50 @@ class WorkflowQualityTests(unittest.TestCase):
         self.assertIn("uses: actions/cache/restore@", arm)
         self.assertNotIn("uses: actions/cache@", arm)
 
-    def test_both_intel_partitions_are_required(self) -> None:
+    def test_both_windows_and_intel_partitions_are_required(self) -> None:
         workflow = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(workflow)
-        self.assertIn("intel-service", required_jobs(workflow, "ci-required"))
-        self.assertIn("python -B scripts/run_workspace_service_tests.py workspace", jobs["platform"])
-        self.assertIn("python -B scripts/run_workspace_service_tests.py service", jobs["intel-service"])
-        self.assertIn("runs-on: macos-15-intel", jobs["intel-service"])
+        self.assertLessEqual({"platform", "platform-service"}, required_jobs(workflow, "ci-required"))
+        platform, service = jobs["platform"], jobs["platform-service"]
+        full, partition = platform.split("name: Test partitioned workspace and documentation", 1)
+        self.assertIn("if: matrix.os != 'macos-15-intel' && matrix.os != 'windows-2025'", full)
+        self.assertIn("cargo test --workspace --all-features --locked", full)
+        self.assertIn("if: matrix.os == 'macos-15-intel' || matrix.os == 'windows-2025'", partition)
+        self.assertIn("python -B scripts/run_workspace_service_tests.py workspace", partition)
+        self.assertIn("python -B scripts/run_workspace_service_tests.py service", service)
+        self.assertIn("runs-on: ${{ matrix.os }}", service)
+        self.assertIn("os: [macos-15-intel, windows-2025]", service)
+        self.assertIn("fail-fast: false", service)
+        self.assertNotIn("uses: actions/cache@", service)
 
-    def test_intel_partitions_route_only_the_service_unit_binary(self) -> None:
+    def test_partitions_keep_default_example_builds_and_native_doctests(self) -> None:
+        cargo_test = ["test", "--workspace", "--all-features", "--locked", "--offline"]
+        for partition, target in (("workspace", "--tests"), ("service", "--lib")):
+            with (
+                self.subTest(partition=partition),
+                patch.dict(os.environ, {"CARGO_NET_OFFLINE": "true"}),
+                patch("run_workspace_service_tests.subprocess.check_output", return_value="host: x86_64-pc-windows-msvc\n"),
+                patch("run_workspace_service_tests.subprocess.run") as cargo,
+                patch.object(Path, "is_file", return_value=True),
+            ):
+                run_partition(partition)
+                commands = []
+                for call in cargo.call_args_list:
+                    [command] = call.args
+                    self.assertTrue(call.kwargs["check"])
+                    if command[:2] == ["cargo", "--config"]:
+                        self.assertTrue(command[2].startswith("target.x86_64-pc-windows-msvc.runner="))
+                        command = command[:2] + command[3:]
+                    commands.append(command)
+                configured = ["cargo", "--config", *cargo_test, target]
+                expected = (["cargo", *cargo_test, "--no-run"], configured, ["cargo", *cargo_test, "--doc"])
+                self.assertEqual(commands, list(expected) if partition == "workspace" else [configured])
+
+    def test_partitions_route_only_the_service_unit_binary(self) -> None:
         service = Path("rootlight_service-01ab")
         integration = Path("service_integration-02cd")
         self.assertTrue(is_service_unit_test("rootlight-service", service))
+        self.assertTrue(is_service_unit_test("rootlight-service", service.with_suffix(".exe")))
         self.assertFalse(is_service_unit_test("another-crate", service))
         self.assertFalse(is_service_unit_test("rootlight-service", integration))
         self.assertFalse(is_service_unit_test("rootlight-service", Path("rust_out")))
@@ -164,7 +196,7 @@ class WorkflowQualityTests(unittest.TestCase):
 
     def test_long_platform_and_source_jobs_can_acquire_runners_before_native_evidence(self) -> None:
         jobs = workflow_jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
-        for job in ("fast", "platform", "intel-service", "web-build", "offline-source-bundle"):
+        for job in ("fast", "platform", "platform-service", "web-build", "offline-source-bundle"):
             self.assertNotRegex(jobs[job], r"(?m)^    needs:")
         for job in ("native-integration", "durability-platform", "unsafe-inventory-macos", "adapter-isolation"):
             self.assertIn("\n    needs: [quick]\n    if: ${{ !cancelled() }}\n", jobs[job])
