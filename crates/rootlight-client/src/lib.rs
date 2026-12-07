@@ -18756,15 +18756,24 @@ mod tests {
         let child_paths = RuntimePaths::new(root.join("state"), root.join("runtime"))
             .expect("child runtime paths are valid");
         let marker = root.join("ready");
-        let command =
-            ProcessCommand::new(std::env::current_exe().expect("test executable resolves"))
-                .arg("--exact")
-                .arg("tests::coordinated_startup_cleanup_child")
-                .arg("--nocapture")
-                .env(STARTUP_CHILD_ROOT_ENV, root)
-                .stdin(StdioMode::Null)
-                .stdout(StdioMode::Null)
-                .stderr(StdioMode::Piped);
+        let executable = std::env::current_exe().expect("test executable resolves");
+        // A concurrent Unix socket bind can leave the child with an inherited umask of 0177.
+        #[cfg(unix)]
+        let command = ProcessCommand::new("/bin/sh")
+            .arg("-c")
+            .arg("umask 077; exec \"$@\"")
+            .arg("rootlight-cleanup-child")
+            .arg(executable);
+        #[cfg(not(unix))]
+        let command = ProcessCommand::new(executable);
+        let command = command
+            .arg("--exact")
+            .arg("tests::coordinated_startup_cleanup_child")
+            .arg("--nocapture")
+            .env(STARTUP_CHILD_ROOT_ENV, root)
+            .stdin(StdioMode::Null)
+            .stdout(StdioMode::Null)
+            .stderr(StdioMode::Piped);
         let mut child = spawn_coordinated_process(command, false).expect("cleanup child starts");
         let mut stderr = child
             .child
@@ -18801,6 +18810,43 @@ mod tests {
             std::thread::sleep(START_POLL_INTERVAL);
         }
         (child, child_paths)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_child_normalizes_a_restrictive_inherited_umask() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        const REENTRY_ROOT: &str = "ROOTLIGHT_TEST_CLEANUP_UMASK_ROOT";
+        if let Some(root) = std::env::var_os(REENTRY_ROOT) {
+            let child_root = std::path::PathBuf::from(root).join("child");
+            let (_child, _) = spawn_cleanup_child(&child_root);
+            let permissions = std::fs::metadata(child_root)
+                .expect("cleanup child root exists")
+                .permissions();
+            assert_eq!(permissions.mode() & 0o777, 0o700);
+            return;
+        }
+
+        let temporary = tempfile::tempdir().expect("temporary directory is available");
+        std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("the temporary parent is private and searchable");
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", "umask 177; exec \"$@\"", "rootlight-test-umask"])
+            .arg(std::env::current_exe().expect("test executable resolves"))
+            .args([
+                "--exact",
+                "tests::cleanup_child_normalizes_a_restrictive_inherited_umask",
+            ])
+            .env(REENTRY_ROOT, temporary.path())
+            .output()
+            .expect("the fixture runs with a restrictive inherited umask");
+        assert!(
+            output.status.success(),
+            "cleanup fixture did not start under a restrictive umask: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 
     #[test]
