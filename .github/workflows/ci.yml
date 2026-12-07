@@ -555,7 +555,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rootlight-ci-platform-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-all-features-devtest0-inc0-v2
+          key: rootlight-ci-platform-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}-all-features-devtest0-inc0-v2
       - name: Compile the native Seatbelt profile
         if: runner.os == 'macOS'
         shell: bash

@@ -133,6 +133,11 @@ class WorkflowQualityTests(unittest.TestCase):
         self.assertIn("os: [macos-15-intel, windows-2025]", service)
         self.assertIn("fail-fast: false", service)
         self.assertNotIn("uses: actions/cache@", service)
+        cache_marker = "name: Restore exact Windows platform build inputs"
+        platform_cache = platform.split(cache_marker, 1)[1].split("\n      - name:", 1)[0]
+        service_cache = service.split(cache_marker, 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("'.cargo/config.toml'", platform_cache)
+        self.assertEqual(platform_cache, service_cache)
 
     def test_partitions_keep_default_example_builds_and_native_doctests(self) -> None:
         cargo_test = ["test", "--workspace", "--all-features", "--locked", "--offline"]
