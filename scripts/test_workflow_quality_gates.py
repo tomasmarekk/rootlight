@@ -162,6 +162,13 @@ class WorkflowQualityTests(unittest.TestCase):
         self.assertIn('mkdir "$RUNNER_TEMP/rootlight-empty-cargo" "$RUNNER_TEMP/rootlight-empty-target"', offline)
         self.assertIn('bash scripts/run-in-network-namespace.sh scripts/run-offline-tests.sh "$PARTITION"', offline)
 
+    def test_long_platform_and_source_jobs_can_acquire_runners_before_native_evidence(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+        for job in ("fast", "platform", "intel-service", "web-build", "offline-source-bundle"):
+            self.assertNotRegex(jobs[job], r"(?m)^    needs:")
+        for job in ("native-integration", "durability-platform", "unsafe-inventory-macos", "adapter-isolation"):
+            self.assertIn("\n    needs: [quick]\n    if: ${{ !cancelled() }}\n", jobs[job])
+
     def test_native_integration_keeps_both_checks_on_all_four_platforms(self) -> None:
         workflow = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("native-integration", required_jobs(workflow, "ci-required"))

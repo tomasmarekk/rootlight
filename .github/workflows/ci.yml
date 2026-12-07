@@ -24,6 +24,7 @@ env:
 
 jobs:
   quick:
+    # Give long platform jobs and artifact producers the first opportunity to acquire runners.
     name: formatting and workflow contracts / linux
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -635,6 +636,8 @@ jobs:
 
   native-integration:
     name: daemon and MCP integration / ${{ matrix.os }}
+    needs: [quick]
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 90 || 60 }}
     strategy:
@@ -696,6 +699,8 @@ jobs:
 
   durability-platform:
     name: durable catalog / ${{ matrix.platform }}
+    needs: [quick]
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     strategy:
@@ -1103,6 +1108,8 @@ jobs:
 
   unsafe-inventory-macos:
     name: unsafe inventory / macos
+    needs: [quick]
+    if: ${{ !cancelled() }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -1932,6 +1939,8 @@ jobs:
 
   adapter-isolation:
     name: adapter isolation evidence / ${{ matrix.target }}
+    needs: [quick]
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
