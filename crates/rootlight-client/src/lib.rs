@@ -15822,9 +15822,22 @@ mod tests {
 
     const STARTUP_CHILD_ROOT_ENV: &str = "ROOTLIGHT_TEST_STARTUP_CHILD_ROOT";
 
+    fn private_test_tempdir() -> tempfile::TempDir {
+        let temporary = tempfile::tempdir().expect("temporary directory is available");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            // A concurrent socket bind can temporarily mask owner search permission.
+            std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("temporary fixture parent becomes private and searchable");
+        }
+        temporary
+    }
+
     #[test]
     fn existing_only_treats_an_absent_runtime_peer_as_unavailable() {
-        let temporary = tempfile::tempdir().expect("temporary directory is available");
+        let temporary = private_test_tempdir();
         let paths = RuntimePaths::new(
             temporary.path().join("state"),
             temporary.path().join("runtime"),
@@ -15886,15 +15899,10 @@ mod tests {
     }
 
     pub(super) fn async_test_endpoint(label: &str) -> (tempfile::TempDir, Endpoint) {
-        let temporary = tempfile::tempdir().expect("temporary directory is available");
+        let temporary = private_test_tempdir();
         #[cfg(unix)]
         let path = {
             let _ = label;
-            use std::os::unix::fs::PermissionsExt as _;
-
-            // Listener security must not depend on the CI runner's ambient umask.
-            std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o700))
-                .expect("temporary endpoint parent becomes private");
             temporary.path().join("daemon.sock")
         };
         #[cfg(windows)]
@@ -18814,11 +18822,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn cleanup_child_normalizes_a_restrictive_inherited_umask() {
+    fn startup_fixtures_handle_a_restrictive_inherited_umask() {
         use std::os::unix::fs::PermissionsExt as _;
 
         const REENTRY_ROOT: &str = "ROOTLIGHT_TEST_CLEANUP_UMASK_ROOT";
         if let Some(root) = std::env::var_os(REENTRY_ROOT) {
+            existing_only_treats_an_absent_runtime_peer_as_unavailable();
             let child_root = std::path::PathBuf::from(root).join("child");
             let (_child, _) = spawn_cleanup_child(&child_root);
             let permissions = std::fs::metadata(child_root)
@@ -18828,22 +18837,20 @@ mod tests {
             return;
         }
 
-        let temporary = tempfile::tempdir().expect("temporary directory is available");
-        std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o700))
-            .expect("the temporary parent is private and searchable");
+        let temporary = private_test_tempdir();
         let output = std::process::Command::new("/bin/sh")
             .args(["-c", "umask 177; exec \"$@\"", "rootlight-test-umask"])
             .arg(std::env::current_exe().expect("test executable resolves"))
             .args([
                 "--exact",
-                "tests::cleanup_child_normalizes_a_restrictive_inherited_umask",
+                "tests::startup_fixtures_handle_a_restrictive_inherited_umask",
             ])
             .env(REENTRY_ROOT, temporary.path())
             .output()
             .expect("the fixture runs with a restrictive inherited umask");
         assert!(
             output.status.success(),
-            "cleanup fixture did not start under a restrictive umask: {}\n{}",
+            "startup fixtures failed under a restrictive umask: {}\n{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );
@@ -18851,7 +18858,7 @@ mod tests {
 
     #[test]
     fn cleanup_child_failure_reports_status_and_setup_error() {
-        let temporary = tempfile::tempdir().expect("temporary directory is available");
+        let temporary = private_test_tempdir();
         let blocked = temporary.path().join("blocked");
         std::fs::write(&blocked, b"not a directory").expect("blocking file writes");
         let failure = std::panic::catch_unwind(|| spawn_cleanup_child(&blocked))
@@ -18868,7 +18875,7 @@ mod tests {
 
     #[test]
     fn launch_lock_remains_exclusive_until_startup_authority_releases_it() {
-        let temporary = tempfile::tempdir().expect("temporary directory is available");
+        let temporary = private_test_tempdir();
         let paths = RuntimePaths::new(
             temporary.path().join("state"),
             temporary.path().join("runtime"),
@@ -18891,7 +18898,7 @@ mod tests {
 
     #[test]
     fn coordinated_startup_retains_authority_and_reaps_failed_child() {
-        let temporary = tempfile::tempdir().expect("temporary directory is available");
+        let temporary = private_test_tempdir();
         let paths = RuntimePaths::new(
             temporary.path().join("owner-state"),
             temporary.path().join("owner-runtime"),
@@ -18953,7 +18960,7 @@ mod tests {
 
     #[test]
     fn coordinated_startup_drop_reaps_exact_child_during_unwind() {
-        let temporary = tempfile::tempdir().expect("temporary directory is available");
+        let temporary = private_test_tempdir();
         let paths = RuntimePaths::new(
             temporary.path().join("owner-state"),
             temporary.path().join("owner-runtime"),
@@ -19003,7 +19010,7 @@ mod tests {
 
     #[test]
     fn coordinated_startup_never_matches_an_exited_child() {
-        let temporary = tempfile::tempdir().expect("temporary directory is available");
+        let temporary = private_test_tempdir();
         let paths = RuntimePaths::new(
             temporary.path().join("owner-state"),
             temporary.path().join("owner-runtime"),
@@ -19328,7 +19335,7 @@ mod tests {
 
     #[test]
     fn owned_child_recovery_probe_cannot_bypass_its_pending_announcement() {
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = private_test_tempdir();
         let (mut startup, paths, child_paths) = owned_startup_fixture(temporary.path());
         let (signal, receiver) = mpsc::sync_channel(1);
         let child = startup.child.as_mut().unwrap();
@@ -19372,7 +19379,7 @@ mod tests {
 
     #[test]
     fn announced_owned_restore_wait_has_no_elapsed_ceiling() {
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = private_test_tempdir();
         let (mut startup, paths, child_paths) = owned_startup_fixture(temporary.path());
         let (signal, receiver) = mpsc::sync_channel(1);
         startup.child.as_mut().unwrap().startup_signal = Some(receiver);
@@ -19418,7 +19425,7 @@ mod tests {
         let mut contender = StartupDeadlines::new(previous_start).unwrap();
         contender.authorize_recovery(Instant::now()).unwrap();
         assert!(!contender.expired(Instant::now()));
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = private_test_tempdir();
         let (mut startup, paths, child_paths) = owned_startup_fixture(temporary.path());
         assert!(startup.deadlines.initial > contender.initial);
         assert!(startup.deadlines.initial < contender.deadline().unwrap());
