@@ -52,7 +52,8 @@ jobs:
   fast:
     name: workspace / pinned / linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # Cold-cache test runs can leave the architecture and contract checks past two hours.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -72,7 +73,7 @@ jobs:
             target/native-grammars/debug/build
             target/native-grammars/debug/deps
             target/native-grammars/debug/.fingerprint
-          key: rootlight-ci-pinned-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tests/native-grammars/Cargo.lock', '.cargo/config.toml') }}-all-features-devtest0-inc0-v3
+          key: rootlight-ci-pinned-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tests/native-grammars/Cargo.lock', '.cargo/config.toml') }}-all-features-devtest0-inc0-v4
       - name: Report pinned workspace cache inputs
         env:
           CACHE_HIT: ${{ steps.pinned-cache.outputs.cache-hit }}
