@@ -56,6 +56,30 @@ class NativeProducerSourceTests(unittest.TestCase):
         authority.start()
         self.addCleanup(authority.stop)
 
+    def test_flux_tooling_authenticates_the_maintained_file_and_its_base(self):
+        project = next((self.root / native.PRODUCERS_PATH).glob("flux-*"))
+        path = project / "upstream/source.rs"
+        base = path.read_bytes()
+        original = project / "originals" / hashlib.sha256(base).hexdigest()
+        original.parent.mkdir()
+        original.write_bytes(base)
+        changed = b"maintained fixture\n"
+        path.write_bytes(changed)
+        manifest_path = project / "SOURCE_MANIFEST.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["maintained_upstream_files"] = {
+            "source.rs": {"bytes": len(changed), "sha256": hashlib.sha256(changed).hexdigest()}}
+        manifest_path.write_bytes(json.dumps(manifest).encode())
+        native.REVIEWED_PRODUCERS[project.name][manifest_path.name] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        _, hashes, _ = native.native_source_inputs(self.root)
+        self.assertEqual(hashes[original.relative_to(self.root).as_posix()], original.name)
+        for item, replacement in ((path, base), (original, changed)):
+            previous = item.read_bytes()
+            item.write_bytes(replacement)
+            with self.subTest(path=item.name), self.assertRaisesRegex(ValueError, "differs from catalog"):
+                native.native_source_inputs(self.root)
+            item.write_bytes(previous)
+
     def test_pinned_catalogs_preserve_every_source_and_reject_forged_or_extra_inputs(self):
         modes, hashes, directories = native.native_source_inputs(self.root)
         expected = {path.relative_to(self.root).as_posix() for path in self.root.rglob("*")

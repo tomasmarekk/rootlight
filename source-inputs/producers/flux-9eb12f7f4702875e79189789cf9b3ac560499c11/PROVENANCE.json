@@ -40,5 +40,10 @@
     ],
     "ordered_float_before": "=3.9.2",
     "ordered_float_after": "=5.3.0"
+  },
+  "maintained_tool_inputs": {
+    "manifest": "SOURCE_MANIFEST.json",
+    "base_inventory": "UPSTREAM_MANIFEST.json",
+    "base_files": "originals/<sha256>"
   }
 }

@@ -1,7 +1,7 @@
 # Local parser bridge
 
 The directory name identifies the revision used to derive the controlled parser.
-The full upstream tree follows the separately pinned revision in `PROVENANCE.json`.
+The maintained tree is based on the separately pinned revision in `PROVENANCE.json`.
 Both revisions contain identical bytes for every upstream parser input listed in
 `SELECTED_SOURCE_MAP.json`.
 
@@ -23,13 +23,17 @@ download, external build script or network acquisition. Ragel 7.0.1 and Colm
 No generator installation or version invocation occurs during compilation.
 
 The selected local package aligns its exact regex pin from 1.12.2 to the already
-reviewed workspace 1.13.0 input. The original upstream tree and native capsule
-remain unchanged historical evidence. The actual standalone lock is refreshed
+reviewed workspace 1.13.0 input. The base inventory and native capsule record the historical inputs. The actual standalone lock is refreshed
 offline; the changed dependency frame requires a new native20 execution and
 Rootlight integration tests. No source acquisition is introduced by this change.
 
 The selected package also aligns ordered-float from 3.9.2 to the already reviewed
 workspace 5.3.0 source. Its checked NotNan construction and serialization APIs
 remain the parser boundary. Both workspace and standalone locks use the same
-version; pristine upstream sources and historical native evidence stay unchanged.
+version; the base inventory records the original source hashes.
 No duplicate-version policy exception or source acquisition is introduced.
+
+The internal Go tools select OpenTelemetry SDK and SDK metrics 1.47.0.
+The Go module checksums include their metric experimentation module at 0.69.0.
+`SOURCE_MANIFEST.json` pins the maintained files. The corresponding base files
+are retained by SHA-256 under `originals/` and listed in `UPSTREAM_MANIFEST.json`.

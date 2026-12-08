@@ -243,5 +243,15 @@
   "native_qualification_sha256": "67e0cac5583736e287b2805bf884076da0c7e3df16a5dc1ca16e06c9d236397b",
   "candidate_rootlight_compiled": false,
   "native_qualification_scope": "Historical pre-alignment capsule only; aligned dependency frame requires its own actual native20 execution",
-  "current_dependency_frame_native_tests_qualified": false
+  "current_dependency_frame_native_tests_qualified": false,
+  "maintained_upstream_files": {
+    "internal/tools/go.mod": {
+      "bytes": 17064,
+      "sha256": "ec0747c3d7b745bd3f3524f4948f376f5f91ef89b8677f570145d4d8df025838"
+    },
+    "internal/tools/go.sum": {
+      "bytes": 94440,
+      "sha256": "26656a1b39d561953887ee17485407621c25fb1113a1297cdbb881b6c1dddd09"
+    }
+  }
 }

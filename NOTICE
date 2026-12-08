@@ -114,7 +114,7 @@ The scanner reset patch and authored local binding are recorded separately;
 the generated parser is unchanged and no upstream release tag is asserted.
 
 The controlled Flux parser derives from revision 9eb12f7f4702875e79189789cf9b3ac560499c11.
-The complete upstream source tree is pinned at e642583cdfc8dd766834cacfc356489af3dcf520.
+The maintained source tree is based on e642583cdfc8dd766834cacfc356489af3dcf520.
 Both carry the Flux MIT notice, Copyright (c)
 2013-2018 InfluxData Inc., bundled as licenses/flux-source-parser-0.1.0-LICENSE.
 The local control/Result migration and complete original source/provenance

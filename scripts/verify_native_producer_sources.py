@@ -22,10 +22,10 @@ PRODUCERS_PATH = "source-inputs/producers"
 REVIEWED_PRODUCERS = {
     "flux-9eb12f7f4702875e79189789cf9b3ac560499c11": {
         "LICENSE": "e99a21149ddba71738af89c98bdfee84ddfdb55076cc16af6a5f0227d74fd453",
-        "LOCAL_CHANGES.md": "ea67a3a4adf26a1c7ffaee3fb6718227c535a2bf1b50afa551426b7e5545f00c",
-        "PROVENANCE.json": "0fe79c643d360eb7427de9eeaeef545211d085ff40ad5a0c25bbfcb0a4f7217a",
+        "LOCAL_CHANGES.md": "1d28418315d07bfb7eaa13b8c0ad8c7b14d3babc9491951c9348368809f18b8d",
+        "PROVENANCE.json": "4b71b8531e33103d99f8074b41acc7af09908ac35064d89bf5136c75a9320814",
         "SELECTED_SOURCE_MAP.json": "8e2f78e74d29d958239617a23f322f31f5d4f412c0066d5b799e2e8f9d9c05e2",
-        "SOURCE_MANIFEST.json": "9680283e2d06936cfb8a65061a581d1427f55c5af9c3c7087fc04cd7542fdd22",
+        "SOURCE_MANIFEST.json": "7c96936e8f4c3919b60255f5ce70f0e27c74f15793d9e1f637e79960b40f3ad0",
         "UPSTREAM_MANIFEST.json": "c562dbb13900ca9f20842b120cd1d8543d5345ff04bb6d4eec1276a0359d9f68",
     },
     "raffia-0.13.0": {
@@ -53,9 +53,18 @@ def _records(name: str, metadata: dict[str, bytes]) -> dict[str, tuple[int, str,
         upstream = json.loads(metadata["UPSTREAM_MANIFEST.json"])
         if len(upstream) != manifest["upstream_files"]:
             raise BundleVerificationError("Flux upstream inventory differs")
+        maintained = dict(manifest.get("maintained_upstream_files", {}))
         for row in upstream:
-            add("upstream/" + row["path"], row["bytes"], row["sha256"],
-                0o755 if row["mode"] == "100755" else 0o644)
+            path = row["path"]
+            mode = 0o755 if row["mode"] == "100755" else 0o644
+            effective = maintained.pop(path, None)
+            if effective is not None:
+                add("originals/" + row["sha256"], row["bytes"], row["sha256"])
+            else:
+                effective = row
+            add("upstream/" + path, effective["bytes"], effective["sha256"], mode)
+        if maintained:
+            raise BundleVerificationError("maintained Flux file absent from upstream inventory")
         for row in manifest["selected_files"]:
             add(row["path"], row["bytes"], row["sha256"])
     else:
