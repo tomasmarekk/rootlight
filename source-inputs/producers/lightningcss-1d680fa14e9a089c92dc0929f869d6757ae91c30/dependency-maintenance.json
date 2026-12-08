@@ -3,6 +3,16 @@
     "packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package-lock.json"
   ],
   "package_files": {
+    "packages/30e50d2a836f82057769c90b7c89301a250d445fe7c46a02ad1f2445e9a9a914/package/package.json": {
+      "bytes": 2256,
+      "sha256": "dabe6c8086d102f4ee484a59f818e7c97118a1309b6ab6bd5bc9e23e6773cc58",
+      "upstream_sha256": "d575953c56dea04da6a8d6558a7a59db773fe1bb381233120ddaaa64bb5782c1"
+    },
+    "packages/79398969567ced516e8876c8d10303a9ca68dce9ff4039491f80c3bc3a7bff29/package/package.json": {
+      "bytes": 1684,
+      "sha256": "2fed6e2836a597a18d6e8b3814165cbb14b97e867ab84db39f75b2e65ae675df",
+      "upstream_sha256": "1e5d40b696de1fcf894f4790dd75790ab147a9a06c3e57ee5010b3e8bb649511"
+    },
     "packages/9ca865f47cfc625fd778526fb0e3d42a427d6faf89d9d0b61dec5e4bd3b55d2b/package/package.json": {
       "bytes": 820,
       "sha256": "f8cb68586a9715128cdcf5622bb247c823573cedf6972f104f19c21e7d4a16d2",

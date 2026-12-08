@@ -39,7 +39,7 @@ STORED_NAMES = PREPARED_NAMES | {"publisher-capture.json", "source-tree.json", "
 MAINTENANCE_NAME = "dependency-maintenance.json"
 MAINTENANCE_PINS = {
     "ab377f42f5aa2f7f85058408ab45dbd03caa65fe6c00f4fdc32b9611c4e51bb4":
-        "a8d8fb2064c18ae618477ce80ad36ffacbc5c1cb2f47bd44e34eab2f04f4dd08",
+        "ce25af4b97caef24c31210080d579f72aeef7d7cd23c588cccd84ec3fae4b2d8",
 }
 MAX_COMPRESSED = 64 * 1024 * 1024
 MAX_EXPANDED = 256 * 1024 * 1024
