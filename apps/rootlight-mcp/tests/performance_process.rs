@@ -1128,10 +1128,12 @@ struct LocatedSymbol {
 }
 
 fn index_repository(mcp: &mut McpProcess, root: &Path, id: &str) -> IndexReceipt {
+    // Pin the completed fixture generation before timing requests. Auto can
+    // publish a structural generation and continue semantic work in the background.
     let response = mcp.call_success(
         id,
         "repo.index",
-        json!({"root": root, "mode": "auto", "detached": true}),
+        json!({"root": root, "mode": "deep", "detached": true}),
     );
     assert_success(&response, "repo.index");
     wait_for_index_response(mcp, &response);
@@ -1651,6 +1653,19 @@ fn daemon_binary() -> PathBuf {
         .join(format!("rootlight-daemon{}", std::env::consts::EXE_SUFFIX))
 }
 
+fn drain_stderr(child: &mut Child) -> JoinHandle<String> {
+    let mut pipe = child.stderr.take().expect("fixture stderr is piped");
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        (&mut pipe)
+            .take(16 * 1024)
+            .read_to_end(&mut bytes)
+            .expect("fixture stderr reads");
+        std::io::copy(&mut pipe, &mut std::io::sink()).expect("fixture stderr drains");
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
 struct DaemonProcess {
     child: Option<Child>,
     input: Option<ChildStdin>,
@@ -1669,14 +1684,7 @@ impl DaemonProcess {
             .spawn()
             .expect("isolated daemon process starts");
         let input = child.stdin.take().expect("daemon stdin is piped");
-        let stderr = child.stderr.take().expect("daemon stderr is piped");
-        let stderr_reader = thread::spawn(move || {
-            let mut output = String::new();
-            BufReader::new(stderr)
-                .read_to_string(&mut output)
-                .expect("daemon stderr reads");
-            output
-        });
+        let stderr_reader = drain_stderr(&mut child);
         Self {
             child: Some(child),
             input: Some(input),
@@ -1732,8 +1740,14 @@ impl Drop for DaemonProcess {
     fn drop(&mut self) {
         self.input.take();
         terminate(&mut self.child);
-        if let Some(reader) = self.stderr_reader.take() {
-            let _ = reader.join();
+        if let Some(stderr) = self
+            .stderr_reader
+            .take()
+            .and_then(|reader| reader.join().ok())
+            && thread::panicking()
+            && !stderr.is_empty()
+        {
+            eprintln!("daemon stderr: {stderr}");
         }
     }
 }
@@ -1743,6 +1757,7 @@ struct McpProcess {
     input: Option<ChildStdin>,
     responses: Receiver<String>,
     reader: Option<JoinHandle<()>>,
+    stderr_reader: Option<JoinHandle<String>>,
 }
 
 impl McpProcess {
@@ -1775,7 +1790,9 @@ impl McpProcess {
                 }
             }
         });
+        let stderr_reader = drain_stderr(&mut child);
         let mut process = Self {
+            stderr_reader: Some(stderr_reader),
             input: child.stdin.take(),
             child: Some(child),
             responses,
@@ -1792,7 +1809,7 @@ impl McpProcess {
                 "initializationOptions": {"rootlight_exposure_profile": "developer"}
             }
         }));
-        assert_eq!(process.read()["id"], "initialize");
+        assert_eq!(process.read("initialize", "initialize")["id"], "initialize");
         process.write(&json!({
             "jsonrpc": "2.0",
             "method": "notifications/initialized",
@@ -1813,7 +1830,7 @@ impl McpProcess {
             "method": "tools/call",
             "params": {"name": tool, "arguments": arguments}
         }));
-        let response = self.read();
+        let response = self.read(id, tool);
         assert_eq!(response["id"], id, "MCP response identity differs");
         response
     }
@@ -1845,11 +1862,16 @@ impl McpProcess {
         input.flush().expect("MCP request flushes");
     }
 
-    fn read(&self) -> Value {
+    fn read(&self, id: &str, method: &str) -> Value {
+        // Let the bridge deliver its typed 30-second deadline response before
+        // the supervising test declares the transport unresponsive.
+        let transport_timeout = RESPONSE_TIMEOUT + Duration::from_secs(5);
         let line = self
             .responses
-            .recv_timeout(RESPONSE_TIMEOUT)
-            .expect("MCP response arrives within the bound");
+            .recv_timeout(transport_timeout)
+            .unwrap_or_else(|error| {
+                panic!("MCP {method} ({id}) response within {transport_timeout:?}: {error}")
+            });
         serde_json::from_str(&line).expect("MCP response is valid JSON")
     }
 
@@ -1857,13 +1879,12 @@ impl McpProcess {
         self.input.take();
         let child = self.child.as_mut().expect("MCP child is retained");
         let status = wait_for_exit(child, SHUTDOWN_TIMEOUT);
-        let mut stderr = String::new();
-        child
-            .stderr
+        let stderr = self
+            .stderr_reader
             .take()
-            .expect("MCP stderr is piped")
-            .read_to_string(&mut stderr)
-            .expect("MCP stderr reads");
+            .expect("MCP stderr reader is retained")
+            .join()
+            .expect("MCP stderr reader joins");
         assert!(status.success(), "MCP process exits successfully: {stderr}");
         assert!(stderr.is_empty(), "MCP process wrote stderr: {stderr}");
         self.child.take();
@@ -1879,6 +1900,15 @@ impl Drop for McpProcess {
     fn drop(&mut self) {
         self.input.take();
         terminate(&mut self.child);
+        if let Some(stderr) = self
+            .stderr_reader
+            .take()
+            .and_then(|reader| reader.join().ok())
+            && thread::panicking()
+            && !stderr.is_empty()
+        {
+            eprintln!("MCP stderr: {stderr}");
+        }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
