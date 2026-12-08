@@ -155,7 +155,8 @@ jobs:
     needs: [prepare, web-release-assets]
     # INTENTIONAL: both release builds start without restored compiled output.
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 55
+    # The Intel Mac needs more than 55 minutes for the first cold build alone.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 150 || 55 }}
     strategy:
       fail-fast: false
       matrix:
@@ -697,9 +698,6 @@ jobs:
         run: python -B scripts/test_gitleaks_policy.py
       - name: Security negative controls
         run: bash scripts/policy-negative-controls.sh
-      - name: Unsafe inventory
-        shell: bash
-        run: bash scripts/run-geiger.sh "$HOME/.local/bin/cargo-geiger" artifacts/geiger
       - name: Generate deterministic SBOM inputs
         env:
           SOURCE_REVISION: ${{ github.sha }}
@@ -747,6 +745,31 @@ jobs:
           retention-days: 90
           overwrite: false
           include-hidden-files: false
+
+  unsafe-inventory-linux:
+    name: unsafe inventory / linux
+    needs: [prepare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Restore authenticated Cargo archive members
+        run: python -B scripts/restore_cargo_published_locks.py
+      - name: Install pinned Rust
+        run: rustup show active-toolchain
+      - name: Install checksum-verified cargo-geiger
+        run: bash scripts/install-geiger.sh "$HOME/.local/bin"
+      - name: Inventory workspace unsafe boundaries
+        run: bash scripts/run-geiger.sh "$HOME/.local/bin/cargo-geiger" artifacts/geiger
+      - name: Upload Linux unsafe inventory
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rootlight-unsafe-linux-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/geiger
+          if-no-files-found: error
+          retention-days: 7
 
   unsafe-inventory-windows:
     name: unsafe inventory / windows
@@ -823,7 +846,7 @@ jobs:
   release-signing:
     name: release signatures and provenance / main
     if: github.ref == 'refs/heads/main' && inputs.source_sha == github.sha
-    needs: [prepare, web-release-assets, release-package-candidate, release-candidate-evidence, supply-chain, unsafe-inventory-windows, unsafe-inventory-macos]
+    needs: [prepare, web-release-assets, release-package-candidate, release-candidate-evidence, supply-chain, unsafe-inventory-linux, unsafe-inventory-windows, unsafe-inventory-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1364,7 +1387,7 @@ jobs:
           cargo test --release --locked --package rootlight-mcp --test startup_process \
             -- --ignored --exact bridge_initializes_within_release_startup_slo
           cargo test --release --locked --package rootlight-mcp --test startup_process \
-            -- --ignored --exact daemon_reaches_ready_within_release_startup_slo
+            -- --ignored --exact daemon_reaches_ready_within_release_startup_slo --show-output
       - name: Verify cold, warm, scale, truncation, reliability, and resources
         shell: bash
         env:
@@ -1386,7 +1409,7 @@ jobs:
   release-candidate-required:
     name: release-candidate-required
     if: always()
-    needs: [prepare, web-release-assets, release-package-candidate, release-candidate-evidence, supply-chain, unsafe-inventory-windows, unsafe-inventory-macos, release-signing, release-trust-evidence, release-performance]
+    needs: [prepare, web-release-assets, release-package-candidate, release-candidate-evidence, supply-chain, unsafe-inventory-linux, unsafe-inventory-windows, unsafe-inventory-macos, release-signing, release-trust-evidence, release-performance]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
