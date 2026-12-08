@@ -155,8 +155,8 @@ jobs:
     needs: [prepare, web-release-assets]
     # INTENTIONAL: both release builds start without restored compiled output.
     runs-on: ${{ matrix.os }}
-    # The Intel Mac needs more than 55 minutes for the first cold build alone.
-    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 150 || 55 }}
+    # Allow two cold builds plus archive, installation, and rollback checks.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 150 || 90 }}
     strategy:
       fail-fast: false
       matrix:
