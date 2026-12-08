@@ -1603,6 +1603,7 @@ enum JournalCommand {
 
 #[derive(Debug)]
 struct JournalSenders {
+    wake: SyncSender<()>,
     control: SyncSender<JournalCommand>,
     normal: SyncSender<JournalCommand>,
 }
@@ -2551,7 +2552,12 @@ impl JournalActorHandle {
             JournalLane::Normal => &senders.normal,
         };
         match sender.try_send(command) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                // Both bounded lanes wake the same reader. A pending notification
+                // already covers a subsequent enqueue before the reader drains it.
+                let _ = senders.wake.try_send(());
+                Ok(())
+            }
             Err(TrySendError::Full(command)) => Err((ServiceError::QueueFull, Box::new(command))),
             Err(TrySendError::Disconnected(command)) => {
                 Err((ServiceError::ChannelClosed, Box::new(command)))
@@ -2711,18 +2717,27 @@ impl JournalActor {
             .map_err(ServiceError::Operations)?;
         let (control_tx, control_rx) = mpsc::sync_channel(control_capacity);
         let (normal_tx, normal_rx) = mpsc::sync_channel(normal_capacity);
+        let (wake_tx, wake_rx) = mpsc::sync_channel(1);
         let handle_journal = Arc::clone(&journal);
         let handle_telemetry = Arc::clone(&telemetry);
         let handle_operation_state = operation_state.as_ref().map(Arc::clone);
         let thread = thread::Builder::new()
             .name("rootlight-journal".to_owned())
             .spawn(move || {
-                journal_actor_loop(journal, control_rx, normal_rx, telemetry, operation_state);
+                journal_actor_loop(
+                    journal,
+                    control_rx,
+                    normal_rx,
+                    wake_rx,
+                    telemetry,
+                    operation_state,
+                );
             })
             .map_err(ServiceError::ThreadSpawn)?;
         Ok(Self {
             handle: JournalActorHandle {
                 state: Arc::new(Mutex::new(JournalActorState::Accepting(JournalSenders {
+                    wake: wake_tx,
                     control: control_tx,
                     normal: normal_tx,
                 }))),
@@ -2795,6 +2810,7 @@ fn journal_actor_loop(
     journal: Arc<OperationJournal>,
     control: Receiver<JournalCommand>,
     normal: Receiver<JournalCommand>,
+    wake: Receiver<()>,
     telemetry: Arc<Telemetry>,
     operation_state: Option<Arc<DaemonState>>,
 ) {
@@ -2853,41 +2869,9 @@ fn journal_actor_loop(
         if !control_open && !normal_open {
             return;
         }
-        if control_open {
-            match control.recv_timeout(Duration::from_millis(10)) {
-                Ok(command) => {
-                    if execute_journal_command_and_refresh(
-                        &journal,
-                        &telemetry,
-                        operation_state.as_deref(),
-                        command,
-                    )
-                    .is_err()
-                    {
-                        return;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => control_open = false,
-            }
-        } else if normal_open {
-            match normal.recv_timeout(Duration::from_millis(10)) {
-                Ok(command) => {
-                    if execute_journal_command_and_refresh(
-                        &journal,
-                        &telemetry,
-                        operation_state.as_deref(),
-                        command,
-                    )
-                    .is_err()
-                    {
-                        return;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => normal_open = false,
-            }
-        }
+        // A disconnected notifier also wakes shutdown so any commands already
+        // accepted on either lane are drained before the actor returns.
+        let _ = wake.recv();
     }
 }
 
@@ -12800,6 +12784,7 @@ mod tests {
     ) -> JournalActorHandle {
         JournalActorHandle {
             state: Arc::new(Mutex::new(JournalActorState::Accepting(JournalSenders {
+                wake: mpsc::sync_channel(1).0,
                 control,
                 normal,
             }))),
