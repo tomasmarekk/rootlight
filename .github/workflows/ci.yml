@@ -703,6 +703,11 @@ jobs:
         run: |
           time cargo build --locked --package rootlight-daemon --package rootlight-mcp --package xtask
           time cargo run --locked --quiet --package xtask -- mcp-vertical-check --bin-dir target/debug --output-dir artifacts/vertical-slice/${{ matrix.os }}
+      - name: Recover the release startup catalog once
+        if: runner.os == 'Linux'
+        run: >-
+          cargo test --locked --package rootlight-mcp --test startup_process
+          -- --ignored --exact startup_fixture_recovers_a_complete_catalog
       - name: Upload vertical-slice evidence
         if: failure() && steps.vertical-slice.outcome == 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

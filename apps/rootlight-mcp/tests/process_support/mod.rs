@@ -68,26 +68,32 @@ pub(crate) fn private_process_tempdir(_prefix: &str) -> tempfile::TempDir {
     reason = "not every integration test performs a setup tool call"
 )]
 pub(crate) fn retry_transient_busy(request_id: &str, mut call: impl FnMut(&str) -> Value) -> Value {
+    retry_setup(|attempt| {
+        let response = call(&format!("{request_id}-attempt-{attempt}"));
+        let error = &response["result"]["structuredContent"]["error"];
+        let retry_after_ms = (error["code"] == "BUSY" && error["retryable"] == true)
+            .then(|| error["retry_after_ms"].as_u64().unwrap_or(25));
+        (response, retry_after_ms)
+    })
+}
+
+/// Returns the last setup response when its retry policy or time budget is exhausted.
+pub(crate) fn retry_setup<T>(mut call: impl FnMut(u16) -> (T, Option<u64>)) -> T {
     let deadline = Instant::now()
         .checked_add(MAX_BUSY_WAIT)
         .expect("bounded process-test deadline is representable");
     for attempt in 1..=MAX_BUSY_ATTEMPTS {
-        let response = call(&format!("{request_id}-attempt-{attempt}"));
-        let error = &response["result"]["structuredContent"]["error"];
-        let retryable_busy = error["code"] == "BUSY" && error["retryable"] == true;
+        let (response, retry_after_ms) = call(attempt);
         let now = Instant::now();
-        if !retryable_busy || attempt == MAX_BUSY_ATTEMPTS || now >= deadline {
+        let Some(delay) = retry_after_ms else {
+            return response;
+        };
+        if attempt == MAX_BUSY_ATTEMPTS || now >= deadline {
             return response;
         }
-
-        // BUSY is the protocol's explicit replay signal after a saturated
-        // daemon lane; all other responses return without being repeated.
-        let retry_after_ms = error["retry_after_ms"]
-            .as_u64()
-            .unwrap_or(25)
-            .clamp(1, 1_000);
         thread::sleep(
-            Duration::from_millis(retry_after_ms).min(deadline.saturating_duration_since(now)),
+            Duration::from_millis(delay.clamp(1, 1_000))
+                .min(deadline.saturating_duration_since(now)),
         );
     }
     unreachable!("bounded retry loop always returns")

@@ -11,8 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rootlight_client::{Client, ConnectPolicy, GenerationSelector, RepositoryIndexMode};
+use rootlight_client::{
+    Client, ClientError, ConnectPolicy, GenerationSelector, OperationState, RepositoryIndex,
+    RepositoryIndexMode,
+};
 use rootlight_ids::{GenerationId, OperationId, RepositoryId};
+use rootlight_mcp_contract::ErrorCode;
 use rootlight_runtime::RuntimePaths;
 use serde_json::Value;
 
@@ -138,9 +142,31 @@ fn daemon_reaches_ready_within_release_startup_slo() {
         samples[samples.len() - 1],
     );
 
-    // Keep post-readiness endpoint checks outside the latency samples so the
-    // percentiles remain limited to recovery and health readiness.
-    let (mut daemon, input, _elapsed, control) = start_healthy_daemon(&state_dir, &runtime_dir);
+    check_recovered_catalog(&state_dir, &runtime_dir, &repositories);
+}
+
+#[test]
+#[ignore = "requires the daemon and MCP executables beside the test binary"]
+fn startup_fixture_recovers_a_complete_catalog() {
+    let isolated = process_support::private_process_tempdir("rl-startup-catalog-");
+    let state_dir = isolated.path().join("state");
+    let runtime_dir = isolated.path().join("runtime");
+    let repositories = prepare_valid_catalog(
+        &state_dir,
+        &runtime_dir,
+        &isolated.path().join("repositories"),
+    );
+    check_recovered_catalog(&state_dir, &runtime_dir, &repositories);
+}
+
+// Keep endpoint checks outside the latency samples and exercise the same fixture in push CI.
+fn check_recovered_catalog(
+    state_dir: &Path,
+    runtime_dir: &Path,
+    repositories: &[PreparedRepository],
+) {
+    assert_eq!(repositories.len(), STARTUP_REPOSITORIES);
+    let (mut daemon, input, _elapsed, control) = start_healthy_daemon(state_dir, runtime_dir);
     let health = control
         .health()
         .expect("health remains readable after multi-repository recovery");
@@ -149,7 +175,7 @@ fn daemon_reaches_ready_within_release_startup_slo() {
         health.accepting_operations,
         "ready health must agree with write admission"
     );
-    for repository in &repositories {
+    for repository in repositories {
         let status = control
             .repository_status(
                 repository.repository,
@@ -158,7 +184,7 @@ fn daemon_reaches_ready_within_release_startup_slo() {
             .expect("every recovered last-good generation is readable");
         assert_eq!(status.resolved_generation, repository.generation);
     }
-    assert_mcp_reads_active_generation(&state_dir, &runtime_dir, &repositories[0]);
+    assert_mcp_reads_active_generation(state_dir, runtime_dir, &repositories[0]);
     let refreshed = control
         .repository_index_with_mode(
             &repositories[0].root.to_string_lossy(),
@@ -307,14 +333,15 @@ fn prepare_valid_catalog(
         .expect("fixture source is written");
 
         let operation = startup_operation_id(index, 0x52);
-        let indexed = control
-            .repository_index_with_mode(
+        let indexed = index_fixture_repository(operation, |operation| {
+            control.repository_index_with_mode(
                 &repository.to_string_lossy(),
                 operation,
                 false,
                 RepositoryIndexMode::Structural,
             )
-            .expect("fixture repository creates a durable catalog generation");
+        })
+        .expect("fixture repository creates a durable catalog generation");
         assert_eq!(
             indexed.operation, operation,
             "catalog preparation returns the requested operation"
@@ -330,6 +357,67 @@ fn prepare_valid_catalog(
     }
     stop_daemon(input, &mut daemon);
     prepared
+}
+
+fn index_fixture_repository(
+    operation: OperationId,
+    mut submit: impl FnMut(OperationId) -> Result<RepositoryIndex, ClientError>,
+) -> Result<RepositoryIndex, ClientError> {
+    // Admission may overlap a watcher's publication for an earlier fixture.
+    // Replaying the same operation also recovers its result if it was already accepted.
+    process_support::retry_setup(|_| {
+        let response = submit(operation);
+        let retry_after_ms = match &response {
+            Err(error) => error
+                .as_public_error()
+                .filter(|error| {
+                    error.code() == ErrorCode::Busy
+                        && error.retryable()
+                        && error.operation().is_none_or(|id| id == operation)
+                })
+                .map(|error| error.retry_after_ms().unwrap_or(25)),
+            Ok(index)
+                if matches!(
+                    index.state,
+                    OperationState::Queued | OperationState::Running
+                ) =>
+            {
+                Some(25)
+            }
+            _ => None,
+        };
+        (response, retry_after_ms)
+    })
+}
+
+#[test]
+fn fixture_index_replays_transient_busy_with_the_original_operation() {
+    use rootlight_mcp_contract::PublicError;
+
+    let operation = startup_operation_id(0, 0x52);
+    let other = startup_operation_id(1, 0x52);
+    let busy = |owner| {
+        let mut error = PublicError::builder(ErrorCode::Busy, "repository index is still running")
+            .retry_after(Duration::from_millis(1));
+        if let Some(owner) = owner {
+            error = error.operation(owner);
+        }
+        ClientError::Public(Box::new(error.build().expect("valid busy response")))
+    };
+    let mut replies = [busy(None), busy(Some(operation)), busy(Some(other))].into_iter();
+    let result = index_fixture_repository(operation, |id| {
+        assert_eq!(id, operation);
+        Err(replies.next().expect("foreign operation ends replay"))
+    });
+    assert_eq!(
+        result
+            .expect_err("the other operation's contention must be returned")
+            .as_public_error()
+            .expect("public error is preserved")
+            .operation(),
+        Some(other)
+    );
+    assert!(replies.next().is_none());
 }
 
 fn assert_mcp_reads_active_generation(
