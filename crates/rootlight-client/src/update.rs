@@ -29,6 +29,12 @@ pub use filesystem::{
 
 /// Schema version for signed update metadata.
 pub const UPDATE_METADATA_SCHEMA_VERSION: &str = "1.0";
+/// Catalog schema recorded by the native installer in its trusted update policy.
+pub const UPDATE_CATALOG_SCHEMA: u32 = 3;
+/// Protocol major recorded in the installed update policy.
+pub const UPDATE_PROTOCOL_MAJOR: u32 = 1;
+/// Protocol minor recorded by existing installations, including v0.2.0.
+pub const UPDATE_PROTOCOL_MINOR: u32 = 7;
 /// Maximum accepted signed metadata size.
 pub const MAX_UPDATE_METADATA_BYTES: usize = 64 * 1024;
 /// Maximum accepted update artifact size.

@@ -16,10 +16,10 @@ use std::{
 
 use ed25519_compact::{KeyPair, Seed};
 use rootlight_client::{
-    ArtifactMetadata, DetachedUpdateSignature, ReproducibilityLevel,
-    UPDATE_METADATA_SCHEMA_VERSION, UpdateCompatibility, UpdateContext, UpdateMetadata,
-    UpdatePublicKey, canonical_artifact_signature_message, canonical_update_metadata_bytes,
-    verify_update,
+    ArtifactMetadata, DetachedUpdateSignature, ReproducibilityLevel, UPDATE_CATALOG_SCHEMA,
+    UPDATE_METADATA_SCHEMA_VERSION, UPDATE_PROTOCOL_MAJOR, UPDATE_PROTOCOL_MINOR,
+    UpdateCompatibility, UpdateContext, UpdateMetadata, UpdatePublicKey,
+    canonical_artifact_signature_message, canonical_update_metadata_bytes, verify_update,
 };
 use rootlight_crypto::Sha256;
 use tempfile::NamedTempFile;
@@ -148,6 +148,20 @@ impl Options {
             return Err(ReleaseUpdateError::IncompleteSigningKey);
         }
 
+        let (catalog_schema, protocol_major, protocol_minor) =
+            match (catalog_schema, protocol_major, protocol_minor) {
+                (None, None, None) => (
+                    UPDATE_CATALOG_SCHEMA,
+                    UPDATE_PROTOCOL_MAJOR,
+                    UPDATE_PROTOCOL_MINOR,
+                ),
+                (schema, major, minor) => (
+                    required(schema, "--catalog-schema")?,
+                    required(major, "--protocol-major")?,
+                    required(minor, "--protocol-minor")?,
+                ),
+            };
+
         Ok(Self {
             archive: required(archive, "--archive")?,
             sbom: required(sbom, "--sbom")?,
@@ -161,9 +175,9 @@ impl Options {
             valid_from: required(valid_from, "--valid-from")?,
             expires: required(expires, "--expires")?,
             rollout_percentage: required(rollout_percentage, "--rollout-percentage")?,
-            catalog_schema: required(catalog_schema, "--catalog-schema")?,
-            protocol_major: required(protocol_major, "--protocol-major")?,
-            protocol_minor: required(protocol_minor, "--protocol-minor")?,
+            catalog_schema,
+            protocol_major,
+            protocol_minor,
             output_dir: required(output_dir, "--output-dir")?,
         })
     }
@@ -551,6 +565,48 @@ mod tests {
             fs::set_permissions(path, fs::Permissions::from_mode(0o600))
                 .expect("seed fixture becomes private");
         }
+    }
+
+    #[test]
+    fn release_defaults_match_installed_v020_policy_and_overrides_are_atomic() {
+        let parse = |extra: &[&str]| {
+            let args = "--archive candidate --sbom sbom --provenance provenance --license-bundle licenses \
+                --target x86_64-unknown-linux-gnu --version 0.3.0 --key-id release --valid-from 1 \
+                --expires 2 --rollout-percentage 100 --output-dir out";
+            Options::parse(
+                &mut args
+                    .split_whitespace()
+                    .chain(extra.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let defaults = parse(&[]).expect("normal release uses installed compatibility");
+        assert_eq!(
+            (
+                defaults.catalog_schema,
+                defaults.protocol_major,
+                defaults.protocol_minor
+            ),
+            (3, 1, 7)
+        );
+        let explicit = parse(&[
+            "--catalog-schema",
+            "4",
+            "--protocol-major",
+            "2",
+            "--protocol-minor",
+            "8",
+        ])
+        .expect("an explicit complete compatibility tuple remains supported");
+        assert_eq!(
+            (
+                explicit.catalog_schema,
+                explicit.protocol_major,
+                explicit.protocol_minor
+            ),
+            (4, 2, 8)
+        );
+        assert!(parse(&["--protocol-minor", "8"]).is_err());
     }
 
     #[test]

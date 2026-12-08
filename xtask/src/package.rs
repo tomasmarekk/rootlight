@@ -21,11 +21,12 @@ use rootlight_build::version::Version;
 use rootlight_client::{
     ArtifactMetadata, CandidateHealthCheck, CandidateHealthDiagnostic, CandidateHealthError,
     FilesystemUpdateError, FilesystemUpdateOutcome, PackageUninstallOutcome,
-    ProcessCandidateHealthCheck, ReproducibilityLevel, TrustedUpdatePolicy,
-    UPDATE_METADATA_SCHEMA_VERSION, UpdateCompatibility, UpdateInputPaths, UpdateMetadata,
-    UpdatePublicKey, UpdateRuntimeStatus, apply_update_package_with_policy,
-    canonical_artifact_signature_message, canonical_update_metadata_bytes,
-    install_package_with_policy, recover_update, uninstall_package, update_runtime_status,
+    ProcessCandidateHealthCheck, ReproducibilityLevel, TrustedUpdatePolicy, UPDATE_CATALOG_SCHEMA,
+    UPDATE_METADATA_SCHEMA_VERSION, UPDATE_PROTOCOL_MAJOR, UPDATE_PROTOCOL_MINOR,
+    UpdateCompatibility, UpdateInputPaths, UpdateMetadata, UpdatePublicKey, UpdateRuntimeStatus,
+    apply_update_package_with_policy, canonical_artifact_signature_message,
+    canonical_update_metadata_bytes, install_package_with_policy, recover_update,
+    uninstall_package, update_runtime_status,
 };
 use rootlight_crypto::Sha256;
 use rootlight_runtime::typescript_package;
@@ -1607,9 +1608,9 @@ fn signed_lifecycle_inputs(
         "rootlight-lifecycle-test".to_owned(),
         public_key,
         "stable".to_owned(),
-        3,
-        1,
-        7,
+        UPDATE_CATALOG_SCHEMA,
+        UPDATE_PROTOCOL_MAJOR,
+        UPDATE_PROTOCOL_MINOR,
         0,
     )?;
     let now = SystemTime::now()
@@ -1640,11 +1641,11 @@ fn signed_lifecycle_inputs(
             reproducibility: ReproducibilityLevel::BitForBit,
         },
         compatibility: UpdateCompatibility {
-            minimum_catalog_schema: 3,
-            maximum_catalog_schema: 3,
-            protocol_major: 1,
-            minimum_protocol_minor: 7,
-            maximum_protocol_minor: 7,
+            minimum_catalog_schema: UPDATE_CATALOG_SCHEMA,
+            maximum_catalog_schema: UPDATE_CATALOG_SCHEMA,
+            protocol_major: UPDATE_PROTOCOL_MAJOR,
+            minimum_protocol_minor: UPDATE_PROTOCOL_MINOR,
+            maximum_protocol_minor: UPDATE_PROTOCOL_MINOR,
             migration_required_bytes: 0,
             rollback_supported: true,
             health_timeout_seconds: 30,

@@ -28,10 +28,11 @@ use rootlight_client::{
     RepositoryIndexCompletion, RepositoryIndexMode, RepositoryList, RepositoryOperationAction,
     RepositoryOperationStatus, RepositoryStatus, RequestTimeout,
     ResourcePressure as ClientResourcePressure, SupportBundle as ClientSupportBundle,
-    TrustedUpdatePolicy, UPDATE_HEALTH_STATE_DIR_ENV, UpdateContext, UpdateInputPaths,
-    UpdatePublicKey, UpdateRuntimeStatus, UpdateSignatures, UpdateSupportingEvidence,
-    VerifiedUpdate, apply_update_package, install_package_with_policy, recover_update,
-    uninstall_package, update_runtime_status, verify_update_with_evidence,
+    TrustedUpdatePolicy, UPDATE_CATALOG_SCHEMA, UPDATE_HEALTH_STATE_DIR_ENV, UPDATE_PROTOCOL_MAJOR,
+    UPDATE_PROTOCOL_MINOR, UpdateContext, UpdateInputPaths, UpdatePublicKey, UpdateRuntimeStatus,
+    UpdateSignatures, UpdateSupportingEvidence, VerifiedUpdate, apply_update_package,
+    install_package_with_policy, recover_update, uninstall_package, update_runtime_status,
+    verify_update_with_evidence,
 };
 use rootlight_daemon_core::{
     ControlRequest, ControlResponse, ControlService, DaemonLifecycle, DaemonLimits,
@@ -83,9 +84,6 @@ const REPOSITORY_INDEX_CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_UPDATE_CONTEXT_BYTES: u64 = 64 * 1024;
 const MAX_UPDATE_KEY_FILE_BYTES: u64 = 256;
 const MAX_UPDATE_CHECKSUM_FILE_BYTES: u64 = 512;
-const UPDATE_CATALOG_SCHEMA: u32 = 3;
-const UPDATE_PROTOCOL_MAJOR: u32 = 1;
-const UPDATE_PROTOCOL_MINOR: u32 = 7;
 const INSTALL_VERSIONS_DIRECTORY: &str = "versions";
 const FIRST_SLICE_SOURCE_BEFORE: &str = "pub fn answer() -> u32 {\n    42\n}\n";
 const FIRST_SLICE_SOURCE_AFTER: &str = "pub fn answer() -> u32 {\n    43\n}\n";

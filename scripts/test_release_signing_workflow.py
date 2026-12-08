@@ -35,6 +35,12 @@ class ReleaseSigningWorkflowTests(unittest.TestCase):
         self.workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
         self.signing_job = workflow_job(self.workflow, "sign-update-metadata")
 
+    def test_release_metadata_uses_the_installed_update_policy_defaults(self) -> None:
+        prepare = workflow_job(self.workflow, "prepare")
+        self.assertIn("-- update-release-metadata", prepare)
+        for flag in ("--catalog-schema", "--protocol-major", "--protocol-minor"):
+            self.assertNotIn(flag, prepare)
+
     def test_signing_job_uses_only_the_protected_environment_secret(self) -> None:
         self.assertIn("    environment: release-signing\n", self.signing_job)
         self.assertEqual(
