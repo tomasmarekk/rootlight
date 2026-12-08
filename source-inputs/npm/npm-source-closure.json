@@ -2,13 +2,14 @@
   "archive_count": 284,
   "archive_paths": [
     "source-inputs/npm/archives/000ec49ac4651c68bd8a06a317da9869e7cd1cc37a3a3bfbe2f67e674381bb9c.tgz",
-    "source-inputs/npm/archives/001b3cbf1d1890c7b692002263056575d06eb0e18839e343b784df745ac37e3a.tgz",
     "source-inputs/npm/archives/010d3818587ca705ceb039d2d4209b9f8c8472421b284d66e3fadca06e96a6ba.tgz",
     "source-inputs/npm/archives/0280264227e0570a355b7019d089efbf6f03d96b0d28d57b72b9c8bb9c21ed84.tgz",
     "source-inputs/npm/archives/03fad9f6a5c360d0aaa98623ce86e1faf49799a8d622be4f766b7cfeb191aa88.tgz",
     "source-inputs/npm/archives/0421525ed4c64f0230ed9cc213db0e12177329a9308a4f31c9d9f766b32dafc6.tgz",
+    "source-inputs/npm/archives/04ebf59810cc2ce6c3032f7807d5c0642dd02e697ce8c9f0001ac80443e71672.tgz",
     "source-inputs/npm/archives/06b87f446259d5bb470127744ad84cfc76d17500f7947bf658368a89d7a9204f.tgz",
     "source-inputs/npm/archives/077736c195809fb0d44289444ab5c257640f605c7bf1f3d3a9d5e9b03ec170be.tgz",
+    "source-inputs/npm/archives/086d20db173076d501bb0225b8d7d01f96e05c6ee802b18f40d3618f1860e262.tgz",
     "source-inputs/npm/archives/08a5a3bcd5a7bb91adfdf85764d0498116a79498e4d79e2b20e82d8d50a0ad13.tgz",
     "source-inputs/npm/archives/097f29824926d008df13f9eae083552bddf26eedbb253192024df81813e136bb.tgz",
     "source-inputs/npm/archives/0a98a6fc2ae5ae133380e3d6007e6f1011e0bee09c35725e4d5c2df5c825521b.tgz",
@@ -44,10 +45,11 @@
     "source-inputs/npm/archives/27993fd7bc5b03d473e4edbb4d34d87de30af10bba552c33453c591dc414432f.tgz",
     "source-inputs/npm/archives/29102d1dab738b6bf5d4b1bcf04014b9d62c1e0455079ef3b1a3cf67a2b146cc.tgz",
     "source-inputs/npm/archives/2922078a0690ba31aa84840e69255fb376692119fc04088a145e2084cfa183b4.tgz",
-    "source-inputs/npm/archives/2a237ced7b97737843bc7ca228be1a7733945683204ca591f1346b4b0506166b.tgz",
+    "source-inputs/npm/archives/2ca41dbc1e51aed0ae6d0988d40fe19e0f8d176901c655d2f79955b7257c607c.tgz",
     "source-inputs/npm/archives/2ca62ad7a973402352b03a5a6751370376ba66f653909aecd44f3df9b04e5016.tgz",
     "source-inputs/npm/archives/2cd9f4d14c8e1db76ce18987cd7da34231d022f595c41770585bd295b8fa678d.tgz",
     "source-inputs/npm/archives/2da5ec6c5b3eef5a4f2d3359b15a1386dc9331b707b6647087ce64e3c1439315.tgz",
+    "source-inputs/npm/archives/2e0ed01a8300ce849c6e4e01729412786f8868d55b850efa38943d01211e7d44.tgz",
     "source-inputs/npm/archives/2eeaf5d8f0ca55f9bd5dd7baf9b1c945df7382003bac01a663783c20b042958f.tgz",
     "source-inputs/npm/archives/2f90723beaf14bbb9d5c5616530b920ceda159ff3260542b576bc49197719c33.tgz",
     "source-inputs/npm/archives/30f2d942cf7edd9a36dc662245be05f126c0452297d2944cb86cfea975ae30fc.tgz",
@@ -56,17 +58,16 @@
     "source-inputs/npm/archives/32ffb18d0b00e7947aadcd9cac8935005ad69d27ee5e1ad8b52aa9f9edbd7b44.tgz",
     "source-inputs/npm/archives/3396cd48ebc7177f5c155d5156150c9289000abbe8ad4a58cf1aec0e6d019a60.tgz",
     "source-inputs/npm/archives/33d1e36615c6285cea8e8da41ed1c220ad68ed8f8b05854459e6d3f07dcb9fa1.tgz",
+    "source-inputs/npm/archives/35340a18a328e7a2fcd0618f9cac8a88b46069ce6da04b3a06c9d0c8a133b70f.tgz",
     "source-inputs/npm/archives/3547dfe2eb469ecabd36ef1514205f21c0ad336e97c39cc0ff9dae443127bece.tgz",
     "source-inputs/npm/archives/38a171e88885336645fd93241424592940caa77bd2bdfd35e3fc2e30f8a92dad.tgz",
     "source-inputs/npm/archives/3bac56654b8e31e61cb05bf1fbaffcb5d6ba4eb6d37c3ab708c47ffaf80017c6.tgz",
     "source-inputs/npm/archives/3e8d0833b37fa5f0f9e69cec78b57a0869a710a2b251b8b3524b16bd00eee7af.tgz",
     "source-inputs/npm/archives/3eef0926493b4a8603a4e45415b752251394df1437c1680baf3f45302f983a41.tgz",
-    "source-inputs/npm/archives/3f970ead7ab0b554349cfb6af0329e31d13610011ee38a3eca60bba1805a8942.tgz",
     "source-inputs/npm/archives/3fe5d06519439782d6f296fb35bcef6ac8babd1196391e78ae9de26a905b80cf.tgz",
     "source-inputs/npm/archives/4045ccd200bba9a78ebd093c8818fd4e6e67db7568b548e04e8be0f0b81fdf71.tgz",
     "source-inputs/npm/archives/405712d30991a9f041739b038ecdd59aae4e8f92f1a4c59028b13b07cf360e17.tgz",
     "source-inputs/npm/archives/407f24fe54263cd895f8965736d86ee5e6b9a829aab4b82076d50ba159da00f4.tgz",
-    "source-inputs/npm/archives/411757a2ba5984012727a7fe9f48545fbefc47632576ed3b543356f08b9f49a2.tgz",
     "source-inputs/npm/archives/41d28777f840088fe7728d9eff069b4065c8c1bbc23ed7f713c5489751cdca90.tgz",
     "source-inputs/npm/archives/44503230c89fa3b2fa2f4a7e604a525e009fd29750cdd1aff92b6ea1aa7abca8.tgz",
     "source-inputs/npm/archives/44e44264da728cf6fd36c1945446a707d832986d48715925f6bbe0955d0d300b.tgz",
@@ -83,6 +84,7 @@
     "source-inputs/npm/archives/5259c6592f6e90949c7f3bd6306c5f918c6ddfab902dae1e737f8a31f74e97b0.tgz",
     "source-inputs/npm/archives/52b40634e05fdbd9cc15494bdd4b93349904467ea7a9d05195ea3afbdd871f19.tgz",
     "source-inputs/npm/archives/534fabf1062b3431e6bbd80eecb56ca436d369709a6ac86889f06e95036f4f65.tgz",
+    "source-inputs/npm/archives/537233a3764605a3910af075f1a5aaa9d2921f49e97a905faf23e1092facf0b3.tgz",
     "source-inputs/npm/archives/53ee7a8a0dfa7afd005fa034e77b94c755cfa548bc2a3979a4374f5387ff0af6.tgz",
     "source-inputs/npm/archives/5424b29dcbe39788d6b102bca58d5da80a26283ba19d4daedf2c372a8d6432bc.tgz",
     "source-inputs/npm/archives/548e504f6abddf48e9622d1b09ce15d218c86426b72504f77c62d8bc9c05a651.tgz",
@@ -91,7 +93,6 @@
     "source-inputs/npm/archives/557b29302b489837db43e707afccab59ec9a18f7856e7a0b4490b229fd5a2156.tgz",
     "source-inputs/npm/archives/560fe253be8d0e8d35aeb2c2635281ebbcce8c29f03e2902edd5585ed06e8231.tgz",
     "source-inputs/npm/archives/561982a77bc7cd811d165e9792a257e984a64cbeb527f881747f30b2f08399a5.tgz",
-    "source-inputs/npm/archives/573f88cab939f52df84c057b5a3914f83b8e31204dbe55e219d591ed5576520f.tgz",
     "source-inputs/npm/archives/58646b8a59d29705f0c93eca680f5df02af17ff723c24b90a67d568c916620d4.tgz",
     "source-inputs/npm/archives/58e91972fa4b4a3d89298c0c4e54f55e0176a7037ab936514d75804c483322e8.tgz",
     "source-inputs/npm/archives/5aff3c59692b6a642b65b6a0e6f30a087a81f337e9b800d335f07f69b5fdb845.tgz",
@@ -100,39 +101,40 @@
     "source-inputs/npm/archives/5fb076de103c316e2b7d0eccaab93da64032af2e44af373183f8d18dc44adbf1.tgz",
     "source-inputs/npm/archives/606bf7532831691d44dc98da8a4ea9967f48131db11ef3469e230ec4ca485af0.tgz",
     "source-inputs/npm/archives/606efe4ff6b0eb64141ee2c50270d663e6631dbb6b32a158162bd77f7abb017f.tgz",
+    "source-inputs/npm/archives/621792e1955a259aa557b4e71deae89ea54013845aaf5b02b08e541fc505acee.tgz",
     "source-inputs/npm/archives/637d82a3c0422afad03ff377c63c33a7071d9e0d308eb4c5a8bede150164f5fc.tgz",
     "source-inputs/npm/archives/63b97e3d137e47b61ab3398c5b4393d51f8c895643c12078931405d91b4de2cc.tgz",
     "source-inputs/npm/archives/6427b469e012969e5fed47c32ff0e4d369d2794155490b4ca02f1b7a06258cc0.tgz",
     "source-inputs/npm/archives/656527738a01e7a86631008c2e5714c474dc24a96401ec63a83b3f3066e12028.tgz",
     "source-inputs/npm/archives/6635f55af076fd08e210e155d12013274a098fa9e169a0aef14cb4638909a61b.tgz",
     "source-inputs/npm/archives/667a4f557d3454b4dffceeaca4107b998ece1d1c62485b4605b749ffc1d70c9b.tgz",
-    "source-inputs/npm/archives/66c939efcc44b9348357e8d73f64a3a78b8a6d44bb3b811c03793df1a307be47.tgz",
     "source-inputs/npm/archives/67300411953e041381a86d031ad1928f17326ee47c8417b870a11daa7e3a2e47.tgz",
     "source-inputs/npm/archives/68c362525bfa6bb05b768bab2c4cda6c85754bc1491ac4ede4a337fe8f3b2a74.tgz",
-    "source-inputs/npm/archives/69f2995836af54e7da2f3e19a21ab3467975477309a886abf4a1d138b404994b.tgz",
     "source-inputs/npm/archives/6aade581bf027ed9da06c03b2ec36c3b55ce86792f18e92dd3804fefc43eb337.tgz",
-    "source-inputs/npm/archives/6b582be69e0d186a0857f201d2a3fde092de29882c815da88bc3d720f874ac0d.tgz",
     "source-inputs/npm/archives/6c5170ee9a7342d1d3ca4ca17e0d85d92bc1628908bf989513ec084af2138221.tgz",
     "source-inputs/npm/archives/6cdd3f94fa7182bb606bd728c4a58f6c5ca41473d20b7ad9b3bfdd270580873c.tgz",
     "source-inputs/npm/archives/6d985ecd5b48c6e29abd1e1af542632bda8b897ac24e7d2e4080cffb1103b7cd.tgz",
     "source-inputs/npm/archives/6f0cd18441903ac429bdaafa702d6d7aa57e85b5d9cf669e382a597312f1e5ea.tgz",
     "source-inputs/npm/archives/6f2cf8cc128928a450abbdd47171ccb3d7e8431159bf3f7b6e2ab8e4d80ec5d0.tgz",
     "source-inputs/npm/archives/6f6073f962dd52fe880aea002c40a9a7b6b11063829e1349dc94c10c1107c297.tgz",
+    "source-inputs/npm/archives/6fa6361188b8b6de46baf026974037107e1d74e7b348d735fb8b75d0d68b60e7.tgz",
     "source-inputs/npm/archives/6fdf6fa0427c999229066c4e057b8069842595ea2eb9bb7fc2d5d71352f8096d.tgz",
     "source-inputs/npm/archives/70b8eabed4d0c41f84ad0c9d43f70e6180f19c9555e06fbc53e741b8e25acfb0.tgz",
+    "source-inputs/npm/archives/71192870e638c79b99085c93b7916ce70a6cc9293ad1c0bd93f8899a14c9e042.tgz",
     "source-inputs/npm/archives/719714ea585dd083d74aea75a14a43ebf48e97ab5f9cd5555a96da009f486d14.tgz",
     "source-inputs/npm/archives/722d236daa3924dd0e07cbd6605867a89fabc45984c2da1d8654327767ffb683.tgz",
     "source-inputs/npm/archives/72690a7e810df1fec58b7f0b148125b9fcd93e3776926745dcdedf3a186d4b9e.tgz",
     "source-inputs/npm/archives/76ca6aee25baad7357cb50bfbd05c78908dc6196044586e43c5dc3db3f45e3ab.tgz",
     "source-inputs/npm/archives/7a49a238b50bb55246f56253de3619496826a329adc7f0418d87531e1f1d7dde.tgz",
-    "source-inputs/npm/archives/7a4b40fbfacc7a8edf1b1a816d5f7eedece202a5cced8a0d00b14a7b4bdbd076.tgz",
     "source-inputs/npm/archives/7a8efe1e61f7699df75e53a063f0c7637485f222260bcf966616eb7fd95cda31.tgz",
     "source-inputs/npm/archives/7b09c49ed17c7dc463981c812b683c06775b6877f6b4da7948dc6f121b090d3e.tgz",
     "source-inputs/npm/archives/7c17c984e0799d4c3b45701887c97b8a79ea24a4effd9f53ff619355ae1d6597.tgz",
+    "source-inputs/npm/archives/7d3db00626809d839ebad110012a628aa81750a34ddddc0a04db3a6b141ef8e5.tgz",
     "source-inputs/npm/archives/7e3134f4c1f04e9b5802b89051e5383e9f4048f1852b82ad10841e687c3609bd.tgz",
     "source-inputs/npm/archives/7e8339d3880aa72de15d449cb7d9c49f60382375eb0b09d0ca5b4ca86f3656cd.tgz",
     "source-inputs/npm/archives/7ef27fdfe104c9f2501b11370d7f18d820211d97b88baa485aba5c8906d24a65.tgz",
     "source-inputs/npm/archives/7f1f904879825b70e53846e7163ae143b789961920a2a13f112b51678ef4f9d1.tgz",
+    "source-inputs/npm/archives/81cb93d323172555ea22b13364577fbe63f5065ac1ca15bda8d5dd6c72a3a693.tgz",
     "source-inputs/npm/archives/82e91c659435bcdb4942bd8fa3be1f165eaf014c7de796e62342fbe5dfb87d2e.tgz",
     "source-inputs/npm/archives/83243bff08c114d11898ffeedf4f5d95b70edd3ea04412796d19b6127e83831d.tgz",
     "source-inputs/npm/archives/83a895b4919009424fe53c0f51ad3fb45fe324534b0c481ab78374e36ed7a6ad.tgz",
@@ -141,28 +143,29 @@
     "source-inputs/npm/archives/885b72dfbc9ddc90b8333e19eceede47c1718cb781681273fc71124e4a3c3a18.tgz",
     "source-inputs/npm/archives/89881588aa2a7824f9cd17c195053f8dedc5ce7ce59ed47d46295c9ff31ca475.tgz",
     "source-inputs/npm/archives/89c46d8d2560302d9035926109fe21f8b7efb26f1188a51cdc8f1c8d633cd29b.tgz",
-    "source-inputs/npm/archives/8c16b491dfbe406d8ebc57daaa070cc9ad799b315fbe27075dff4b378576608b.tgz",
     "source-inputs/npm/archives/8c5420eae26a5d6e86d8a6185a02437d01370202cbb297ecc2efeaecfcf07b90.tgz",
     "source-inputs/npm/archives/8c67bf8a527871411db5becc667a814148744eb9bcb6ab66e0d0095b6f82a231.tgz",
     "source-inputs/npm/archives/8c9754c675cca24e5afbb310f40594ef4086e18a9b4ee2661c48f63f71c20a54.tgz",
     "source-inputs/npm/archives/8cebc2fc5b79097fbf26c75a2fa1fa659af426b706c75025f1858e31acac8352.tgz",
     "source-inputs/npm/archives/8e9609d0af243837627bd82060669e3554757abb7feb6f6bb1324f354340ba78.tgz",
     "source-inputs/npm/archives/90c62455b83722746ebe8e7d0f66ed855887f36b83ae3f912fb7c1c05f9ba445.tgz",
+    "source-inputs/npm/archives/91f90173b47dde0dbe95641b79dd75330a9ba830baf135fcf962fa5e8b7331e6.tgz",
     "source-inputs/npm/archives/951b4c6fb0613c68b391ba6b1ce9824f82c526b8c54a04ec5ea5d27e24ffb8a1.tgz",
     "source-inputs/npm/archives/95934bf610f85e570bc2711c81c66c51ee85b3d36531618573bfd7effd79b828.tgz",
-    "source-inputs/npm/archives/9599dfdcee9abe9d1e1209f85d4304d963d6b5c5d39378043460e5847ed3306c.tgz",
     "source-inputs/npm/archives/9700cb765c17785aea6eb010da72dbfc5e3285080b5ab706024920bc28795d55.tgz",
     "source-inputs/npm/archives/974007b5d563c5b7e7a695b47c248d2244666a57e0d09db030dad1d1d02675c5.tgz",
     "source-inputs/npm/archives/98048b77ecadcb357f144f5416d7718ee8869a45eef3b3ca2f1cf7b2d1b8208b.tgz",
     "source-inputs/npm/archives/98b8444b0c288fef58a0cfb27686fbc05268b8a1a995714cfaa8eacfc111c7ea.tgz",
     "source-inputs/npm/archives/999ffef6291700f24a6160a06a1c89f745a780918925df770070e9631d39fb2f.tgz",
+    "source-inputs/npm/archives/9a274946e115dcecfca29e57b66fc5e8a279b0e58aa2d77bb5bbd5267a4fc12c.tgz",
     "source-inputs/npm/archives/9a72db500d4e541d52c14b408c3a0f335576b08ab0d82cf14ab80655a8523203.tgz",
-    "source-inputs/npm/archives/9ad4e9287104d1c1d381062005f5ed079481b4c043bae3a28934b33fbc442868.tgz",
+    "source-inputs/npm/archives/9ba8d167f9a0505f9a2bcacf2a0f68b691817a1ec619c592e0e522e770b3857c.tgz",
     "source-inputs/npm/archives/9bb398b24e03cdf7c1491ce2019ffc567c6ce0b005f408e9299f9edbb1be31b3.tgz",
     "source-inputs/npm/archives/9c4595c385128bb7dd0767a0bdbed7a32e9d8cc6bded1d2557bb1f51d2d2ee6e.tgz",
     "source-inputs/npm/archives/9c5a37000f1ecf5b3ad23434a4b468c71d78f4316704f81459bc790b2f2c2d96.tgz",
     "source-inputs/npm/archives/9d69fd35c90d16aa78c173a0f20f33139f5bac83d308a0cb74ac5608798aeac2.tgz",
     "source-inputs/npm/archives/9d7c403cfeb895988e6524b4a01f818fab0e669e38d8ebec63c9cb84ec474cd8.tgz",
+    "source-inputs/npm/archives/9e213ccc35b52a62154ff99237321d4ae806a5056832c5da6bd6880fc9126183.tgz",
     "source-inputs/npm/archives/9eadcc9480d55d88d2086e98da7c3a8f244e0c21ad5c3ae1908f048e3c8f03a2.tgz",
     "source-inputs/npm/archives/9ee02aa70bce86f782e6427fa4b8bbd4204e6916634f8c1b2c37aef255d0842c.tgz",
     "source-inputs/npm/archives/a054aabe0ef92849ccfbe20a3f92f67447c54f8f79c0057eb7c0a94e714b9b00.tgz",
@@ -182,7 +185,6 @@
     "source-inputs/npm/archives/a9916eec4f9d9b74b1b51bfa8af0a500287595d73057bd79ce253a38a22179ca.tgz",
     "source-inputs/npm/archives/aade2de68054de22720183157f5d2bd14db6cb6df7b109cc725d067725323634.tgz",
     "source-inputs/npm/archives/ab90d2f951b10f4922f1a5b0a55faf77e48eac6d8f4a6446d60879795e7fb3b6.tgz",
-    "source-inputs/npm/archives/ac04d03d56dd1a715d80bd414542df6ce9ae95e14b774d15675450247e0d96ae.tgz",
     "source-inputs/npm/archives/acc469d04f72e496b44767664d887c9e8da26599457f6cf66b31c11342593475.tgz",
     "source-inputs/npm/archives/ae5e094eafa52949e9dd49c17338ba045b41da8c0647725fd64f962df2d7d7ea.tgz",
     "source-inputs/npm/archives/afe422ed8828ee37fc691b0a8276038e968bb058e12e7c3337d7c4a665f09ef1.tgz",
@@ -201,6 +203,7 @@
     "source-inputs/npm/archives/bb2eb4cd9d8b31dbceadb28339e332dcb4ed93048e78047ee3bd0ab407d7ad07.tgz",
     "source-inputs/npm/archives/bf5d7ced6d856d96b10471784340b7f4fc665c269fb78616f742f63c8501430a.tgz",
     "source-inputs/npm/archives/bff2768441a1dcf9c7db54e42fc19aa7d04f5cc21c961ae892e7ff1b48e5a28e.tgz",
+    "source-inputs/npm/archives/c01c954249f1b09b05aef585c282c1b6285de84fd7f77533ff611259c21a9beb.tgz",
     "source-inputs/npm/archives/c02c221e97cb9c656c805ca37c5700b1b31ee056f2b6445a70b8b60a92f77ac7.tgz",
     "source-inputs/npm/archives/c031722b962ec9c5fa040290437def2ff69a0fc58e9a2f91a984b23265211776.tgz",
     "source-inputs/npm/archives/c11f472dbb89a47a242029dc2aa5ada8515a74cb8fa4d871094d98ed38a67101.tgz",
@@ -217,8 +220,8 @@
     "source-inputs/npm/archives/cf0f2558dd2e21d9585645f16d81e883f5f315f8248d7d7062ab21877ac4070b.tgz",
     "source-inputs/npm/archives/d00ef92bc638db0d1d513e6d87c47dc8a0c64d1a281ba7d7837e5b78093e72c1.tgz",
     "source-inputs/npm/archives/d1b9dfef2280c5d5b4abbeac0f7435388c565974616708e684471adb3951f2f0.tgz",
+    "source-inputs/npm/archives/d2acc893651294c2c98dd8d71e66e56dbdd401265be07a705a20e71017f843b7.tgz",
     "source-inputs/npm/archives/d2c8e3cc2e58321859c4af4caf293041bbd02f04765b62df063ea12220f264f8.tgz",
-    "source-inputs/npm/archives/d304925fd201c21f630df3dab22a41b1588a84062647a2af298727983cc292fb.tgz",
     "source-inputs/npm/archives/d5c2d5f377dc118552a6e918fc408ed3e0b37f6f7f1a5102164bd77e28574ef5.tgz",
     "source-inputs/npm/archives/d5f9be10c3dc2855c09aed6ed3d839301cd4b78f7f5996d7edfef2c24322f300.tgz",
     "source-inputs/npm/archives/d61c1f7d4250623cd7fcb687290c43168bfc6e13485c0e4e4dd3e415b07ed90b.tgz",
@@ -241,18 +244,15 @@
     "source-inputs/npm/archives/e20a60e92ef1769b706afbde5fb2836369077415c2b83f909b44a4a4dda45431.tgz",
     "source-inputs/npm/archives/e2f5d2ef8e769aeff5548751db13e4f30362e1ad1090cc128ade9462f8cb65e3.tgz",
     "source-inputs/npm/archives/e2f795c7b6c17bf74472b0f9ff64b0aa4ebcbbdb79fb0e6feacf393c5ebb4bdc.tgz",
-    "source-inputs/npm/archives/e39ff3a91c4bacd65aece5625f3ae2ce49f2f35b07fe2d9e300e70270a1e2f77.tgz",
     "source-inputs/npm/archives/e41974d662ab2846c7d4aa9b66e05ce95a5b997e36f4226b6a119202af8aeda2.tgz",
     "source-inputs/npm/archives/e44ad45f4e2d5da9fc38809768cf23b632b3c96622c8398e80378ee10c63bef6.tgz",
     "source-inputs/npm/archives/e59a236538be85bfdc2e762e312b3526efa284541ce0f875a18a27c7ef4f4562.tgz",
-    "source-inputs/npm/archives/e5bd040aa5a2025fb476203e30188f5ddbd631390b4393673af4412c7fb33ec1.tgz",
     "source-inputs/npm/archives/e5c3e0ea92c6d94d74e080fef4808dcad6869d9295f96a5c41a082100da1e3ee.tgz",
     "source-inputs/npm/archives/e82e3ec022a8c15491a2728d1c0fa50af33a5eb5f3078d8f534f0e1010b984cf.tgz",
     "source-inputs/npm/archives/e8b1c750cb5a5480b75b368541fdefda7dfda0bd2ccafe554b4e48f6324c8e02.tgz",
     "source-inputs/npm/archives/e9716b98ea2d43c1e16a3a8a54d24fb40b18d95b0246571020a3b9049f8837f6.tgz",
     "source-inputs/npm/archives/eaa88cdb2bb487257123313615ea7b69462c5ef8eed5ca5c8d08ea3c09195d8a.tgz",
     "source-inputs/npm/archives/ead74f681a5c07c9c324fe2b62b82a26143f8097b0a1b3bd368f1a7f8ebee0f6.tgz",
-    "source-inputs/npm/archives/eb08d5ba930ec739df8ad98b5834b16f0c571b15f32b43bed0d7ee0c7f6ae9e5.tgz",
     "source-inputs/npm/archives/ec142c7bc942b358276e1ab857731a1c105a3946b2b80e54cea845600984efb8.tgz",
     "source-inputs/npm/archives/ec3dfa42c42c037dc5f10e6d8f0b375a3961be180398bfcc03748ff9ca0bbc1a.tgz",
     "source-inputs/npm/archives/ec4de4b41ad2a8c76a1b71f3e5f2831b7f51d45b7d12917c9b111105c4d671ae.tgz",
@@ -261,6 +261,8 @@
     "source-inputs/npm/archives/ecfdc0f17bdcdb2d20381f4044fba6e4b7b2b4ffd4e09c87dfcf25a48d0a5644.tgz",
     "source-inputs/npm/archives/edd84de219e1902ee2822d6a8acb04bf41c5b0f63d5efd4d60e14a262cc7df49.tgz",
     "source-inputs/npm/archives/efacea37cad6e2ad6946796c55953f1e5803935d02d1295622f3455f1bc442f0.tgz",
+    "source-inputs/npm/archives/efc46cc78fc97a3b7f9986b75433c862f59d50ffc924849740c10c005b159c9f.tgz",
+    "source-inputs/npm/archives/f08283f131659190e6841a7d1c318d1b857c0113e7d40beacd0386031fb3e303.tgz",
     "source-inputs/npm/archives/f0dcc6df5e137f093bb756021e6874f75fd99b3cef6a352313531d340f5afdf3.tgz",
     "source-inputs/npm/archives/f1b4eee8634b34afeda5f2b095cf6361fc7bd15d9cf2ae8894689ce290d06da1.tgz",
     "source-inputs/npm/archives/f1cf2ee2c8d17fa40c015ac1e0f0e797b1e4fdc70844bffa775f8808ae89c8c1.tgz",
@@ -270,9 +272,7 @@
     "source-inputs/npm/archives/f43e5363048a8e11cd033e8cee73a927a04364da38b95eba69a2db99cefb5466.tgz",
     "source-inputs/npm/archives/f48cc9e94567610d1a8f71840b129c586f671187fe854bec435656c249b1812c.tgz",
     "source-inputs/npm/archives/f4abd4ccdd3dc378f6a6d3275ec7c8f0d4c96744fbf9005d7f63722f26e0e893.tgz",
-    "source-inputs/npm/archives/f55c9ca9857650799acac622b6d591d7362afa29e5f6e029faa909977f035b45.tgz",
     "source-inputs/npm/archives/f5f65da42f3338c7c7e2f593d1a9b3df8848c48d45a1d264d2917efa4cf53364.tgz",
-    "source-inputs/npm/archives/f64cbfe228ed25df8e3f17fd35206efd304fed56ea6b1e715d2ef5025e25cfcc.tgz",
     "source-inputs/npm/archives/f6f4b357ef98542464f68b5393db79743a9299ce48a3c8adf7056c385346324b.tgz",
     "source-inputs/npm/archives/f761ac08b454404b1d5e8d11c4dee2d493ee68667c73cf332d64bd3b4005747e.tgz",
     "source-inputs/npm/archives/f77f56e5c6b970e0d88ff5968c60112fdffbd3d1e06b5625eb327a3e51bfcdee.tgz",
@@ -293,15 +293,11 @@
   "input_files": [
     {
       "path": "apps/rootlight-web/frontend/package-lock.json",
-      "sha256": "4e0b9a30f9b96ea81f816fc034bcd4ca5f6ce1bc91f3df714bd74d3b29a087fb"
+      "sha256": "7c92fcaf42348dd7869ccd18ab8fc47fc92c83d20d8ff9fa82ce1919396e1108"
     },
     {
       "path": "source-inputs/npm/archives/000ec49ac4651c68bd8a06a317da9869e7cd1cc37a3a3bfbe2f67e674381bb9c.tgz",
       "sha256": "7774adde8013a91e5502d550f071ab61b1077ce5cc3c4933fb853bba55a02280"
-    },
-    {
-      "path": "source-inputs/npm/archives/001b3cbf1d1890c7b692002263056575d06eb0e18839e343b784df745ac37e3a.tgz",
-      "sha256": "60521dc21e20dc98bd52439b91381108d2cf4ffe5cfecb37ba97f47d596e98bd"
     },
     {
       "path": "source-inputs/npm/archives/010d3818587ca705ceb039d2d4209b9f8c8472421b284d66e3fadca06e96a6ba.tgz",
@@ -320,12 +316,20 @@
       "sha256": "ef8448ec78f20b692f04fa6d01f39b5ab34c66404bea3429f5a39c6c9e0be8b4"
     },
     {
+      "path": "source-inputs/npm/archives/04ebf59810cc2ce6c3032f7807d5c0642dd02e697ce8c9f0001ac80443e71672.tgz",
+      "sha256": "68c8dd0be63a255397adcd9648b1aec04cf4f4ccfa042541c15e721c85c65534"
+    },
+    {
       "path": "source-inputs/npm/archives/06b87f446259d5bb470127744ad84cfc76d17500f7947bf658368a89d7a9204f.tgz",
       "sha256": "30ccadbcd6a91d05f76c1466510d90ae159ce763962d9577b99989f718c1e5c5"
     },
     {
       "path": "source-inputs/npm/archives/077736c195809fb0d44289444ab5c257640f605c7bf1f3d3a9d5e9b03ec170be.tgz",
       "sha256": "fd485dfd57082c4ef864dd867fa87fd8e1a9b5d58ee85c2b76e28e42c8f3e1d3"
+    },
+    {
+      "path": "source-inputs/npm/archives/086d20db173076d501bb0225b8d7d01f96e05c6ee802b18f40d3618f1860e262.tgz",
+      "sha256": "c2d763f710bc1446fd7acd7a9ce9790cad6c1db93f420c6ed8fe698f957f1688"
     },
     {
       "path": "source-inputs/npm/archives/08a5a3bcd5a7bb91adfdf85764d0498116a79498e4d79e2b20e82d8d50a0ad13.tgz",
@@ -468,8 +472,8 @@
       "sha256": "f16acafd1634624e60c24a5538004c4e168c82607f10dbe28395e9df3e7d5e4a"
     },
     {
-      "path": "source-inputs/npm/archives/2a237ced7b97737843bc7ca228be1a7733945683204ca591f1346b4b0506166b.tgz",
-      "sha256": "84d85153a0f3f527f8861f839ef6caaf82f6f3064982dad077f6871d48a0547a"
+      "path": "source-inputs/npm/archives/2ca41dbc1e51aed0ae6d0988d40fe19e0f8d176901c655d2f79955b7257c607c.tgz",
+      "sha256": "7c577191f1fc26762b01baadad7d172ba6d7c577c8928fff9c737467b7acc24f"
     },
     {
       "path": "source-inputs/npm/archives/2ca62ad7a973402352b03a5a6751370376ba66f653909aecd44f3df9b04e5016.tgz",
@@ -482,6 +486,10 @@
     {
       "path": "source-inputs/npm/archives/2da5ec6c5b3eef5a4f2d3359b15a1386dc9331b707b6647087ce64e3c1439315.tgz",
       "sha256": "929beb93dafed9e676e55f07919839643231679384020a5ef9c2d02022a5dd80"
+    },
+    {
+      "path": "source-inputs/npm/archives/2e0ed01a8300ce849c6e4e01729412786f8868d55b850efa38943d01211e7d44.tgz",
+      "sha256": "4d873e1a86ba10acbf7e9195c02d4894db813583b90a54e2435f6ee8308572e8"
     },
     {
       "path": "source-inputs/npm/archives/2eeaf5d8f0ca55f9bd5dd7baf9b1c945df7382003bac01a663783c20b042958f.tgz",
@@ -516,6 +524,10 @@
       "sha256": "b5cb22e604ad47f511e96b7aa57910995994f3e48744fbc507018da9efae0f12"
     },
     {
+      "path": "source-inputs/npm/archives/35340a18a328e7a2fcd0618f9cac8a88b46069ce6da04b3a06c9d0c8a133b70f.tgz",
+      "sha256": "5ae134779aa22c2c04b691d361bc1f3c004c354e81c7ee166ea1c6e848eedc4f"
+    },
+    {
       "path": "source-inputs/npm/archives/3547dfe2eb469ecabd36ef1514205f21c0ad336e97c39cc0ff9dae443127bece.tgz",
       "sha256": "2dbcfbf6e26a7a5abcee139ee225e16eee38e962f6a2348a73351b85be3f0a90"
     },
@@ -536,10 +548,6 @@
       "sha256": "d40cebf4cdc8685dc7d4dad80e9da37e37d40a182d23232a9468062a46304258"
     },
     {
-      "path": "source-inputs/npm/archives/3f970ead7ab0b554349cfb6af0329e31d13610011ee38a3eca60bba1805a8942.tgz",
-      "sha256": "14da3fe15e00fe1aaeb5e229ca92378cb2229deb95fac3a9f6e4d4dfa6bdeec6"
-    },
-    {
       "path": "source-inputs/npm/archives/3fe5d06519439782d6f296fb35bcef6ac8babd1196391e78ae9de26a905b80cf.tgz",
       "sha256": "1d8f1edc5d3ed985ea71dfce73b28af075995b3a292fe0f63f813e57cccd8e20"
     },
@@ -554,10 +562,6 @@
     {
       "path": "source-inputs/npm/archives/407f24fe54263cd895f8965736d86ee5e6b9a829aab4b82076d50ba159da00f4.tgz",
       "sha256": "e6a9945573ad1d6a1d7668fc7ca19d4431019bd06cdba47329aaa2a038a74089"
-    },
-    {
-      "path": "source-inputs/npm/archives/411757a2ba5984012727a7fe9f48545fbefc47632576ed3b543356f08b9f49a2.tgz",
-      "sha256": "b162ae34a55e3796b493344a1976eed7093164903ca2aadd1db3b46a1d3a5ecd"
     },
     {
       "path": "source-inputs/npm/archives/41d28777f840088fe7728d9eff069b4065c8c1bbc23ed7f713c5489751cdca90.tgz",
@@ -624,6 +628,10 @@
       "sha256": "ef659501577ff45b9468b3ad21adbefb38dd835663f44881083b7567d77a4c3d"
     },
     {
+      "path": "source-inputs/npm/archives/537233a3764605a3910af075f1a5aaa9d2921f49e97a905faf23e1092facf0b3.tgz",
+      "sha256": "2ba4a3a40b8ed0839f5d1c4b067392de949f2d6f387d47b71605b2d20d725c45"
+    },
+    {
       "path": "source-inputs/npm/archives/53ee7a8a0dfa7afd005fa034e77b94c755cfa548bc2a3979a4374f5387ff0af6.tgz",
       "sha256": "bb4b50306b8b0f048475efddae11810e245937dca8ae85498ab4a171697bbf3c"
     },
@@ -654,10 +662,6 @@
     {
       "path": "source-inputs/npm/archives/561982a77bc7cd811d165e9792a257e984a64cbeb527f881747f30b2f08399a5.tgz",
       "sha256": "55c455ad612da798dd68776e51c51cd0d520457c0ac024203a2728f53fdd919f"
-    },
-    {
-      "path": "source-inputs/npm/archives/573f88cab939f52df84c057b5a3914f83b8e31204dbe55e219d591ed5576520f.tgz",
-      "sha256": "3617e223fd84182b2375f356787d9d641def4bec5aaf3bc0b32ae6c856e04268"
     },
     {
       "path": "source-inputs/npm/archives/58646b8a59d29705f0c93eca680f5df02af17ff723c24b90a67d568c916620d4.tgz",
@@ -692,6 +696,10 @@
       "sha256": "cdb1b980964665438e90dd184d7cfbe2c1544a73b6cc949c92c2592cb8791744"
     },
     {
+      "path": "source-inputs/npm/archives/621792e1955a259aa557b4e71deae89ea54013845aaf5b02b08e541fc505acee.tgz",
+      "sha256": "4dc2e21a100b9b82b75b1223b09808402c9b526fe2cf4c132e9f1fbe89305653"
+    },
+    {
       "path": "source-inputs/npm/archives/637d82a3c0422afad03ff377c63c33a7071d9e0d308eb4c5a8bede150164f5fc.tgz",
       "sha256": "e32d8ff2cc0455c5210f92f0844d2cb6e1d61b83ee17d7b328fe410f9021e4cd"
     },
@@ -716,10 +724,6 @@
       "sha256": "a7a05bef1ca0004694cee31438c8b16431896add18e3da805031a12268cb072a"
     },
     {
-      "path": "source-inputs/npm/archives/66c939efcc44b9348357e8d73f64a3a78b8a6d44bb3b811c03793df1a307be47.tgz",
-      "sha256": "ff56ac38c26f009895e298a34126c6477d8a5e0338ad67e0b492ea7e22ba0301"
-    },
-    {
       "path": "source-inputs/npm/archives/67300411953e041381a86d031ad1928f17326ee47c8417b870a11daa7e3a2e47.tgz",
       "sha256": "c7f6d235d2475702c90f9c0d9d7d378092f51a57a731a3313d593fa51d632580"
     },
@@ -728,16 +732,8 @@
       "sha256": "a7cc59b071f40782b660352e57da68863510c842d93c0f42efe40c1394658cd2"
     },
     {
-      "path": "source-inputs/npm/archives/69f2995836af54e7da2f3e19a21ab3467975477309a886abf4a1d138b404994b.tgz",
-      "sha256": "1acdff0749e51e28aa8c94e08a65b229cb53fe08ddda486f36fa7e43aeb448da"
-    },
-    {
       "path": "source-inputs/npm/archives/6aade581bf027ed9da06c03b2ec36c3b55ce86792f18e92dd3804fefc43eb337.tgz",
       "sha256": "d2f668f77953509d0079ef05617ac9f5b5f64ed194f8b05872ad12ba06ec9963"
-    },
-    {
-      "path": "source-inputs/npm/archives/6b582be69e0d186a0857f201d2a3fde092de29882c815da88bc3d720f874ac0d.tgz",
-      "sha256": "4e371b71e3d5081fa0052356d5c1904e7a60e049864c26f0724cfd32dc303849"
     },
     {
       "path": "source-inputs/npm/archives/6c5170ee9a7342d1d3ca4ca17e0d85d92bc1628908bf989513ec084af2138221.tgz",
@@ -764,12 +760,20 @@
       "sha256": "418c99189a7b46265f08ae064f6ac2b29da551ef2d243510c8848e1cea659e68"
     },
     {
+      "path": "source-inputs/npm/archives/6fa6361188b8b6de46baf026974037107e1d74e7b348d735fb8b75d0d68b60e7.tgz",
+      "sha256": "113c998ca647657bc1989ef7e50084a574981ebb3e7b57c5a57c6c5d32ba2118"
+    },
+    {
       "path": "source-inputs/npm/archives/6fdf6fa0427c999229066c4e057b8069842595ea2eb9bb7fc2d5d71352f8096d.tgz",
       "sha256": "10b57fb1cb37d110309dd64e22a154bf26bd98526cc1ea5307b2f2478cbdddf5"
     },
     {
       "path": "source-inputs/npm/archives/70b8eabed4d0c41f84ad0c9d43f70e6180f19c9555e06fbc53e741b8e25acfb0.tgz",
       "sha256": "c44b3fea7bcae8a4ce328b457da171e8debf553cbeb6a049817975b8e050e3a1"
+    },
+    {
+      "path": "source-inputs/npm/archives/71192870e638c79b99085c93b7916ce70a6cc9293ad1c0bd93f8899a14c9e042.tgz",
+      "sha256": "a9ecdea68ecce7c086b2a5a1ec51062a79103a2e167809fe0260ec67a99db336"
     },
     {
       "path": "source-inputs/npm/archives/719714ea585dd083d74aea75a14a43ebf48e97ab5f9cd5555a96da009f486d14.tgz",
@@ -792,10 +796,6 @@
       "sha256": "50b22954f78c880d1de67c861725d430560a08f2c8c20ad13b65d4ab18dd6cbb"
     },
     {
-      "path": "source-inputs/npm/archives/7a4b40fbfacc7a8edf1b1a816d5f7eedece202a5cced8a0d00b14a7b4bdbd076.tgz",
-      "sha256": "18c402a07284684a098becb29e4ca95c9bc67ebc161c0d8acce477c02bc21207"
-    },
-    {
       "path": "source-inputs/npm/archives/7a8efe1e61f7699df75e53a063f0c7637485f222260bcf966616eb7fd95cda31.tgz",
       "sha256": "cbf042980f79918d07c46817fe18ed0db6a8e55893dd7347b7cad71e3e5f65a7"
     },
@@ -806,6 +806,10 @@
     {
       "path": "source-inputs/npm/archives/7c17c984e0799d4c3b45701887c97b8a79ea24a4effd9f53ff619355ae1d6597.tgz",
       "sha256": "cf16861f356fd766361ba4d85d5462b6320e0e59f05cb55c762d8f5dff83e234"
+    },
+    {
+      "path": "source-inputs/npm/archives/7d3db00626809d839ebad110012a628aa81750a34ddddc0a04db3a6b141ef8e5.tgz",
+      "sha256": "251fe04c870d24bf682c7918416df65d70a6ddc5a5bb30339b6648a9c3ee1c81"
     },
     {
       "path": "source-inputs/npm/archives/7e3134f4c1f04e9b5802b89051e5383e9f4048f1852b82ad10841e687c3609bd.tgz",
@@ -822,6 +826,10 @@
     {
       "path": "source-inputs/npm/archives/7f1f904879825b70e53846e7163ae143b789961920a2a13f112b51678ef4f9d1.tgz",
       "sha256": "f6616e15e530ed552f9daa2d3ce71963947c6bc7c98c9b64fd3e673fd02622c6"
+    },
+    {
+      "path": "source-inputs/npm/archives/81cb93d323172555ea22b13364577fbe63f5065ac1ca15bda8d5dd6c72a3a693.tgz",
+      "sha256": "82776a3c5eff77f00018f795ea4caf97ec668e26229e9e277659570568e54d1a"
     },
     {
       "path": "source-inputs/npm/archives/82e91c659435bcdb4942bd8fa3be1f165eaf014c7de796e62342fbe5dfb87d2e.tgz",
@@ -856,10 +864,6 @@
       "sha256": "f4a64efb583769c09638d81963fd3f7aa883b632f9992a256de3fbe962ca75b4"
     },
     {
-      "path": "source-inputs/npm/archives/8c16b491dfbe406d8ebc57daaa070cc9ad799b315fbe27075dff4b378576608b.tgz",
-      "sha256": "9b7051f76ac9bc422d436f1eaf02a3830d83fae3f93c7409d7b606858cba0dca"
-    },
-    {
       "path": "source-inputs/npm/archives/8c5420eae26a5d6e86d8a6185a02437d01370202cbb297ecc2efeaecfcf07b90.tgz",
       "sha256": "9f8413255be6492501f0d9344034aa517d578afd5e7114ebb26627eee9a62670"
     },
@@ -884,16 +888,16 @@
       "sha256": "4d7f1bd502a1a64d47625cc738d13284865f0666d2ed01f244de0adf05b69aa5"
     },
     {
+      "path": "source-inputs/npm/archives/91f90173b47dde0dbe95641b79dd75330a9ba830baf135fcf962fa5e8b7331e6.tgz",
+      "sha256": "365472fd9f5293c76b905b210ad6756ab7c2c56f99231ce55b92a31c0211594e"
+    },
+    {
       "path": "source-inputs/npm/archives/951b4c6fb0613c68b391ba6b1ce9824f82c526b8c54a04ec5ea5d27e24ffb8a1.tgz",
       "sha256": "2ec11480a90965a753b141be5432d24f4ca98860b844fd1b10cab0a1023423fc"
     },
     {
       "path": "source-inputs/npm/archives/95934bf610f85e570bc2711c81c66c51ee85b3d36531618573bfd7effd79b828.tgz",
       "sha256": "3d40b1428dae32a6328ea20543abaafb72101a2652a95f43ec8757fef213f0be"
-    },
-    {
-      "path": "source-inputs/npm/archives/9599dfdcee9abe9d1e1209f85d4304d963d6b5c5d39378043460e5847ed3306c.tgz",
-      "sha256": "b5ad810c24ba712b00c51d7c0af3c34b7b71448cc9637ee274fe472d07ccd724"
     },
     {
       "path": "source-inputs/npm/archives/9700cb765c17785aea6eb010da72dbfc5e3285080b5ab706024920bc28795d55.tgz",
@@ -916,12 +920,16 @@
       "sha256": "702cd574375345c56198e96b52f55abeb445cd73a52cf7f9ee0d57bba4055b58"
     },
     {
+      "path": "source-inputs/npm/archives/9a274946e115dcecfca29e57b66fc5e8a279b0e58aa2d77bb5bbd5267a4fc12c.tgz",
+      "sha256": "bb53382ae175d21647338b5b8ffd92ce2322b5d0b7728e3d75903cb953cf1990"
+    },
+    {
       "path": "source-inputs/npm/archives/9a72db500d4e541d52c14b408c3a0f335576b08ab0d82cf14ab80655a8523203.tgz",
       "sha256": "b11e78819544a6606e3317647a5593c102ea38d3c5afae62cd63f9c2c369485a"
     },
     {
-      "path": "source-inputs/npm/archives/9ad4e9287104d1c1d381062005f5ed079481b4c043bae3a28934b33fbc442868.tgz",
-      "sha256": "8f7a8036c3b25ce7b515b5768fb58fce87292f9f89c1b49ac1972e2c07e68e67"
+      "path": "source-inputs/npm/archives/9ba8d167f9a0505f9a2bcacf2a0f68b691817a1ec619c592e0e522e770b3857c.tgz",
+      "sha256": "9c3f7a98c95bb745a8af0f5e9f877fd9d97c0517aca279534b11a65726bdcffb"
     },
     {
       "path": "source-inputs/npm/archives/9bb398b24e03cdf7c1491ce2019ffc567c6ce0b005f408e9299f9edbb1be31b3.tgz",
@@ -942,6 +950,10 @@
     {
       "path": "source-inputs/npm/archives/9d7c403cfeb895988e6524b4a01f818fab0e669e38d8ebec63c9cb84ec474cd8.tgz",
       "sha256": "1cdf52fbbe1ccbd175c365d2b8e63f46e590e74aff23fa6a44a6ec51522e96db"
+    },
+    {
+      "path": "source-inputs/npm/archives/9e213ccc35b52a62154ff99237321d4ae806a5056832c5da6bd6880fc9126183.tgz",
+      "sha256": "9c142fca1d5bfb9c9a6b58a3da16db75d9d30f3e6f8778d94a75b976c806e53d"
     },
     {
       "path": "source-inputs/npm/archives/9eadcc9480d55d88d2086e98da7c3a8f244e0c21ad5c3ae1908f048e3c8f03a2.tgz",
@@ -1020,10 +1032,6 @@
       "sha256": "e85c8aa5ac2500ef7f3925fbbd42af685705ee857808b4d98a80cc8b733ad62a"
     },
     {
-      "path": "source-inputs/npm/archives/ac04d03d56dd1a715d80bd414542df6ce9ae95e14b774d15675450247e0d96ae.tgz",
-      "sha256": "a98f689e2dd4cab8482678ad660215bb750db7288e0b5c1673d51ffb743b6b9a"
-    },
-    {
       "path": "source-inputs/npm/archives/acc469d04f72e496b44767664d887c9e8da26599457f6cf66b31c11342593475.tgz",
       "sha256": "37d2af15ae7f2123a9d121fa1cdfa2ab003df6c287a0a296d2ccf514b51b3fce"
     },
@@ -1096,6 +1104,10 @@
       "sha256": "997da95cf2ae81053cafc79ef122a6e8dc12e3f2c619d57eb1f2e19525fb212f"
     },
     {
+      "path": "source-inputs/npm/archives/c01c954249f1b09b05aef585c282c1b6285de84fd7f77533ff611259c21a9beb.tgz",
+      "sha256": "64407ed730dbf68a6338be6365c0eb85799f80b91afeaba5a922b77a1ad1b470"
+    },
+    {
       "path": "source-inputs/npm/archives/c02c221e97cb9c656c805ca37c5700b1b31ee056f2b6445a70b8b60a92f77ac7.tgz",
       "sha256": "ac79c9561c99eabc1cc29e0a839cbd03d1ff0e45bbecb5a2edfa6c3827c823d1"
     },
@@ -1160,12 +1172,12 @@
       "sha256": "d3e2bc287e997da66639920c5f7b86c0ff3ecb69e332c7b14912150488e3a40a"
     },
     {
-      "path": "source-inputs/npm/archives/d2c8e3cc2e58321859c4af4caf293041bbd02f04765b62df063ea12220f264f8.tgz",
-      "sha256": "8ecd352ee99b1c8291bee007f43d58356ae5057782de9635563aec2e604dcee2"
+      "path": "source-inputs/npm/archives/d2acc893651294c2c98dd8d71e66e56dbdd401265be07a705a20e71017f843b7.tgz",
+      "sha256": "ce04d0bd29158d9ab865eae14133882fc9adb97f4e823035f573f7a0541500f3"
     },
     {
-      "path": "source-inputs/npm/archives/d304925fd201c21f630df3dab22a41b1588a84062647a2af298727983cc292fb.tgz",
-      "sha256": "c02fcaea0bef927cae3a287dd6c316d8a9da12c8b9ba104f2387978fbe16234d"
+      "path": "source-inputs/npm/archives/d2c8e3cc2e58321859c4af4caf293041bbd02f04765b62df063ea12220f264f8.tgz",
+      "sha256": "8ecd352ee99b1c8291bee007f43d58356ae5057782de9635563aec2e604dcee2"
     },
     {
       "path": "source-inputs/npm/archives/d5c2d5f377dc118552a6e918fc408ed3e0b37f6f7f1a5102164bd77e28574ef5.tgz",
@@ -1256,10 +1268,6 @@
       "sha256": "8e9652205f5fca36dec78e11650ed998e639f5744600e1dbfc024cd627eed8bd"
     },
     {
-      "path": "source-inputs/npm/archives/e39ff3a91c4bacd65aece5625f3ae2ce49f2f35b07fe2d9e300e70270a1e2f77.tgz",
-      "sha256": "6ca2408f73d7d4549426d45b02e8aae7abbc35887a02f7f836cace7cb7f6979e"
-    },
-    {
       "path": "source-inputs/npm/archives/e41974d662ab2846c7d4aa9b66e05ce95a5b997e36f4226b6a119202af8aeda2.tgz",
       "sha256": "d0d7cc3b19863faa09d3822d1386b6b62ccc4551f7190ffaa25c792bbaf59dec"
     },
@@ -1270,10 +1278,6 @@
     {
       "path": "source-inputs/npm/archives/e59a236538be85bfdc2e762e312b3526efa284541ce0f875a18a27c7ef4f4562.tgz",
       "sha256": "f3a1a10f3c393db5ce03438035b94fcd48bc7b7b52bb97f76a3ed52784624441"
-    },
-    {
-      "path": "source-inputs/npm/archives/e5bd040aa5a2025fb476203e30188f5ddbd631390b4393673af4412c7fb33ec1.tgz",
-      "sha256": "12813852cdb577e6e29ad3523ad5828a910a7d5c7c9da3b1e4d67e447e2c049a"
     },
     {
       "path": "source-inputs/npm/archives/e5c3e0ea92c6d94d74e080fef4808dcad6869d9295f96a5c41a082100da1e3ee.tgz",
@@ -1298,10 +1302,6 @@
     {
       "path": "source-inputs/npm/archives/ead74f681a5c07c9c324fe2b62b82a26143f8097b0a1b3bd368f1a7f8ebee0f6.tgz",
       "sha256": "77a7eb1411d927bb8a5ca7069dbe168886d63c88f446f0b81500a2cf23ddb5b1"
-    },
-    {
-      "path": "source-inputs/npm/archives/eb08d5ba930ec739df8ad98b5834b16f0c571b15f32b43bed0d7ee0c7f6ae9e5.tgz",
-      "sha256": "c3359b2f7a81343bbd2bf492f8f144f2a11551cebc5f14101498de139e2e8e42"
     },
     {
       "path": "source-inputs/npm/archives/ec142c7bc942b358276e1ab857731a1c105a3946b2b80e54cea845600984efb8.tgz",
@@ -1334,6 +1334,14 @@
     {
       "path": "source-inputs/npm/archives/efacea37cad6e2ad6946796c55953f1e5803935d02d1295622f3455f1bc442f0.tgz",
       "sha256": "71d20b2743581b997191a760edc54df51dcea7c53b12c613cabc360f636d832a"
+    },
+    {
+      "path": "source-inputs/npm/archives/efc46cc78fc97a3b7f9986b75433c862f59d50ffc924849740c10c005b159c9f.tgz",
+      "sha256": "67c17483493e11912d902e1e6dc3d8f31a9c3850a12503d9f59caf236dac10f1"
+    },
+    {
+      "path": "source-inputs/npm/archives/f08283f131659190e6841a7d1c318d1b857c0113e7d40beacd0386031fb3e303.tgz",
+      "sha256": "ca23a6d99325251088fea7ec8e71eb4853af2b3eab82ab42190d1fa43ca4b501"
     },
     {
       "path": "source-inputs/npm/archives/f0dcc6df5e137f093bb756021e6874f75fd99b3cef6a352313531d340f5afdf3.tgz",
@@ -1372,16 +1380,8 @@
       "sha256": "bdf900298963e4bd95b76aa95e96d29f05687e6ae662d617061778267b576da8"
     },
     {
-      "path": "source-inputs/npm/archives/f55c9ca9857650799acac622b6d591d7362afa29e5f6e029faa909977f035b45.tgz",
-      "sha256": "a25527d2964e57dcaaabad3a4119a5f0060d78b6698636b1b94cb749715a0131"
-    },
-    {
       "path": "source-inputs/npm/archives/f5f65da42f3338c7c7e2f593d1a9b3df8848c48d45a1d264d2917efa4cf53364.tgz",
       "sha256": "c64c71a119630d5abe8246889edf334b2ca9ddad094e20d623332956b1453ccf"
-    },
-    {
-      "path": "source-inputs/npm/archives/f64cbfe228ed25df8e3f17fd35206efd304fed56ea6b1e715d2ef5025e25cfcc.tgz",
-      "sha256": "53e075a52a5ce9f84db1fdc64b52011d241ecf341140a3f9028e7327d86db2ff"
     },
     {
       "path": "source-inputs/npm/archives/f6f4b357ef98542464f68b5393db79743a9299ce48a3c8adf7056c385346324b.tgz",
@@ -1429,11 +1429,11 @@
     },
     {
       "path": "source-inputs/npm/local-distributions.json",
-      "sha256": "165ec437a07f905933c657c7ebe5b0e13afd9174b3ba657ed40e7d17af5c8dfb"
+      "sha256": "145e527eaa6085e6baa62eec910470d3e6aece23583eeebe0631e813a1c757dc"
     },
     {
       "path": "source-inputs/npm/local-distributions/zod-4.6.7-fixture-sanitized.provenance.json",
-      "sha256": "4656eae86583557b159d966529252fc092f3d764516f6e7b0a80a475085fff53"
+      "sha256": "93e84185a18f2a6eecbc594d35565d1c967005bd5c10a971e98fc7db4cfa9f6b"
     },
     {
       "path": "source-inputs/npm/local-distributions/zod-4.6.7-fixture-sanitized.tgz",
@@ -1441,15 +1441,15 @@
     },
     {
       "path": "source-inputs/npm/upstream-package-lock.json",
-      "sha256": "4144a22a1770d91124d4aa6fb65b56d0add6d003abc3dd55f265a22ad4f0d110"
+      "sha256": "db71da27debac4c0dc91a796999fb46b05e4239fc146a6fc98e83d3a3c359e63"
     }
   ],
   "installation_verified": false,
   "licensing_scope": "supplied metadata and preserved files; not legal completeness or authorship evidence",
   "local_distribution_count": 1,
-  "local_distributions_sha256": "165ec437a07f905933c657c7ebe5b0e13afd9174b3ba657ed40e7d17af5c8dfb",
+  "local_distributions_sha256": "145e527eaa6085e6baa62eec910470d3e6aece23583eeebe0631e813a1c757dc",
   "lock_record_count": 285,
-  "lockfile_sha256": "4e0b9a30f9b96ea81f816fc034bcd4ca5f6ce1bc91f3df714bd74d3b29a087fb",
+  "lockfile_sha256": "7c92fcaf42348dd7869ccd18ab8fc47fc92c83d20d8ff9fa82ce1919396e1108",
   "original_archive_count": 283,
   "os_denied_acceptance_verified": false,
   "packages": [
@@ -16082,16 +16082,16 @@
     },
     {
       "archive": {
-        "bytes": 7677,
-        "sha256": "6ca2408f73d7d4549426d45b02e8aae7abbc35887a02f7f836cace7cb7f6979e",
-        "sha512": "a0cff9acb066dad3e48348818241ff14e791dcf083a58d7d19380066330533c87d588f555bb70b833a7a9f0b5aad82a6a2f6af21067e15efd1297ffc0bc3bf47",
+        "bytes": 7628,
+        "sha256": "68c8dd0be63a255397adcd9648b1aec04cf4f4ccfa042541c15e721c85c65534",
+        "sha512": "2983941901652d647eb3840c57643d928dfc4d99bb11d3bced09bbaef64baa4ff079bb1efdc0e3b72c4a860ff8ee5d1bc826ecfe4e3a2d3f2a7383ca8c08a4cc",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "e39ff3a91c4bacd65aece5625f3ae2ce49f2f35b07fe2d9e300e70270a1e2f77.tgz",
-      "archive_path": "source-inputs/npm/archives/e39ff3a91c4bacd65aece5625f3ae2ce49f2f35b07fe2d9e300e70270a1e2f77.tgz",
+      "archive_filename": "04ebf59810cc2ce6c3032f7807d5c0642dd02e697ce8c9f0001ac80443e71672.tgz",
+      "archive_path": "source-inputs/npm/archives/04ebf59810cc2ce6c3032f7807d5c0642dd02e697ce8c9f0001ac80443e71672.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-oM/5rLBm2tPkg0iBgkH/FOeR3PCDpY19GTgAZjMFM8h9WI9VW7cLgzp6nwtarYKmovavIQZ+Fe/RKX/8C8O/Rw==",
+      "integrity": "sha512-KYOUGQFlLWR+s4QMV2Q9ko38TZm7EdO87Qm7rvZLqk/webse/cDjtyxKhg/47l0byCbs/k46LT8qc4PKjAikzA==",
       "license_files": [
         {
           "archive_mode": 420,
@@ -16135,7 +16135,7 @@
           "bytes": 582,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "78ba8a6b8cf8c037c6e4eb2b9857402c0b51164dadbe9ccf18696a9b5e0bb681"
+          "sha256": "c34d50b664964ca1086306220a78c1bcf4b2ec61ade2df149cc290e46dff2395"
         },
         {
           "archive_mode": 420,
@@ -16145,10 +16145,10 @@
           "sha256": "f76d2226b20ec0d3e884114cfbbb933cb4d25d26cc306e8315e21a0e3afafc39"
         }
       ],
-      "members_sha256": "1b1cbc2d5c0f39737d9b50776fb3ada7ccedd6ba39d105c73acace743e4a514c",
+      "members_sha256": "31505d91fbee7aed6370d21b33fa34506135de63dba180a66c784ddf8cc22d42",
       "name": "@oxc-project/types",
       "native_binary_files": [],
-      "package_json_sha256": "78ba8a6b8cf8c037c6e4eb2b9857402c0b51164dadbe9ccf18696a9b5e0bb681",
+      "package_json_sha256": "c34d50b664964ca1086306220a78c1bcf4b2ec61ade2df149cc290e46dff2395",
       "provenance_metadata": {
         "homepage": "https://oxc.rs",
         "repository": {
@@ -16157,11 +16157,11 @@
           "url": "git+https://github.com/oxc-project/oxc.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/e39ff3a91c4bacd65aece5625f3ae2ce49f2f35b07fe2d9e300e70270a1e2f77.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/04ebf59810cc2ce6c3032f7807d5c0642dd02e697ce8c9f0001ac80443e71672.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "e39ff3a91c4bacd65aece5625f3ae2ce49f2f35b07fe2d9e300e70270a1e2f77.tgz",
-        "integrity": "sha512-oM/5rLBm2tPkg0iBgkH/FOeR3PCDpY19GTgAZjMFM8h9WI9VW7cLgzp6nwtarYKmovavIQZ+Fe/RKX/8C8O/Rw==",
+        "archive_filename": "04ebf59810cc2ce6c3032f7807d5c0642dd02e697ce8c9f0001ac80443e71672.tgz",
+        "integrity": "sha512-KYOUGQFlLWR+s4QMV2Q9ko38TZm7EdO87Qm7rvZLqk/webse/cDjtyxKhg/47l0byCbs/k46LT8qc4PKjAikzA==",
         "lock_paths": [
           "node_modules/@oxc-project/types"
         ],
@@ -16173,10 +16173,10 @@
           }
         ],
         "name": "@oxc-project/types",
-        "resolved": "https://registry.npmjs.org/@oxc-project/types/-/types-0.152.0.tgz",
-        "version": "0.152.0"
+        "resolved": "https://registry.npmjs.org/@oxc-project/types/-/types-0.154.0.tgz",
+        "version": "0.154.0"
       },
-      "version": "0.152.0"
+      "version": "0.154.0"
     },
     {
       "archive": {
@@ -17150,16 +17150,16 @@
     },
     {
       "archive": {
-        "bytes": 6643057,
-        "sha256": "84d85153a0f3f527f8861f839ef6caaf82f6f3064982dad077f6871d48a0547a",
-        "sha512": "741fdad76d78a8a7c73170a982a4783994fe8d2e244f21176d01893eace86ede44c07e6b5f4f34a71137eda96ddd1cef4756dfd58cffc86a917eb600c6e3f0d0",
+        "bytes": 6802656,
+        "sha256": "a9ecdea68ecce7c086b2a5a1ec51062a79103a2e167809fe0260ec67a99db336",
+        "sha512": "69647e5ca1fdfab5bb9b97d6abfe77eb4277987c9caf1fe8eb164cd834057499d331dc8feff5b3c4f8e1b4b6d559d2a8db2eb5dbfe14d5b5aa6f71d086217bbe",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "2a237ced7b97737843bc7ca228be1a7733945683204ca591f1346b4b0506166b.tgz",
-      "archive_path": "source-inputs/npm/archives/2a237ced7b97737843bc7ca228be1a7733945683204ca591f1346b4b0506166b.tgz",
+      "archive_filename": "71192870e638c79b99085c93b7916ce70a6cc9293ad1c0bd93f8899a14c9e042.tgz",
+      "archive_path": "source-inputs/npm/archives/71192870e638c79b99085c93b7916ce70a6cc9293ad1c0bd93f8899a14c9e042.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-dB/a1214qKfHMXCpgqR4OZT+jS4kTyEXbQGJPqzobt5EwH5rX080pxE37alt3RzvR1bf1Yz/yGqRfrYAxuPw0A==",
+      "integrity": "sha512-aWR+XKH9+rW7m5fWq/5360J3mHycrx/o6xZM2DQFdJnTMdyP7/WzxPjhtLbVWdKo2y612/4U1bWqb3HQhiF7vg==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -17195,32 +17195,32 @@
           "bytes": 866,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "64555f0d120ce68dd8b8cf0efa0bc2e130cf2d8c0f8042dce74f0a939a1dd055"
+          "sha256": "3099d284f0006851e48e9fc8f749002babb232f9ac5ae46e1f6cf413de71695d"
         },
         {
           "archive_mode": 420,
-          "bytes": 11538344,
+          "bytes": 11755256,
           "kind": "file",
           "path": "package/rolldown-binding.android-arm-eabi.node",
-          "sha256": "7571e5f58000951822c88337d578bd9a32e72d651ff9b4248330e4a40cd995d5"
+          "sha256": "9581eb804ff6630bbc5277a01780dd38b2685ba36d2b816c7552ba8ba8be2d9f"
         }
       ],
-      "members_sha256": "eb7c6a95f2963ad0f8d9d8770de996db2d63af3a83aca500dcebe6f32bc52c3b",
+      "members_sha256": "795b923a9e99b3dcef09d0e827c92ff9192cde0a193a54b74f2d1fe54b3fe583",
       "name": "@rolldown/binding-android-arm-eabi",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 11538344,
+          "bytes": 11755256,
           "detected_formats": [
             "native-file-extension",
             "elf"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.android-arm-eabi.node",
-          "sha256": "7571e5f58000951822c88337d578bd9a32e72d651ff9b4248330e4a40cd995d5"
+          "sha256": "9581eb804ff6630bbc5277a01780dd38b2685ba36d2b816c7552ba8ba8be2d9f"
         }
       ],
-      "package_json_sha256": "64555f0d120ce68dd8b8cf0efa0bc2e130cf2d8c0f8042dce74f0a939a1dd055",
+      "package_json_sha256": "3099d284f0006851e48e9fc8f749002babb232f9ac5ae46e1f6cf413de71695d",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -17229,11 +17229,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/2a237ced7b97737843bc7ca228be1a7733945683204ca591f1346b4b0506166b.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/71192870e638c79b99085c93b7916ce70a6cc9293ad1c0bd93f8899a14c9e042.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "2a237ced7b97737843bc7ca228be1a7733945683204ca591f1346b4b0506166b.tgz",
-        "integrity": "sha512-dB/a1214qKfHMXCpgqR4OZT+jS4kTyEXbQGJPqzobt5EwH5rX080pxE37alt3RzvR1bf1Yz/yGqRfrYAxuPw0A==",
+        "archive_filename": "71192870e638c79b99085c93b7916ce70a6cc9293ad1c0bd93f8899a14c9e042.tgz",
+        "integrity": "sha512-aWR+XKH9+rW7m5fWq/5360J3mHycrx/o6xZM2DQFdJnTMdyP7/WzxPjhtLbVWdKo2y612/4U1bWqb3HQhiF7vg==",
         "lock_paths": [
           "node_modules/@rolldown/binding-android-arm-eabi"
         ],
@@ -17252,23 +17252,23 @@
           }
         ],
         "name": "@rolldown/binding-android-arm-eabi",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-android-arm-eabi/-/binding-android-arm-eabi-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-android-arm-eabi/-/binding-android-arm-eabi-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 7622662,
-        "sha256": "9b7051f76ac9bc422d436f1eaf02a3830d83fae3f93c7409d7b606858cba0dca",
-        "sha512": "eca1c5810e5527120770b96bc2b7375db76cee84cd413ecf822f6040224aaddd9519a6ff524b08398a7a543f0ccc2b2d1b138a32035a98fc1409fc4f74fd4e1e",
+        "bytes": 7817032,
+        "sha256": "7c577191f1fc26762b01baadad7d172ba6d7c577c8928fff9c737467b7acc24f",
+        "sha512": "4225711e87e5e80f25414ed602d39463840c5595e8871c33ed6249a1e87c341114c8a7c890c44a858caaf1acffd51ca9362217ccd4ed892e8ac07cf47abc5845",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "8c16b491dfbe406d8ebc57daaa070cc9ad799b315fbe27075dff4b378576608b.tgz",
-      "archive_path": "source-inputs/npm/archives/8c16b491dfbe406d8ebc57daaa070cc9ad799b315fbe27075dff4b378576608b.tgz",
+      "archive_filename": "2ca41dbc1e51aed0ae6d0988d40fe19e0f8d176901c655d2f79955b7257c607c.tgz",
+      "archive_path": "source-inputs/npm/archives/2ca41dbc1e51aed0ae6d0988d40fe19e0f8d176901c655d2f79955b7257c607c.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-7KHFgQ5VJxIHcLlrwrc3Xbds7oTNQT7Pgi9gQCJKrd2VGab/UksIOYp6VD8MzCstGxOKMgNamPwUCfxPdP1OHg==",
+      "integrity": "sha512-QiVxHofl6A8lQU7WAtOUY4QMVZXohxwz7WJJoeh8NBEUyKfIkMRKhYyq8az/1RypNiIXzNTtiS6KwHz0erxYRQ==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -17304,32 +17304,32 @@
           "bytes": 859,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "51f4624a108eded23a845ad8c9250a7875f43dbe3f5ed6b82e52d82539b11df8"
+          "sha256": "e3ed83d35616ffcba58b1d8b903e6f29f93c3c6be5f4ad926649238fdce25f1b"
         },
         {
           "archive_mode": 420,
-          "bytes": 17547984,
+          "bytes": 17922744,
           "kind": "file",
           "path": "package/rolldown-binding.android-arm64.node",
-          "sha256": "51b60dedfdab6ccdc13c2c50c17d662066d524060b03e3baf8fb9d6e539fd3d2"
+          "sha256": "7b1732eaa187b6191ab62a0956f2b04d4339d51603a60565b34c06d93dcc1d5e"
         }
       ],
-      "members_sha256": "26dbf9f33850f6a780ccc19c196390d9f1bdf0e7a7299026300ed2556f30dddc",
+      "members_sha256": "b445f9117438773ba12f63f714701f3b22c7b42f9678cb4d3f5573955f50037c",
       "name": "@rolldown/binding-android-arm64",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 17547984,
+          "bytes": 17922744,
           "detected_formats": [
             "native-file-extension",
             "elf"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.android-arm64.node",
-          "sha256": "51b60dedfdab6ccdc13c2c50c17d662066d524060b03e3baf8fb9d6e539fd3d2"
+          "sha256": "7b1732eaa187b6191ab62a0956f2b04d4339d51603a60565b34c06d93dcc1d5e"
         }
       ],
-      "package_json_sha256": "51f4624a108eded23a845ad8c9250a7875f43dbe3f5ed6b82e52d82539b11df8",
+      "package_json_sha256": "e3ed83d35616ffcba58b1d8b903e6f29f93c3c6be5f4ad926649238fdce25f1b",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -17338,11 +17338,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/8c16b491dfbe406d8ebc57daaa070cc9ad799b315fbe27075dff4b378576608b.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/2ca41dbc1e51aed0ae6d0988d40fe19e0f8d176901c655d2f79955b7257c607c.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "8c16b491dfbe406d8ebc57daaa070cc9ad799b315fbe27075dff4b378576608b.tgz",
-        "integrity": "sha512-7KHFgQ5VJxIHcLlrwrc3Xbds7oTNQT7Pgi9gQCJKrd2VGab/UksIOYp6VD8MzCstGxOKMgNamPwUCfxPdP1OHg==",
+        "archive_filename": "2ca41dbc1e51aed0ae6d0988d40fe19e0f8d176901c655d2f79955b7257c607c.tgz",
+        "integrity": "sha512-QiVxHofl6A8lQU7WAtOUY4QMVZXohxwz7WJJoeh8NBEUyKfIkMRKhYyq8az/1RypNiIXzNTtiS6KwHz0erxYRQ==",
         "lock_paths": [
           "node_modules/@rolldown/binding-android-arm64"
         ],
@@ -17361,23 +17361,23 @@
           }
         ],
         "name": "@rolldown/binding-android-arm64",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-android-arm64/-/binding-android-arm64-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-android-arm64/-/binding-android-arm64-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 7323369,
-        "sha256": "8f7a8036c3b25ce7b515b5768fb58fce87292f9f89c1b49ac1972e2c07e68e67",
-        "sha512": "dd8221a870fdea703949a60d441475e879c6bf8a1abd9bd77c3fdac8733ea18674583ffc94102d7facd0b9ae2413202fa6aae5b8a5e5d259ce06888d6f2ef1f7",
+        "bytes": 7511310,
+        "sha256": "82776a3c5eff77f00018f795ea4caf97ec668e26229e9e277659570568e54d1a",
+        "sha512": "95340ecc7b81228a21de322be5720d4248cf184b86cbe0eccb499e5c3afa4a3b72d1bf7d918806878b810bff26257d53d240bc77a4b468f3f563e6c7921e9a07",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "9ad4e9287104d1c1d381062005f5ed079481b4c043bae3a28934b33fbc442868.tgz",
-      "archive_path": "source-inputs/npm/archives/9ad4e9287104d1c1d381062005f5ed079481b4c043bae3a28934b33fbc442868.tgz",
+      "archive_filename": "81cb93d323172555ea22b13364577fbe63f5065ac1ca15bda8d5dd6c72a3a693.tgz",
+      "archive_path": "source-inputs/npm/archives/81cb93d323172555ea22b13364577fbe63f5065ac1ca15bda8d5dd6c72a3a693.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-3YIhqHD96nA5SaYNRBR16HnGv4oavZvXfD/ayHM+oYZ0WD/8lBAtf6zQua4kEyAvpqrluKXl0lnOBoiNby7x9w==",
+      "integrity": "sha512-lTQOzHuBIooh3jIr5XINQkjPGEuGy+Dsy0meXDr6Sjty0b99kYgGh4uBC/8mJX1T0kC8d6S0aPP1Y+bHkh6aBw==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -17413,32 +17413,32 @@
           "bytes": 855,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "f6810bbd99d8d43c6e2e7fcfd647a8fa37b571f4aa9905c40f9d4ac96ea66165"
+          "sha256": "b453dd4db5ea29e4a14fdfeada50b19aff59e64286dbc8b28fd219bf9be63d27"
         },
         {
           "archive_mode": 420,
-          "bytes": 16703408,
+          "bytes": 17084304,
           "kind": "file",
           "path": "package/rolldown-binding.darwin-arm64.node",
-          "sha256": "3d3a04898915d7dcd6809ca15c0f02d20fd07ab28b58863a3889e5f61d6620de"
+          "sha256": "4e4ecbcd8bbdf4b189127493f79fef124c5c3dee1a68c02b2953bf29e9aebf1f"
         }
       ],
-      "members_sha256": "87894a0fd6588576b3b0dc67c8bddce27211f914da945d9791ba92aadf6b85d0",
+      "members_sha256": "532ff90ac628dc7da9cab259cbb475ee21215ba123b9e5459500be6ff78d054e",
       "name": "@rolldown/binding-darwin-arm64",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 16703408,
+          "bytes": 17084304,
           "detected_formats": [
             "native-file-extension",
             "mach-o-or-fat-binary"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.darwin-arm64.node",
-          "sha256": "3d3a04898915d7dcd6809ca15c0f02d20fd07ab28b58863a3889e5f61d6620de"
+          "sha256": "4e4ecbcd8bbdf4b189127493f79fef124c5c3dee1a68c02b2953bf29e9aebf1f"
         }
       ],
-      "package_json_sha256": "f6810bbd99d8d43c6e2e7fcfd647a8fa37b571f4aa9905c40f9d4ac96ea66165",
+      "package_json_sha256": "b453dd4db5ea29e4a14fdfeada50b19aff59e64286dbc8b28fd219bf9be63d27",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -17447,11 +17447,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/9ad4e9287104d1c1d381062005f5ed079481b4c043bae3a28934b33fbc442868.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/81cb93d323172555ea22b13364577fbe63f5065ac1ca15bda8d5dd6c72a3a693.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "9ad4e9287104d1c1d381062005f5ed079481b4c043bae3a28934b33fbc442868.tgz",
-        "integrity": "sha512-3YIhqHD96nA5SaYNRBR16HnGv4oavZvXfD/ayHM+oYZ0WD/8lBAtf6zQua4kEyAvpqrluKXl0lnOBoiNby7x9w==",
+        "archive_filename": "81cb93d323172555ea22b13364577fbe63f5065ac1ca15bda8d5dd6c72a3a693.tgz",
+        "integrity": "sha512-lTQOzHuBIooh3jIr5XINQkjPGEuGy+Dsy0meXDr6Sjty0b99kYgGh4uBC/8mJX1T0kC8d6S0aPP1Y+bHkh6aBw==",
         "lock_paths": [
           "node_modules/@rolldown/binding-darwin-arm64"
         ],
@@ -17470,23 +17470,23 @@
           }
         ],
         "name": "@rolldown/binding-darwin-arm64",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-darwin-arm64/-/binding-darwin-arm64-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-darwin-arm64/-/binding-darwin-arm64-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 7674980,
-        "sha256": "1acdff0749e51e28aa8c94e08a65b229cb53fe08ddda486f36fa7e43aeb448da",
-        "sha512": "52eb89df9305c3882614eac4f6912a215f8adecc882af7a987e41cd7f9631d955da035b8a73fc91d1fde315a26f9364697fe4e3af18939668e095b7765faa1c4",
+        "bytes": 7868534,
+        "sha256": "bb53382ae175d21647338b5b8ffd92ce2322b5d0b7728e3d75903cb953cf1990",
+        "sha512": "87230a1066ad8e60580acfd0e2c6c870bfc6aa9144aac5f7c1cf8761543ff39038af1735a3bacf9b80d4238195e24fe1d084dd7701521a9a90ba7235e065e34c",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "69f2995836af54e7da2f3e19a21ab3467975477309a886abf4a1d138b404994b.tgz",
-      "archive_path": "source-inputs/npm/archives/69f2995836af54e7da2f3e19a21ab3467975477309a886abf4a1d138b404994b.tgz",
+      "archive_filename": "9a274946e115dcecfca29e57b66fc5e8a279b0e58aa2d77bb5bbd5267a4fc12c.tgz",
+      "archive_path": "source-inputs/npm/archives/9a274946e115dcecfca29e57b66fc5e8a279b0e58aa2d77bb5bbd5267a4fc12c.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-UuuJ35MFw4gmFOrE9pEqIV+K3syIKveph+Qc1/ljHZVdoDW4pz/JHR/eMVom+TZGl/5OOvGJOWaOCVt3ZfqhxA==",
+      "integrity": "sha512-hyMKEGatjmBYCs/Q4sbIcL/GqpFEqsX3wc+HYVQ/85A4rxc1o7rPm4DUI4GV4k/h0ITddwFSGpqQunI14GXjTA==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -17522,32 +17522,32 @@
           "bytes": 847,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "dc62799d1f97200da797fbf184f9a1e9dba61e96959bf4c36f3680c79871cdba"
+          "sha256": "8fa57e3e4a68f44986195634c7c26dbc9d6997f1909e3f91696b0ae13780a352"
         },
         {
           "archive_mode": 420,
-          "bytes": 17642488,
+          "bytes": 17972016,
           "kind": "file",
           "path": "package/rolldown-binding.darwin-x64.node",
-          "sha256": "789571e85ab41e6f7e78f98b7cfd14a779d08b0b0297d4223c67aada7136831f"
+          "sha256": "2f342493cf4c27459a8aa0767fee0dace92f3903e1eaa0c395e58cca45289164"
         }
       ],
-      "members_sha256": "6ed5efc1e5a7bc249ee45c4af4733a1f0df31584bebfd0c9b2a043df0412a1c9",
+      "members_sha256": "a8e6b005733077942cfd6305c94056ae82091db7f83c7b988d6a3b38948b8d57",
       "name": "@rolldown/binding-darwin-x64",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 17642488,
+          "bytes": 17972016,
           "detected_formats": [
             "native-file-extension",
             "mach-o-or-fat-binary"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.darwin-x64.node",
-          "sha256": "789571e85ab41e6f7e78f98b7cfd14a779d08b0b0297d4223c67aada7136831f"
+          "sha256": "2f342493cf4c27459a8aa0767fee0dace92f3903e1eaa0c395e58cca45289164"
         }
       ],
-      "package_json_sha256": "dc62799d1f97200da797fbf184f9a1e9dba61e96959bf4c36f3680c79871cdba",
+      "package_json_sha256": "8fa57e3e4a68f44986195634c7c26dbc9d6997f1909e3f91696b0ae13780a352",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -17556,11 +17556,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/69f2995836af54e7da2f3e19a21ab3467975477309a886abf4a1d138b404994b.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/9a274946e115dcecfca29e57b66fc5e8a279b0e58aa2d77bb5bbd5267a4fc12c.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "69f2995836af54e7da2f3e19a21ab3467975477309a886abf4a1d138b404994b.tgz",
-        "integrity": "sha512-UuuJ35MFw4gmFOrE9pEqIV+K3syIKveph+Qc1/ljHZVdoDW4pz/JHR/eMVom+TZGl/5OOvGJOWaOCVt3ZfqhxA==",
+        "archive_filename": "9a274946e115dcecfca29e57b66fc5e8a279b0e58aa2d77bb5bbd5267a4fc12c.tgz",
+        "integrity": "sha512-hyMKEGatjmBYCs/Q4sbIcL/GqpFEqsX3wc+HYVQ/85A4rxc1o7rPm4DUI4GV4k/h0ITddwFSGpqQunI14GXjTA==",
         "lock_paths": [
           "node_modules/@rolldown/binding-darwin-x64"
         ],
@@ -17579,23 +17579,23 @@
           }
         ],
         "name": "@rolldown/binding-darwin-x64",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-darwin-x64/-/binding-darwin-x64-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-darwin-x64/-/binding-darwin-x64-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 8023730,
-        "sha256": "c3359b2f7a81343bbd2bf492f8f144f2a11551cebc5f14101498de139e2e8e42",
-        "sha512": "b8cbecb22b746b85beffb0fc09b1d4bc6ef5f661f74768f05c0961fd770fbee1d313483ef8bca617cf03086357d07336ac13a7d31af381792d201e9f2d22414d",
+        "bytes": 8224446,
+        "sha256": "9c3f7a98c95bb745a8af0f5e9f877fd9d97c0517aca279534b11a65726bdcffb",
+        "sha512": "bb7ef519b5e8557ac480fdb43f0ce818d39d00ea80321ce8d7d273cd8f95e189a69c2f834cea2a75b32ef8efb9e1e98ce7d32293f51daed5a072e10329644f28",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "eb08d5ba930ec739df8ad98b5834b16f0c571b15f32b43bed0d7ee0c7f6ae9e5.tgz",
-      "archive_path": "source-inputs/npm/archives/eb08d5ba930ec739df8ad98b5834b16f0c571b15f32b43bed0d7ee0c7f6ae9e5.tgz",
+      "archive_filename": "9ba8d167f9a0505f9a2bcacf2a0f68b691817a1ec619c592e0e522e770b3857c.tgz",
+      "archive_path": "source-inputs/npm/archives/9ba8d167f9a0505f9a2bcacf2a0f68b691817a1ec619c592e0e522e770b3857c.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-uMvssit0a4W+/7D8CbHUvG719mH3R2jwXAlh/XcPvuHTE0g++LymF88DCGNX0HM2rBOn0xrzgXktIB6fLSJBTQ==",
+      "integrity": "sha512-u371GbXoVXrEgP20PwzoGNOdAOqAMhzo19JzzY+V4YmmnC+DTOoqdbMu+O+54emM59Mik/UdrtWgcuEDKWRPKA==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -17631,32 +17631,32 @@
           "bytes": 851,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "63450bc887e3a05293f3e31716aeaa5bab2d10e7f4b5cf195254c9623c9672cf"
+          "sha256": "2a93ceb6442df781094386f86a4574126755f4bcf3d40d7a07a8cc422d8d1035"
         },
         {
           "archive_mode": 420,
-          "bytes": 19473952,
+          "bytes": 19843008,
           "kind": "file",
           "path": "package/rolldown-binding.freebsd-x64.node",
-          "sha256": "e5151d3dd94cefb00e26342e653b1fcfdf67624b4998783ff63c0bc596707724"
+          "sha256": "a420f17868b77c1bba44112b6a2774f032de002988a3ecc177a93b94852ef89e"
         }
       ],
-      "members_sha256": "8c514f303543b5f51d7280806a79f24bd0619a7c523ff760653a810233026dbd",
+      "members_sha256": "c579d8d6fc8708c4e225f77657c2bad1b9937cef4ac33ece4ed3657679b1ebfe",
       "name": "@rolldown/binding-freebsd-x64",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 19473952,
+          "bytes": 19843008,
           "detected_formats": [
             "native-file-extension",
             "elf"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.freebsd-x64.node",
-          "sha256": "e5151d3dd94cefb00e26342e653b1fcfdf67624b4998783ff63c0bc596707724"
+          "sha256": "a420f17868b77c1bba44112b6a2774f032de002988a3ecc177a93b94852ef89e"
         }
       ],
-      "package_json_sha256": "63450bc887e3a05293f3e31716aeaa5bab2d10e7f4b5cf195254c9623c9672cf",
+      "package_json_sha256": "2a93ceb6442df781094386f86a4574126755f4bcf3d40d7a07a8cc422d8d1035",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -17665,11 +17665,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/eb08d5ba930ec739df8ad98b5834b16f0c571b15f32b43bed0d7ee0c7f6ae9e5.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/9ba8d167f9a0505f9a2bcacf2a0f68b691817a1ec619c592e0e522e770b3857c.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "eb08d5ba930ec739df8ad98b5834b16f0c571b15f32b43bed0d7ee0c7f6ae9e5.tgz",
-        "integrity": "sha512-uMvssit0a4W+/7D8CbHUvG719mH3R2jwXAlh/XcPvuHTE0g++LymF88DCGNX0HM2rBOn0xrzgXktIB6fLSJBTQ==",
+        "archive_filename": "9ba8d167f9a0505f9a2bcacf2a0f68b691817a1ec619c592e0e522e770b3857c.tgz",
+        "integrity": "sha512-u371GbXoVXrEgP20PwzoGNOdAOqAMhzo19JzzY+V4YmmnC+DTOoqdbMu+O+54emM59Mik/UdrtWgcuEDKWRPKA==",
         "lock_paths": [
           "node_modules/@rolldown/binding-freebsd-x64"
         ],
@@ -17688,23 +17688,23 @@
           }
         ],
         "name": "@rolldown/binding-freebsd-x64",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-freebsd-x64/-/binding-freebsd-x64-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-freebsd-x64/-/binding-freebsd-x64-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 7377678,
-        "sha256": "b162ae34a55e3796b493344a1976eed7093164903ca2aadd1db3b46a1d3a5ecd",
-        "sha512": "5dc16ed11d315a7c3349fe08420147d6b2487243cdd692f2d91fb8afd20307b61fbbfcacf5c56a7dae2906b3078fb6b7825f26211e2744d3e0d1ee48bc456cea",
+        "bytes": 7541020,
+        "sha256": "67c17483493e11912d902e1e6dc3d8f31a9c3850a12503d9f59caf236dac10f1",
+        "sha512": "06ac0ab1d6507fa12a556afc7efd8cac363302f399efe3581522444911acf3b7e4b1e121b344d4f535e04494e46684519314e2cf2120d4b2945df537ffbf2eaa",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "411757a2ba5984012727a7fe9f48545fbefc47632576ed3b543356f08b9f49a2.tgz",
-      "archive_path": "source-inputs/npm/archives/411757a2ba5984012727a7fe9f48545fbefc47632576ed3b543356f08b9f49a2.tgz",
+      "archive_filename": "efc46cc78fc97a3b7f9986b75433c862f59d50ffc924849740c10c005b159c9f.tgz",
+      "archive_path": "source-inputs/npm/archives/efc46cc78fc97a3b7f9986b75433c862f59d50ffc924849740c10c005b159c9f.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-XcFu0R0xWnwzSf4IQgFH1rJIckPN1pLy2R+4r9IDB7Yfu/ys9cVqfa4pBrMHj7a3gl8mIR4nRNPg0e5IvEVs6g==",
+      "integrity": "sha512-BqwKsdZQf6EqVWr8fv2MrDYzAvOZ7+NYFSJESRGs87fkseEhs0TU9TXgRJTkZoRRkxTizyEg1LKUXfU3/78uqg==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -17740,32 +17740,32 @@
           "bytes": 873,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "37b443b5a866112afc8bdb1fe1b050577c89ea5471158443ae05267e9e2e832a"
+          "sha256": "8a42860995cab391c80921ba3947be25aa4289d495b24d0750cc84f8f9d95b3e"
         },
         {
           "archive_mode": 420,
-          "bytes": 16069404,
+          "bytes": 16360308,
           "kind": "file",
           "path": "package/rolldown-binding.linux-arm-gnueabihf.node",
-          "sha256": "a91ef882aa1406163f126eb1124915f57741fc3d31cf3f54d66814ea9523b861"
+          "sha256": "133474a382926cf22d4240635f4414980bcf7eec8ca2ee8c07bd3b9ebe5f028d"
         }
       ],
-      "members_sha256": "64d951f4c7e626c65b59d34a139b3e0635730d38d368b50b9953b0909b1df8fb",
+      "members_sha256": "4e9a074e6155fd5165683abd0c765ff10b60722acf78318f5c26d2ad79455c9b",
       "name": "@rolldown/binding-linux-arm-gnueabihf",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 16069404,
+          "bytes": 16360308,
           "detected_formats": [
             "native-file-extension",
             "elf"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.linux-arm-gnueabihf.node",
-          "sha256": "a91ef882aa1406163f126eb1124915f57741fc3d31cf3f54d66814ea9523b861"
+          "sha256": "133474a382926cf22d4240635f4414980bcf7eec8ca2ee8c07bd3b9ebe5f028d"
         }
       ],
-      "package_json_sha256": "37b443b5a866112afc8bdb1fe1b050577c89ea5471158443ae05267e9e2e832a",
+      "package_json_sha256": "8a42860995cab391c80921ba3947be25aa4289d495b24d0750cc84f8f9d95b3e",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -17774,11 +17774,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/411757a2ba5984012727a7fe9f48545fbefc47632576ed3b543356f08b9f49a2.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/efc46cc78fc97a3b7f9986b75433c862f59d50ffc924849740c10c005b159c9f.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "411757a2ba5984012727a7fe9f48545fbefc47632576ed3b543356f08b9f49a2.tgz",
-        "integrity": "sha512-XcFu0R0xWnwzSf4IQgFH1rJIckPN1pLy2R+4r9IDB7Yfu/ys9cVqfa4pBrMHj7a3gl8mIR4nRNPg0e5IvEVs6g==",
+        "archive_filename": "efc46cc78fc97a3b7f9986b75433c862f59d50ffc924849740c10c005b159c9f.tgz",
+        "integrity": "sha512-BqwKsdZQf6EqVWr8fv2MrDYzAvOZ7+NYFSJESRGs87fkseEhs0TU9TXgRJTkZoRRkxTizyEg1LKUXfU3/78uqg==",
         "lock_paths": [
           "node_modules/@rolldown/binding-linux-arm-gnueabihf"
         ],
@@ -17797,23 +17797,23 @@
           }
         ],
         "name": "@rolldown/binding-linux-arm-gnueabihf",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-arm-gnueabihf/-/binding-linux-arm-gnueabihf-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-arm-gnueabihf/-/binding-linux-arm-gnueabihf-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 7641883,
-        "sha256": "a98f689e2dd4cab8482678ad660215bb750db7288e0b5c1673d51ffb743b6b9a",
-        "sha512": "dbad14aca827f2dcf7f5a93e48c0ce8ab2b3afb574e0cf5d58fc399655b4d12c018af099a1671104a57577c7179d1914992640dc17625260475a4efbdf8525a7",
+        "bytes": 7817563,
+        "sha256": "c2d763f710bc1446fd7acd7a9ce9790cad6c1db93f420c6ed8fe698f957f1688",
+        "sha512": "483f6463c334d3dc7feece7b67576051594fe7eb980602902b44e4af55885a782bb542664425b544914c63b40395ada48578668368b9228ecc52372664d67f29",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "ac04d03d56dd1a715d80bd414542df6ce9ae95e14b774d15675450247e0d96ae.tgz",
-      "archive_path": "source-inputs/npm/archives/ac04d03d56dd1a715d80bd414542df6ce9ae95e14b774d15675450247e0d96ae.tgz",
+      "archive_filename": "086d20db173076d501bb0225b8d7d01f96e05c6ee802b18f40d3618f1860e262.tgz",
+      "archive_path": "source-inputs/npm/archives/086d20db173076d501bb0225b8d7d01f96e05c6ee802b18f40d3618f1860e262.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-260UrKgn8tz39ak+SMDOirKzr7V04M9dWPw5llW00SwBivCZoWcRBKV1d8cXnRkUmSZA3BdiUmBHWk7734Ulpw==",
+      "integrity": "sha512-SD9kY8M009x/7s57Z1dgUVlP5+uYBgKQK0Tkr1WIWngrtUJmRCW1RJFMY7QDla2khXhmg2i5Io7MUjcmZNZ/KQ==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -17849,32 +17849,32 @@
           "bytes": 892,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "7b51de6e160238b58d18aed1db48bb4090fa4b51a0168997173f0f4e3b88fb10"
+          "sha256": "2e725b2316d4c8f12eca35e4d9290bdc0d4130f21d8d9d5753caeda4be28301e"
         },
         {
           "archive_mode": 420,
-          "bytes": 17513968,
+          "bytes": 17804960,
           "kind": "file",
           "path": "package/rolldown-binding.linux-arm64-gnu.node",
-          "sha256": "61e64e24a3d0511281d73af01b42f6e6384330550c6b7baa2af2ff74941f871c"
+          "sha256": "b1020cf7eeba63be55de104aff92afa3ba6602948ba39f8b3eabec9d71204024"
         }
       ],
-      "members_sha256": "89d7fa12f4afecaa7bb95054cc7d4ce74051c4832ce691763bfe1838857db09b",
+      "members_sha256": "dbac93c1f1593f36ddb42480381fa5254a2ac991bff1d00e276e2c95b2a4e27c",
       "name": "@rolldown/binding-linux-arm64-gnu",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 17513968,
+          "bytes": 17804960,
           "detected_formats": [
             "native-file-extension",
             "elf"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.linux-arm64-gnu.node",
-          "sha256": "61e64e24a3d0511281d73af01b42f6e6384330550c6b7baa2af2ff74941f871c"
+          "sha256": "b1020cf7eeba63be55de104aff92afa3ba6602948ba39f8b3eabec9d71204024"
         }
       ],
-      "package_json_sha256": "7b51de6e160238b58d18aed1db48bb4090fa4b51a0168997173f0f4e3b88fb10",
+      "package_json_sha256": "2e725b2316d4c8f12eca35e4d9290bdc0d4130f21d8d9d5753caeda4be28301e",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -17883,11 +17883,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/ac04d03d56dd1a715d80bd414542df6ce9ae95e14b774d15675450247e0d96ae.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/086d20db173076d501bb0225b8d7d01f96e05c6ee802b18f40d3618f1860e262.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "ac04d03d56dd1a715d80bd414542df6ce9ae95e14b774d15675450247e0d96ae.tgz",
-        "integrity": "sha512-260UrKgn8tz39ak+SMDOirKzr7V04M9dWPw5llW00SwBivCZoWcRBKV1d8cXnRkUmSZA3BdiUmBHWk7734Ulpw==",
+        "archive_filename": "086d20db173076d501bb0225b8d7d01f96e05c6ee802b18f40d3618f1860e262.tgz",
+        "integrity": "sha512-SD9kY8M009x/7s57Z1dgUVlP5+uYBgKQK0Tkr1WIWngrtUJmRCW1RJFMY7QDla2khXhmg2i5Io7MUjcmZNZ/KQ==",
         "lock_paths": [
           "node_modules/@rolldown/binding-linux-arm64-gnu"
         ],
@@ -17906,23 +17906,23 @@
           }
         ],
         "name": "@rolldown/binding-linux-arm64-gnu",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-arm64-gnu/-/binding-linux-arm64-gnu-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-arm64-gnu/-/binding-linux-arm64-gnu-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 7663250,
-        "sha256": "53e075a52a5ce9f84db1fdc64b52011d241ecf341140a3f9028e7327d86db2ff",
-        "sha512": "e582b523d4aa0e46cf81cd4803c0600e5df8b2ea944b6ab42969c1ae2ae6d04e756233ace9ea3a755ea36d07cd13f6ab807452bddd1050682da48a18c7e596a7",
+        "bytes": 7840328,
+        "sha256": "2ba4a3a40b8ed0839f5d1c4b067392de949f2d6f387d47b71605b2d20d725c45",
+        "sha512": "049d822f5f4ceaeb967ac3209ea273831a08f8df9e57b6f403d3bdbcb578db2fa08ad0b8d5f35af0a1256aed6d1d5cee2d65f91b312ec4c3e100ed2d41740c92",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "f64cbfe228ed25df8e3f17fd35206efd304fed56ea6b1e715d2ef5025e25cfcc.tgz",
-      "archive_path": "source-inputs/npm/archives/f64cbfe228ed25df8e3f17fd35206efd304fed56ea6b1e715d2ef5025e25cfcc.tgz",
+      "archive_filename": "537233a3764605a3910af075f1a5aaa9d2921f49e97a905faf23e1092facf0b3.tgz",
+      "archive_path": "source-inputs/npm/archives/537233a3764605a3910af075f1a5aaa9d2921f49e97a905faf23e1092facf0b3.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-5YK1I9SqDkbPgc1IA8BgDl34suqUS2q0KWnBrirm0E51YjOs6eo6dV6jbQfNE/argHRSvd0QUGgtpIoYx+WWpw==",
+      "integrity": "sha512-BJ2CL19M6uuWesMgnqJzgxoI+N+eV7b0A9O9vLV42y+gitC41fNa8KElau1tHVzuLWX5GzEuxMPhAO0tQXQMkg==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -17958,32 +17958,32 @@
           "bytes": 894,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "caacec8019eedd14e5fb19d32caaa0073afcf5fe2f1b332fc7af24cfbe4166e5"
+          "sha256": "334850bf7b581f89cd29a2cc78ea609cf8bf96c401fd23c89c9e6abdb3e53bd9"
         },
         {
           "archive_mode": 420,
-          "bytes": 17533472,
+          "bytes": 17853840,
           "kind": "file",
           "path": "package/rolldown-binding.linux-arm64-musl.node",
-          "sha256": "d6f84e8edf5e3147d2556cebc26179c2323fd129f2eff6b0df3b7a1b5dccdff7"
+          "sha256": "df19c646cb54da8d024bcd0efce3213e814cf88ecbf0a8e6a7c3a9d04eaef681"
         }
       ],
-      "members_sha256": "e4076cc82d9f515944807674bf23ef46f282ee9072f9e0172bd22496eb22199c",
+      "members_sha256": "6eee88a00c1beb4a1ca0be16c70383298a87aa2ba89c1b64e112f73dbed559ea",
       "name": "@rolldown/binding-linux-arm64-musl",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 17533472,
+          "bytes": 17853840,
           "detected_formats": [
             "native-file-extension",
             "elf"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.linux-arm64-musl.node",
-          "sha256": "d6f84e8edf5e3147d2556cebc26179c2323fd129f2eff6b0df3b7a1b5dccdff7"
+          "sha256": "df19c646cb54da8d024bcd0efce3213e814cf88ecbf0a8e6a7c3a9d04eaef681"
         }
       ],
-      "package_json_sha256": "caacec8019eedd14e5fb19d32caaa0073afcf5fe2f1b332fc7af24cfbe4166e5",
+      "package_json_sha256": "334850bf7b581f89cd29a2cc78ea609cf8bf96c401fd23c89c9e6abdb3e53bd9",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -17992,11 +17992,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/f64cbfe228ed25df8e3f17fd35206efd304fed56ea6b1e715d2ef5025e25cfcc.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/537233a3764605a3910af075f1a5aaa9d2921f49e97a905faf23e1092facf0b3.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "f64cbfe228ed25df8e3f17fd35206efd304fed56ea6b1e715d2ef5025e25cfcc.tgz",
-        "integrity": "sha512-5YK1I9SqDkbPgc1IA8BgDl34suqUS2q0KWnBrirm0E51YjOs6eo6dV6jbQfNE/argHRSvd0QUGgtpIoYx+WWpw==",
+        "archive_filename": "537233a3764605a3910af075f1a5aaa9d2921f49e97a905faf23e1092facf0b3.tgz",
+        "integrity": "sha512-BJ2CL19M6uuWesMgnqJzgxoI+N+eV7b0A9O9vLV42y+gitC41fNa8KElau1tHVzuLWX5GzEuxMPhAO0tQXQMkg==",
         "lock_paths": [
           "node_modules/@rolldown/binding-linux-arm64-musl"
         ],
@@ -18015,23 +18015,23 @@
           }
         ],
         "name": "@rolldown/binding-linux-arm64-musl",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-arm64-musl/-/binding-linux-arm64-musl-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-arm64-musl/-/binding-linux-arm64-musl-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 8940370,
-        "sha256": "3617e223fd84182b2375f356787d9d641def4bec5aaf3bc0b32ae6c856e04268",
-        "sha512": "46472b9a9ede15183be322f97d7114f7524459b7443cb7af5b01ad5e99a16e3943d52b5271b59398ef78061972f8ca3e91eb4a624766335bcd50a7964a5c7c71",
+        "bytes": 9131172,
+        "sha256": "4d873e1a86ba10acbf7e9195c02d4894db813583b90a54e2435f6ee8308572e8",
+        "sha512": "e3e2a5f1d68f57c3431da0fb99f09c735a5133e420eda6fc0f2326e451b95a8660bf88768b72853750b26d804d6d0aa6b989bb7ed24bbe6308d5e1d8276d92fd",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "573f88cab939f52df84c057b5a3914f83b8e31204dbe55e219d591ed5576520f.tgz",
-      "archive_path": "source-inputs/npm/archives/573f88cab939f52df84c057b5a3914f83b8e31204dbe55e219d591ed5576520f.tgz",
+      "archive_filename": "2e0ed01a8300ce849c6e4e01729412786f8868d55b850efa38943d01211e7d44.tgz",
+      "archive_path": "source-inputs/npm/archives/2e0ed01a8300ce849c6e4e01729412786f8868d55b850efa38943d01211e7d44.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-Rkcrmp7eFRg74yL5fXEU91JEWbdEPLevWwGtXpmhbjlD1StScbWTmO94Bhly+Mo+ketKYkdmM1vNUKeWSlx8cQ==",
+      "integrity": "sha512-4+Kl8daPV8NDHaD7mfCcc1pRM+Qg7ab8DyMm5FG5WoZgv4h2i3KFN1CybYBNbQqmuYm7ftJLvmMI1eHYJ22S/Q==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -18067,32 +18067,32 @@
           "bytes": 892,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "3a3dcffa6f83d424ad87eb39667826a95d062f1ea2b11d10a372d377615dd299"
+          "sha256": "7b7a1bb80927a5294adec5d2b617768f6bdb3e10b08b3beb6a702c9b2644a9c9"
         },
         {
           "archive_mode": 420,
-          "bytes": 22102280,
+          "bytes": 22495672,
           "kind": "file",
           "path": "package/rolldown-binding.linux-ppc64-gnu.node",
-          "sha256": "7ad9466d7b8da81ccb9427af879ea0eba2525b38003fc03bf00de06a93cf27e0"
+          "sha256": "356fc59dc180eea909a3ddd2b65873de8448c5f56806fb96e51062ac77ef0747"
         }
       ],
-      "members_sha256": "446f7a82490b456d579c790d8a23cf01b68539316eefc13deef9e816392a9bf0",
+      "members_sha256": "fa9c71e430deb209ad901d4e172a941c99d6a12b072512625182b8a40fbc0708",
       "name": "@rolldown/binding-linux-ppc64-gnu",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 22102280,
+          "bytes": 22495672,
           "detected_formats": [
             "native-file-extension",
             "elf"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.linux-ppc64-gnu.node",
-          "sha256": "7ad9466d7b8da81ccb9427af879ea0eba2525b38003fc03bf00de06a93cf27e0"
+          "sha256": "356fc59dc180eea909a3ddd2b65873de8448c5f56806fb96e51062ac77ef0747"
         }
       ],
-      "package_json_sha256": "3a3dcffa6f83d424ad87eb39667826a95d062f1ea2b11d10a372d377615dd299",
+      "package_json_sha256": "7b7a1bb80927a5294adec5d2b617768f6bdb3e10b08b3beb6a702c9b2644a9c9",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -18101,11 +18101,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/573f88cab939f52df84c057b5a3914f83b8e31204dbe55e219d591ed5576520f.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/2e0ed01a8300ce849c6e4e01729412786f8868d55b850efa38943d01211e7d44.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "573f88cab939f52df84c057b5a3914f83b8e31204dbe55e219d591ed5576520f.tgz",
-        "integrity": "sha512-Rkcrmp7eFRg74yL5fXEU91JEWbdEPLevWwGtXpmhbjlD1StScbWTmO94Bhly+Mo+ketKYkdmM1vNUKeWSlx8cQ==",
+        "archive_filename": "2e0ed01a8300ce849c6e4e01729412786f8868d55b850efa38943d01211e7d44.tgz",
+        "integrity": "sha512-4+Kl8daPV8NDHaD7mfCcc1pRM+Qg7ab8DyMm5FG5WoZgv4h2i3KFN1CybYBNbQqmuYm7ftJLvmMI1eHYJ22S/Q==",
         "lock_paths": [
           "node_modules/@rolldown/binding-linux-ppc64-gnu"
         ],
@@ -18124,23 +18124,23 @@
           }
         ],
         "name": "@rolldown/binding-linux-ppc64-gnu",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-ppc64-gnu/-/binding-linux-ppc64-gnu-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-ppc64-gnu/-/binding-linux-ppc64-gnu-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 8177335,
-        "sha256": "ff56ac38c26f009895e298a34126c6477d8a5e0338ad67e0b492ea7e22ba0301",
-        "sha512": "aaf2b80ee02c41cd814a3971f97afe233388befc5b199ab11707567c6e85e75f04ae3d061884b241b27aa486a9a673b194d3f3347be8fcbd01c01df4199fb357",
+        "bytes": 8454419,
+        "sha256": "251fe04c870d24bf682c7918416df65d70a6ddc5a5bb30339b6648a9c3ee1c81",
+        "sha512": "57f87c78fab57ca0eb9ad14ccfac5c08ddc32afbaf311af0c03d6ad0f90179ea380e92bae1b89a2afa96195c6a09e60aa9e464ee013bfe228fc4b0a7d3c3bdec",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "66c939efcc44b9348357e8d73f64a3a78b8a6d44bb3b811c03793df1a307be47.tgz",
-      "archive_path": "source-inputs/npm/archives/66c939efcc44b9348357e8d73f64a3a78b8a6d44bb3b811c03793df1a307be47.tgz",
+      "archive_filename": "7d3db00626809d839ebad110012a628aa81750a34ddddc0a04db3a6b141ef8e5.tgz",
+      "archive_path": "source-inputs/npm/archives/7d3db00626809d839ebad110012a628aa81750a34ddddc0a04db3a6b141ef8e5.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-qvK4DuAsQc2BSjlx+Xr+IzOIvvxbGZqxFwdWfG6F518Erj0GGISyQbJ6pIappnOxlNPzNHvo/L0BwB30GZ+zVw==",
+      "integrity": "sha512-V/h8ePq1fKDrmtFMz6xcCN3DKvuvMRrwwD1q0PkBeeo4DpK64biaKvqWGVxqCeYKqeRk7gE7/iKPxLCn08O97A==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -18176,32 +18176,32 @@
           "bytes": 892,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "264bba79f20021684a646cfd585e608372d5d8dbde4982009df354e539cf0e7d"
+          "sha256": "c3a775f047e4f878e6ae56631b2278a62e98d5c20ec24b0514a007de0a4ad8d6"
         },
         {
           "archive_mode": 420,
-          "bytes": 20602384,
+          "bytes": 21110464,
           "kind": "file",
           "path": "package/rolldown-binding.linux-s390x-gnu.node",
-          "sha256": "8616f990ef359b2b4474f26929d77ec3a54f82b81693242859907ebb4fa2970b"
+          "sha256": "dcee01b74cc63f0d045d38ea8829d78017d45663683bc43ebceab73ab18a9101"
         }
       ],
-      "members_sha256": "3cfa545016ae01e665d1913e9b37c31fc8756576b25b3356eb01d32ab64f2fae",
+      "members_sha256": "dabbcabd14a736d92ab8327e52184572b32459896d1875f2f482cc8f7e78e8f9",
       "name": "@rolldown/binding-linux-s390x-gnu",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 20602384,
+          "bytes": 21110464,
           "detected_formats": [
             "native-file-extension",
             "elf"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.linux-s390x-gnu.node",
-          "sha256": "8616f990ef359b2b4474f26929d77ec3a54f82b81693242859907ebb4fa2970b"
+          "sha256": "dcee01b74cc63f0d045d38ea8829d78017d45663683bc43ebceab73ab18a9101"
         }
       ],
-      "package_json_sha256": "264bba79f20021684a646cfd585e608372d5d8dbde4982009df354e539cf0e7d",
+      "package_json_sha256": "c3a775f047e4f878e6ae56631b2278a62e98d5c20ec24b0514a007de0a4ad8d6",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -18210,11 +18210,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/66c939efcc44b9348357e8d73f64a3a78b8a6d44bb3b811c03793df1a307be47.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/7d3db00626809d839ebad110012a628aa81750a34ddddc0a04db3a6b141ef8e5.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "66c939efcc44b9348357e8d73f64a3a78b8a6d44bb3b811c03793df1a307be47.tgz",
-        "integrity": "sha512-qvK4DuAsQc2BSjlx+Xr+IzOIvvxbGZqxFwdWfG6F518Erj0GGISyQbJ6pIappnOxlNPzNHvo/L0BwB30GZ+zVw==",
+        "archive_filename": "7d3db00626809d839ebad110012a628aa81750a34ddddc0a04db3a6b141ef8e5.tgz",
+        "integrity": "sha512-V/h8ePq1fKDrmtFMz6xcCN3DKvuvMRrwwD1q0PkBeeo4DpK64biaKvqWGVxqCeYKqeRk7gE7/iKPxLCn08O97A==",
         "lock_paths": [
           "node_modules/@rolldown/binding-linux-s390x-gnu"
         ],
@@ -18233,23 +18233,23 @@
           }
         ],
         "name": "@rolldown/binding-linux-s390x-gnu",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-s390x-gnu/-/binding-linux-s390x-gnu-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-s390x-gnu/-/binding-linux-s390x-gnu-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 8075816,
-        "sha256": "18c402a07284684a098becb29e4ca95c9bc67ebc161c0d8acce477c02bc21207",
-        "sha512": "43db8b04ee775dde1022ad563b27154323cfd4ee0786b684576aaa6f7b93ae7570e9066287d76e638bcd5ce8af2f5c68512d7fcfe5bc785e0d31f9766bc49d8f",
+        "bytes": 8272395,
+        "sha256": "365472fd9f5293c76b905b210ad6756ab7c2c56f99231ce55b92a31c0211594e",
+        "sha512": "5b16a55f382b2d5a4a0bddf17e9689de0097516cde0abf854426c3543da6500cb82fa568de5355cf47a9504529c4f58990b35853033839222292fdfa389f662e",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "7a4b40fbfacc7a8edf1b1a816d5f7eedece202a5cced8a0d00b14a7b4bdbd076.tgz",
-      "archive_path": "source-inputs/npm/archives/7a4b40fbfacc7a8edf1b1a816d5f7eedece202a5cced8a0d00b14a7b4bdbd076.tgz",
+      "archive_filename": "91f90173b47dde0dbe95641b79dd75330a9ba830baf135fcf962fa5e8b7331e6.tgz",
+      "archive_path": "source-inputs/npm/archives/91f90173b47dde0dbe95641b79dd75330a9ba830baf135fcf962fa5e8b7331e6.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-Q9uLBO53Xd4QIq1WOycVQyPP1O4HhraEV2qqb3uTrnVw6QZih9duY4vNXOivL1xoUS1/z+W8eF4NMfl2a8Sdjw==",
+      "integrity": "sha512-WxalXzgrLVpKC93xfpaJ3gCXUWzeCr+FRCbDVD2mUAy4L6Vo3lNVz0epUEUpxPWJkLNYUwM4OSIikv36OJ9mLg==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -18285,32 +18285,32 @@
           "bytes": 884,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "1c39de774b0545858596ce6cd4c96c2a7df574485739fdbad33ff79501ca5f36"
+          "sha256": "632c8956b193139f3e448d23056719f1679f6dc34c0659d2c2a52d2fe8a895cd"
         },
         {
           "archive_mode": 420,
-          "bytes": 19464288,
+          "bytes": 19812640,
           "kind": "file",
           "path": "package/rolldown-binding.linux-x64-gnu.node",
-          "sha256": "4ec43c7f54c8db7cced09004bc57f482c5cea9c61fef1267c025c53b79fb21cc"
+          "sha256": "98051a699dcba71cdc708e85aff89409679c31d15e50978d6b2ae57ec9a4a8f5"
         }
       ],
-      "members_sha256": "06f0a3ac2bf3dd346012b973e30e207f4edc4f8158c2222fa05960f50eb47e07",
+      "members_sha256": "eddc4552d42e5bf6cceb3d7680a886e1b920e8766ac75ba7c37a4498a97690c6",
       "name": "@rolldown/binding-linux-x64-gnu",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 19464288,
+          "bytes": 19812640,
           "detected_formats": [
             "native-file-extension",
             "elf"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.linux-x64-gnu.node",
-          "sha256": "4ec43c7f54c8db7cced09004bc57f482c5cea9c61fef1267c025c53b79fb21cc"
+          "sha256": "98051a699dcba71cdc708e85aff89409679c31d15e50978d6b2ae57ec9a4a8f5"
         }
       ],
-      "package_json_sha256": "1c39de774b0545858596ce6cd4c96c2a7df574485739fdbad33ff79501ca5f36",
+      "package_json_sha256": "632c8956b193139f3e448d23056719f1679f6dc34c0659d2c2a52d2fe8a895cd",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -18319,11 +18319,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/7a4b40fbfacc7a8edf1b1a816d5f7eedece202a5cced8a0d00b14a7b4bdbd076.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/91f90173b47dde0dbe95641b79dd75330a9ba830baf135fcf962fa5e8b7331e6.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "7a4b40fbfacc7a8edf1b1a816d5f7eedece202a5cced8a0d00b14a7b4bdbd076.tgz",
-        "integrity": "sha512-Q9uLBO53Xd4QIq1WOycVQyPP1O4HhraEV2qqb3uTrnVw6QZih9duY4vNXOivL1xoUS1/z+W8eF4NMfl2a8Sdjw==",
+        "archive_filename": "91f90173b47dde0dbe95641b79dd75330a9ba830baf135fcf962fa5e8b7331e6.tgz",
+        "integrity": "sha512-WxalXzgrLVpKC93xfpaJ3gCXUWzeCr+FRCbDVD2mUAy4L6Vo3lNVz0epUEUpxPWJkLNYUwM4OSIikv36OJ9mLg==",
         "lock_paths": [
           "node_modules/@rolldown/binding-linux-x64-gnu"
         ],
@@ -18342,23 +18342,23 @@
           }
         ],
         "name": "@rolldown/binding-linux-x64-gnu",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 8059795,
-        "sha256": "a25527d2964e57dcaaabad3a4119a5f0060d78b6698636b1b94cb749715a0131",
-        "sha512": "dc80715853236ce66c9033cabfc2dff410a76a194ab87b615a4627c88c4e1ff41c26b15c4b812671e9ed840a64c2bff9fa712a6652f37986f178c697ec0e6ee2",
+        "bytes": 8255855,
+        "sha256": "64407ed730dbf68a6338be6365c0eb85799f80b91afeaba5a922b77a1ad1b470",
+        "sha512": "dc6ded9c0993a5d93d8cedc642dc875ea7850f64a579c7d3c2cfd8dccda69a3f67301c30b8b4f892eafcb1929ebbb10d5074a954eddc22c9b9039d8b1165b096",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "f55c9ca9857650799acac622b6d591d7362afa29e5f6e029faa909977f035b45.tgz",
-      "archive_path": "source-inputs/npm/archives/f55c9ca9857650799acac622b6d591d7362afa29e5f6e029faa909977f035b45.tgz",
+      "archive_filename": "c01c954249f1b09b05aef585c282c1b6285de84fd7f77533ff611259c21a9beb.tgz",
+      "archive_path": "source-inputs/npm/archives/c01c954249f1b09b05aef585c282c1b6285de84fd7f77533ff611259c21a9beb.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-3IBxWFMjbOZskDPKv8Lf9BCnahlKuHthWkYnyIxOH/QcJrFcS4EmcenthApkwr/5+nEqZlLzeYbxeMaX7A5u4g==",
+      "integrity": "sha512-3G3tnAmTpdk9jO3GQtyHXqeFD2SlecfTws/Y3M2mmj9nMBwwuLT4kur8sZKeu7ENUHSpVO3cIsm5A52LEWWwlg==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -18394,32 +18394,32 @@
           "bytes": 886,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "d57e22fb232e5720ef4f1e27d3e72275b9aefea5a010e80b800f74281ce22d78"
+          "sha256": "1855deb282974dba6d7d2a38e8b05717ed39ac2c09320a58acc3a6c74aa934c3"
         },
         {
           "archive_mode": 420,
-          "bytes": 19529264,
+          "bytes": 19892624,
           "kind": "file",
           "path": "package/rolldown-binding.linux-x64-musl.node",
-          "sha256": "c2160bbdddae60d899e365326f5aeb334e1e2668c07f41e6ca4a59d22df20f8c"
+          "sha256": "19d1c83d990fee47a46e74d989bba5f47d64384fd899d1ca109c73e9beaf7c3c"
         }
       ],
-      "members_sha256": "1269fc0265772f613a4a747d846869d2ee1d2f84d0d2c51729dc0fcbd0c71695",
+      "members_sha256": "0f53a3e47f3d177ebec5dedd82833fa01000ba7bce7b5f5d2e89dbd9cff702fe",
       "name": "@rolldown/binding-linux-x64-musl",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 19529264,
+          "bytes": 19892624,
           "detected_formats": [
             "native-file-extension",
             "elf"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.linux-x64-musl.node",
-          "sha256": "c2160bbdddae60d899e365326f5aeb334e1e2668c07f41e6ca4a59d22df20f8c"
+          "sha256": "19d1c83d990fee47a46e74d989bba5f47d64384fd899d1ca109c73e9beaf7c3c"
         }
       ],
-      "package_json_sha256": "d57e22fb232e5720ef4f1e27d3e72275b9aefea5a010e80b800f74281ce22d78",
+      "package_json_sha256": "1855deb282974dba6d7d2a38e8b05717ed39ac2c09320a58acc3a6c74aa934c3",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -18428,11 +18428,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/f55c9ca9857650799acac622b6d591d7362afa29e5f6e029faa909977f035b45.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/c01c954249f1b09b05aef585c282c1b6285de84fd7f77533ff611259c21a9beb.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "f55c9ca9857650799acac622b6d591d7362afa29e5f6e029faa909977f035b45.tgz",
-        "integrity": "sha512-3IBxWFMjbOZskDPKv8Lf9BCnahlKuHthWkYnyIxOH/QcJrFcS4EmcenthApkwr/5+nEqZlLzeYbxeMaX7A5u4g==",
+        "archive_filename": "c01c954249f1b09b05aef585c282c1b6285de84fd7f77533ff611259c21a9beb.tgz",
+        "integrity": "sha512-3G3tnAmTpdk9jO3GQtyHXqeFD2SlecfTws/Y3M2mmj9nMBwwuLT4kur8sZKeu7ENUHSpVO3cIsm5A52LEWWwlg==",
         "lock_paths": [
           "node_modules/@rolldown/binding-linux-x64-musl"
         ],
@@ -18451,23 +18451,23 @@
           }
         ],
         "name": "@rolldown/binding-linux-x64-musl",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-x64-musl/-/binding-linux-x64-musl-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-x64-musl/-/binding-linux-x64-musl-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 7572608,
-        "sha256": "14da3fe15e00fe1aaeb5e229ca92378cb2229deb95fac3a9f6e4d4dfa6bdeec6",
-        "sha512": "c6d5fad718382ca3e43d68a5654d729ca0a5cf91a3e1b7fbe0b30be2bdde54b5ae98a9c68e812bd4e48742131d6c10e86138beca3aee8efa597b6a549ea0abac",
+        "bytes": 7770548,
+        "sha256": "ca23a6d99325251088fea7ec8e71eb4853af2b3eab82ab42190d1fa43ca4b501",
+        "sha512": "ab2af95e2346c66db2b71d7bbefb5c27d9d79fabf58043444e2e74ddb271dce1b0675b52a278fb068b316cc6bfc5e01f4a5e624bd5fa2a31166172eeeafd4bed",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "3f970ead7ab0b554349cfb6af0329e31d13610011ee38a3eca60bba1805a8942.tgz",
-      "archive_path": "source-inputs/npm/archives/3f970ead7ab0b554349cfb6af0329e31d13610011ee38a3eca60bba1805a8942.tgz",
+      "archive_filename": "f08283f131659190e6841a7d1c318d1b857c0113e7d40beacd0386031fb3e303.tgz",
+      "archive_path": "source-inputs/npm/archives/f08283f131659190e6841a7d1c318d1b857c0113e7d40beacd0386031fb3e303.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-xtX61xg4LKPkPWilZU1ynKClz5Gj4bf74LML4r3eVLWumKnGjoEr1OSHQhMdbBDoYTi+yjrujvpZe2pUnqCrrA==",
+      "integrity": "sha512-qyr5XiNGxm2ytx17vvtcJ9nXn6v1gENETi503bJx3OGwZ1tSonj7BosxbMa/xeAfSl5iS9X6KjEWYXLu6v1L7Q==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -18503,32 +18503,32 @@
           "bytes": 875,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "9c8754dd99ac01c64040a74a4380432c8435e00da439bd6295699c81d0fd4962"
+          "sha256": "98fe1ce0849e85c778aa50e549083c1d509c55fadb82681e2a54b47d85868155"
         },
         {
           "archive_mode": 420,
-          "bytes": 17532856,
+          "bytes": 17913784,
           "kind": "file",
           "path": "package/rolldown-binding.openharmony-arm64.node",
-          "sha256": "d10f01d5353ffd766806727c3f3fec940b9ee5f327f6f83a68e06e3cc70d62e1"
+          "sha256": "967917ff017787db968726e36d80eea0470c4a4aeac04eed15754a70cd7d5962"
         }
       ],
-      "members_sha256": "9ca9409856047aacf960df93779ee6e3902baa5a802c82589e75ad95578c5f64",
+      "members_sha256": "8f06d8ee0d4b4a37f57b4f253896d6d7cfb643d701aae5a3c5703def21d3d8ef",
       "name": "@rolldown/binding-openharmony-arm64",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 17532856,
+          "bytes": 17913784,
           "detected_formats": [
             "native-file-extension",
             "elf"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.openharmony-arm64.node",
-          "sha256": "d10f01d5353ffd766806727c3f3fec940b9ee5f327f6f83a68e06e3cc70d62e1"
+          "sha256": "967917ff017787db968726e36d80eea0470c4a4aeac04eed15754a70cd7d5962"
         }
       ],
-      "package_json_sha256": "9c8754dd99ac01c64040a74a4380432c8435e00da439bd6295699c81d0fd4962",
+      "package_json_sha256": "98fe1ce0849e85c778aa50e549083c1d509c55fadb82681e2a54b47d85868155",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -18537,11 +18537,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/3f970ead7ab0b554349cfb6af0329e31d13610011ee38a3eca60bba1805a8942.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/f08283f131659190e6841a7d1c318d1b857c0113e7d40beacd0386031fb3e303.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "3f970ead7ab0b554349cfb6af0329e31d13610011ee38a3eca60bba1805a8942.tgz",
-        "integrity": "sha512-xtX61xg4LKPkPWilZU1ynKClz5Gj4bf74LML4r3eVLWumKnGjoEr1OSHQhMdbBDoYTi+yjrujvpZe2pUnqCrrA==",
+        "archive_filename": "f08283f131659190e6841a7d1c318d1b857c0113e7d40beacd0386031fb3e303.tgz",
+        "integrity": "sha512-qyr5XiNGxm2ytx17vvtcJ9nXn6v1gENETi503bJx3OGwZ1tSonj7BosxbMa/xeAfSl5iS9X6KjEWYXLu6v1L7Q==",
         "lock_paths": [
           "node_modules/@rolldown/binding-openharmony-arm64"
         ],
@@ -18560,23 +18560,23 @@
           }
         ],
         "name": "@rolldown/binding-openharmony-arm64",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-openharmony-arm64/-/binding-openharmony-arm64-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-openharmony-arm64/-/binding-openharmony-arm64-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 7747313,
-        "sha256": "12813852cdb577e6e29ad3523ad5828a910a7d5c7c9da3b1e4d67e447e2c049a",
-        "sha512": "02dedf3c1e8f09a223ce0221119171b93f81045aa24226c90d3e1ddcf8624777f813b6db31917868a6e56c57c4337b044d10ddd58890c7ff94fe0fc1fe8bb913",
+        "bytes": 7945096,
+        "sha256": "4dc2e21a100b9b82b75b1223b09808402c9b526fe2cf4c132e9f1fbe89305653",
+        "sha512": "a00e28e68d12db2075f7d6326170f3294bf5679e9173e9a03a3c26ed9fef27d67c8a08833d8be83ae0f2a3a83b00afd9685d3d9cf8432959c605c6073b5d465c",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "e5bd040aa5a2025fb476203e30188f5ddbd631390b4393673af4412c7fb33ec1.tgz",
-      "archive_path": "source-inputs/npm/archives/e5bd040aa5a2025fb476203e30188f5ddbd631390b4393673af4412c7fb33ec1.tgz",
+      "archive_filename": "621792e1955a259aa557b4e71deae89ea54013845aaf5b02b08e541fc505acee.tgz",
+      "archive_path": "source-inputs/npm/archives/621792e1955a259aa557b4e71deae89ea54013845aaf5b02b08e541fc505acee.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-At7fPB6PCaIjzgIhEZFxuT+BBFqiQibJDT4d3PhiR3f4E7bbMZF4aKblbFfEM3sETRDd1YiQx/+U/g/B/ou5Ew==",
+      "integrity": "sha512-oA4o5o0S2yB199YyYXDzKUv1Z56Rc+mgOjwm7Z/vJ9Z8igiDPYvoOuDyo6g7AK/ZaF09nPhDKVnGBcYHO11GXA==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -18612,32 +18612,32 @@
           "bytes": 866,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "32d2e9b9d7e8b7cdcbb5c281a1d69318be4893a1040ccf94dd8cf408068bd256"
+          "sha256": "9cbad128bbb528df3f5adf6ab460d1255b1fa07246ef72525e222675272920dc"
         },
         {
           "archive_mode": 420,
-          "bytes": 18265600,
+          "bytes": 18634240,
           "kind": "file",
           "path": "package/rolldown-binding.win32-arm64-msvc.node",
-          "sha256": "c60094a2de3a61d1a4b7551bea30a9d19d6a87ae661d7fedfaf20bdb87fcf2c1"
+          "sha256": "9bf518e4982ccb03c6b92ac85a0e8ca9c96632c8a7c8009b9e598ae3e58619ad"
         }
       ],
-      "members_sha256": "fdd734fdb08a8fcdce051d88c8fe09d44b538e983a8c7a7c5fe76ca8ec17101c",
+      "members_sha256": "38b1df76eed9e9eb6f2f7a150c8603554dc670b58a83a6d7a02773088484bf1e",
       "name": "@rolldown/binding-win32-arm64-msvc",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 18265600,
+          "bytes": 18634240,
           "detected_formats": [
             "native-file-extension",
             "pe"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.win32-arm64-msvc.node",
-          "sha256": "c60094a2de3a61d1a4b7551bea30a9d19d6a87ae661d7fedfaf20bdb87fcf2c1"
+          "sha256": "9bf518e4982ccb03c6b92ac85a0e8ca9c96632c8a7c8009b9e598ae3e58619ad"
         }
       ],
-      "package_json_sha256": "32d2e9b9d7e8b7cdcbb5c281a1d69318be4893a1040ccf94dd8cf408068bd256",
+      "package_json_sha256": "9cbad128bbb528df3f5adf6ab460d1255b1fa07246ef72525e222675272920dc",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -18646,11 +18646,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/e5bd040aa5a2025fb476203e30188f5ddbd631390b4393673af4412c7fb33ec1.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/621792e1955a259aa557b4e71deae89ea54013845aaf5b02b08e541fc505acee.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "e5bd040aa5a2025fb476203e30188f5ddbd631390b4393673af4412c7fb33ec1.tgz",
-        "integrity": "sha512-At7fPB6PCaIjzgIhEZFxuT+BBFqiQibJDT4d3PhiR3f4E7bbMZF4aKblbFfEM3sETRDd1YiQx/+U/g/B/ou5Ew==",
+        "archive_filename": "621792e1955a259aa557b4e71deae89ea54013845aaf5b02b08e541fc505acee.tgz",
+        "integrity": "sha512-oA4o5o0S2yB199YyYXDzKUv1Z56Rc+mgOjwm7Z/vJ9Z8igiDPYvoOuDyo6g7AK/ZaF09nPhDKVnGBcYHO11GXA==",
         "lock_paths": [
           "node_modules/@rolldown/binding-win32-arm64-msvc"
         ],
@@ -18669,23 +18669,23 @@
           }
         ],
         "name": "@rolldown/binding-win32-arm64-msvc",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-win32-arm64-msvc/-/binding-win32-arm64-msvc-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-win32-arm64-msvc/-/binding-win32-arm64-msvc-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
-        "bytes": 8136612,
-        "sha256": "60521dc21e20dc98bd52439b91381108d2cf4ffe5cfecb37ba97f47d596e98bd",
-        "sha512": "588c3685a54ac23b987579076a80b4985f0b7bbd53b820718eb74aa8b6c919cb5b040063f8295f98dbed6ce9f3a6add1a24368e7e575aa1b52cc9c97a2bb2495",
+        "bytes": 8349003,
+        "sha256": "ce04d0bd29158d9ab865eae14133882fc9adb97f4e823035f573f7a0541500f3",
+        "sha512": "f6613de1b7f619951a47f7d449708ca41a1691cb6ee36d4c8b4391a66e33a9f6e48ca7a9ed1c733c56b97ad706b3987ed8a029a1604e03f84025affbb1a1a011",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "001b3cbf1d1890c7b692002263056575d06eb0e18839e343b784df745ac37e3a.tgz",
-      "archive_path": "source-inputs/npm/archives/001b3cbf1d1890c7b692002263056575d06eb0e18839e343b784df745ac37e3a.tgz",
+      "archive_filename": "d2acc893651294c2c98dd8d71e66e56dbdd401265be07a705a20e71017f843b7.tgz",
+      "archive_path": "source-inputs/npm/archives/d2acc893651294c2c98dd8d71e66e56dbdd401265be07a705a20e71017f843b7.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-WIw2haVKwjuYdXkHaoC0mF8Le71TuCBxjrdKqLbJGctbBABj+ClfmNvtbOnzpq3RokNo5+V1qhtSzJyXorsklQ==",
+      "integrity": "sha512-9mE94bf2GZUaR/fUSXCMpBoWkctu421Mi0ORpm4zqfbkjKep7RxzPFa5etcGs5h+2KApoWBOA/hAJa/7saGgEQ==",
       "license_files": [],
       "license_metadata": {
         "license": "MIT"
@@ -18721,32 +18721,32 @@
           "bytes": 858,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "9d95cd401cb9fd69e437f82c5fff1de091d49d79c658dc045c6b086e7fc3aa4c"
+          "sha256": "af6e41c1ead8c6806fb42d78d95f2aa338ea9b2ea2f082c37ba18ab3626c3251"
         },
         {
           "archive_mode": 420,
-          "bytes": 21176832,
+          "bytes": 21663232,
           "kind": "file",
           "path": "package/rolldown-binding.win32-x64-msvc.node",
-          "sha256": "f1c811c0c78a92be8bf81311407fa2d4f440c58371a125c75b50fd4d81a4aeec"
+          "sha256": "ec81aebc71d9e87ee649ce2ff1db258e09029e472d8187f233d6dd4974fc5009"
         }
       ],
-      "members_sha256": "45da3a89d921b07d776b61fb3ff95de3d46b56b42189fea2c47641a48072d250",
+      "members_sha256": "925eb91af0d7e8cdc1aa20fe71ada63815604c072bb58ced7f7b278803a4f33d",
       "name": "@rolldown/binding-win32-x64-msvc",
       "native_binary_files": [
         {
           "archive_mode": 420,
-          "bytes": 21176832,
+          "bytes": 21663232,
           "detected_formats": [
             "native-file-extension",
             "pe"
           ],
           "kind": "file",
           "path": "package/rolldown-binding.win32-x64-msvc.node",
-          "sha256": "f1c811c0c78a92be8bf81311407fa2d4f440c58371a125c75b50fd4d81a4aeec"
+          "sha256": "ec81aebc71d9e87ee649ce2ff1db258e09029e472d8187f233d6dd4974fc5009"
         }
       ],
-      "package_json_sha256": "9d95cd401cb9fd69e437f82c5fff1de091d49d79c658dc045c6b086e7fc3aa4c",
+      "package_json_sha256": "af6e41c1ead8c6806fb42d78d95f2aa338ea9b2ea2f082c37ba18ab3626c3251",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -18755,11 +18755,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/001b3cbf1d1890c7b692002263056575d06eb0e18839e343b784df745ac37e3a.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/d2acc893651294c2c98dd8d71e66e56dbdd401265be07a705a20e71017f843b7.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "001b3cbf1d1890c7b692002263056575d06eb0e18839e343b784df745ac37e3a.tgz",
-        "integrity": "sha512-WIw2haVKwjuYdXkHaoC0mF8Le71TuCBxjrdKqLbJGctbBABj+ClfmNvtbOnzpq3RokNo5+V1qhtSzJyXorsklQ==",
+        "archive_filename": "d2acc893651294c2c98dd8d71e66e56dbdd401265be07a705a20e71017f843b7.tgz",
+        "integrity": "sha512-9mE94bf2GZUaR/fUSXCMpBoWkctu421Mi0ORpm4zqfbkjKep7RxzPFa5etcGs5h+2KApoWBOA/hAJa/7saGgEQ==",
         "lock_paths": [
           "node_modules/@rolldown/binding-win32-x64-msvc"
         ],
@@ -18778,10 +18778,10 @@
           }
         ],
         "name": "@rolldown/binding-win32-x64-msvc",
-        "resolved": "https://registry.npmjs.org/@rolldown/binding-win32-x64-msvc/-/binding-win32-x64-msvc-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/@rolldown/binding-win32-x64-msvc/-/binding-win32-x64-msvc-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
@@ -67012,16 +67012,16 @@
     },
     {
       "archive": {
-        "bytes": 5694,
-        "sha256": "4e371b71e3d5081fa0052356d5c1904e7a60e049864c26f0724cfd32dc303849",
-        "sha512": "636b54372e28bb0eadab9a0348a7906063b286450184d39c195ff4d8a0beea477d7831aa75977efa68cc8880e296b058be3127098bd5b6cb870ae3fea2449fba",
+        "bytes": 5721,
+        "sha256": "5ae134779aa22c2c04b691d361bc1f3c004c354e81c7ee166ea1c6e848eedc4f",
+        "sha512": "b8a760d86dc63422909fd6f260ea716c6aab4f67c63b9291b7927ff1bde9a24f2b4faab119617a871332262118b407fe155c98b83f6145a0ea5f9b8f15827865",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "6b582be69e0d186a0857f201d2a3fde092de29882c815da88bc3d720f874ac0d.tgz",
-      "archive_path": "source-inputs/npm/archives/6b582be69e0d186a0857f201d2a3fde092de29882c815da88bc3d720f874ac0d.tgz",
+      "archive_filename": "35340a18a328e7a2fcd0618f9cac8a88b46069ce6da04b3a06c9d0c8a133b70f.tgz",
+      "archive_path": "source-inputs/npm/archives/35340a18a328e7a2fcd0618f9cac8a88b46069ce6da04b3a06c9d0c8a133b70f.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-Y2tUNy4ouw6tq5oDSKeQYGOyhkUBhNOcGV/02KC+6kd9eDGqdZd++mjMiIDilrBYvjEnCYvVtsuHCuP+okSfug==",
+      "integrity": "sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ==",
       "license_files": [
         {
           "archive_mode": 420,
@@ -67044,7 +67044,7 @@
           "path": "node_modules/nanoid"
         }
       ],
-      "member_count": 25,
+      "member_count": 26,
       "members": [
         {
           "archive_mode": 420,
@@ -67080,6 +67080,13 @@
           "kind": "file",
           "path": "package/async/index.cjs",
           "sha256": "bd73029973939d5d958e132a181da2a62fbb0676428d3f425ac615cbb8b1c7ef"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 1505,
+          "kind": "file",
+          "path": "package/async/index.d.cts",
+          "sha256": "6eed88ce45c41746dee34d61027633a63a9ead098bf4fe8005667e1cf655cb02"
         },
         {
           "archive_mode": 420,
@@ -67195,10 +67202,10 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 2283,
+          "bytes": 2295,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "9085b3737c98a71e5cca3fe9f6469a974534a6a9afa384cebabf2c0a6e5f6fae"
+          "sha256": "e2a77185ded1c006171e4e2f8b316d0e3b4c51a135a190851cfc888ea428f6bf"
         },
         {
           "archive_mode": 420,
@@ -67222,18 +67229,18 @@
           "sha256": "2f9b8c4bee9312538f388b49c13987f4565ac25d6756fabdbbb771d339945e3e"
         }
       ],
-      "members_sha256": "61ae878cb95f380d6b86ec70ab0bff490177768c3f4d3790441e03953b6527a8",
+      "members_sha256": "947fd36b98a96832d60b4e85485520a1182de710310137b2d2cac2f0d1af2d43",
       "name": "nanoid",
       "native_binary_files": [],
-      "package_json_sha256": "9085b3737c98a71e5cca3fe9f6469a974534a6a9afa384cebabf2c0a6e5f6fae",
+      "package_json_sha256": "e2a77185ded1c006171e4e2f8b316d0e3b4c51a135a190851cfc888ea428f6bf",
       "provenance_metadata": {
         "repository": "ai/nanoid"
       },
-      "resolved": "file:../../../source-inputs/npm/archives/6b582be69e0d186a0857f201d2a3fde092de29882c815da88bc3d720f874ac0d.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/35340a18a328e7a2fcd0618f9cac8a88b46069ce6da04b3a06c9d0c8a133b70f.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "6b582be69e0d186a0857f201d2a3fde092de29882c815da88bc3d720f874ac0d.tgz",
-        "integrity": "sha512-Y2tUNy4ouw6tq5oDSKeQYGOyhkUBhNOcGV/02KC+6kd9eDGqdZd++mjMiIDilrBYvjEnCYvVtsuHCuP+okSfug==",
+        "archive_filename": "35340a18a328e7a2fcd0618f9cac8a88b46069ce6da04b3a06c9d0c8a133b70f.tgz",
+        "integrity": "sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ==",
         "lock_paths": [
           "node_modules/nanoid"
         ],
@@ -67245,10 +67252,10 @@
           }
         ],
         "name": "nanoid",
-        "resolved": "https://registry.npmjs.org/nanoid/-/nanoid-3.3.19.tgz",
-        "version": "3.3.19"
+        "resolved": "https://registry.npmjs.org/nanoid/-/nanoid-3.3.20.tgz",
+        "version": "3.3.20"
       },
-      "version": "3.3.19"
+      "version": "3.3.20"
     },
     {
       "archive": {
@@ -70206,16 +70213,16 @@
     },
     {
       "archive": {
-        "bytes": 52828,
-        "sha256": "c02fcaea0bef927cae3a287dd6c316d8a9da12c8b9ba104f2387978fbe16234d",
-        "sha512": "e3d7068546d78fc41e9efd224ccc40d5c141cf15e872da42f548ddefbb7559c6c922bea717f788ee0ffc320c6b62574546e017be36bbc504706afa16ee482bc5",
+        "bytes": 52955,
+        "sha256": "113c998ca647657bc1989ef7e50084a574981ebb3e7b57c5a57c6c5d32ba2118",
+        "sha512": "6146d6602804af09cc01592352761af8a94c0731a91f0888b7f0c4edfd06df702e5f62c7f5471393a2a05b1777cd153ea4ddeefc2f9797712730b3381de6bb4a",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "d304925fd201c21f630df3dab22a41b1588a84062647a2af298727983cc292fb.tgz",
-      "archive_path": "source-inputs/npm/archives/d304925fd201c21f630df3dab22a41b1588a84062647a2af298727983cc292fb.tgz",
+      "archive_filename": "6fa6361188b8b6de46baf026974037107e1d74e7b348d735fb8b75d0d68b60e7.tgz",
+      "archive_path": "source-inputs/npm/archives/6fa6361188b8b6de46baf026974037107e1d74e7b348d735fb8b75d0d68b60e7.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-49cGhUbXj8Qenv0iTMxA1cFBzxXoctpC9Ujd77t1WcbJIr6nF/eI7g/8MgxrYldFRuAXvja7xQRwavoW7kgrxQ==",
+      "integrity": "sha512-YUbWYCgErwnMAVkjUnYa+KlMBzGpHwiIt/DE7f0G33AuX2LH9UcTk6KgWxd3zRU+pN3u/C+Xl3EnMLM4Hea7Sg==",
       "license_files": [
         {
           "archive_mode": 420,
@@ -70504,7 +70511,7 @@
           "bytes": 1739,
           "kind": "file",
           "path": "package/lib/processor.js",
-          "sha256": "cdd909ebdc8cc9c9d41d5e15632d01e80595df7160b7e920a5b11db83646aa4e"
+          "sha256": "be30ca054e68b4b64c6ae6d7839bd9e56c66d93e42c0529d392380d0c16ff819"
         },
         {
           "archive_mode": 420,
@@ -70571,10 +70578,10 @@
         },
         {
           "archive_mode": 420,
-          "bytes": 2012,
+          "bytes": 2540,
           "kind": "file",
           "path": "package/lib/stringify.js",
-          "sha256": "00f1bafe4e9bd7d25885ca2cb7bdbb6c61fa0163c6be3808d7ab37139252871b"
+          "sha256": "520baa093e7a66bf127ad9237f812eeb309090eb402cb1a664f304919a1fcff5"
         },
         {
           "archive_mode": 420,
@@ -70623,22 +70630,22 @@
           "bytes": 2497,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "d6f3d1e4970b5f3b4424348769974fecc13afccefccb95f09f8883f70b7f3d2e"
+          "sha256": "2bc68f53bee43580a7229a351c94ba72ebdea65a885746d481586313c5426da9"
         }
       ],
-      "members_sha256": "5807c58e4035ab82e40ef3e8ecc2e7c6b1684ee8424e052e5f0e70147d35282c",
+      "members_sha256": "62270520804d63ff71f386c4bfa5cef8b0b1f38af2e9fdf2ade686b682b9c423",
       "name": "postcss",
       "native_binary_files": [],
-      "package_json_sha256": "d6f3d1e4970b5f3b4424348769974fecc13afccefccb95f09f8883f70b7f3d2e",
+      "package_json_sha256": "2bc68f53bee43580a7229a351c94ba72ebdea65a885746d481586313c5426da9",
       "provenance_metadata": {
         "homepage": "https://postcss.org/",
         "repository": "postcss/postcss"
       },
-      "resolved": "file:../../../source-inputs/npm/archives/d304925fd201c21f630df3dab22a41b1588a84062647a2af298727983cc292fb.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/6fa6361188b8b6de46baf026974037107e1d74e7b348d735fb8b75d0d68b60e7.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "d304925fd201c21f630df3dab22a41b1588a84062647a2af298727983cc292fb.tgz",
-        "integrity": "sha512-49cGhUbXj8Qenv0iTMxA1cFBzxXoctpC9Ujd77t1WcbJIr6nF/eI7g/8MgxrYldFRuAXvja7xQRwavoW7kgrxQ==",
+        "archive_filename": "6fa6361188b8b6de46baf026974037107e1d74e7b348d735fb8b75d0d68b60e7.tgz",
+        "integrity": "sha512-YUbWYCgErwnMAVkjUnYa+KlMBzGpHwiIt/DE7f0G33AuX2LH9UcTk6KgWxd3zRU+pN3u/C+Xl3EnMLM4Hea7Sg==",
         "lock_paths": [
           "node_modules/postcss"
         ],
@@ -70650,10 +70657,10 @@
           }
         ],
         "name": "postcss",
-        "resolved": "https://registry.npmjs.org/postcss/-/postcss-8.5.29.tgz",
-        "version": "8.5.29"
+        "resolved": "https://registry.npmjs.org/postcss/-/postcss-8.5.31.tgz",
+        "version": "8.5.31"
       },
-      "version": "8.5.29"
+      "version": "8.5.31"
     },
     {
       "archive": {
@@ -75058,16 +75065,16 @@
     },
     {
       "archive": {
-        "bytes": 203366,
-        "sha256": "b5ad810c24ba712b00c51d7c0af3c34b7b71448cc9637ee274fe472d07ccd724",
-        "sha512": "f3069fb1e89a1bcd3199749faa275436a65cca54e58663d966dfb36b69be8ecdac159f1d4cd96120e57659c6c83f1da18303c126911418500c67d6e00412d349",
+        "bytes": 203419,
+        "sha256": "9c142fca1d5bfb9c9a6b58a3da16db75d9d30f3e6f8778d94a75b976c806e53d",
+        "sha512": "7930534ea311eae1ca2e0714aa924ff27b730c8e95e0b600f277a000c04423b824815bce76bc7a56cbd2d989bef372a138f74b087589bb4c3b5101496611ca37",
         "sri_verified_algorithm": "sha512"
       },
-      "archive_filename": "9599dfdcee9abe9d1e1209f85d4304d963d6b5c5d39378043460e5847ed3306c.tgz",
-      "archive_path": "source-inputs/npm/archives/9599dfdcee9abe9d1e1209f85d4304d963d6b5c5d39378043460e5847ed3306c.tgz",
+      "archive_filename": "9e213ccc35b52a62154ff99237321d4ae806a5056832c5da6bd6880fc9126183.tgz",
+      "archive_path": "source-inputs/npm/archives/9e213ccc35b52a62154ff99237321d4ae806a5056832c5da6bd6880fc9126183.tgz",
       "archive_root": "package",
       "distribution_kind": "original_registry_archive",
-      "integrity": "sha512-8wafseiaG80xmXSfqidUNqZcylTlhmPZZt+za2m+js2sFZ8dTNlhIOV2WcbIPx2hgwPBJpEUGFAMZ9bgBBLTSQ==",
+      "integrity": "sha512-eTBTTqMR6uHKLgcUqpJP8ntzDI6V4LYA8negAMBEI7gkgVvOdrx6VsvS2Ym+83KhOPdLCHWJu0w7UQFJZhHKNw==",
       "license_files": [
         {
           "archive_mode": 420,
@@ -75132,63 +75139,63 @@
           "bytes": 39804,
           "kind": "file",
           "path": "package/dist/cli.mjs",
-          "sha256": "162463d767e66099243a4bca9e345d8321611dcda390c568e38d3a249b00258b"
+          "sha256": "8c558872a844839209bba59b851b0f7044c7766a90564823c063f74d4d8c8507"
         },
         {
           "archive_mode": 420,
           "bytes": 1075,
           "kind": "file",
           "path": "package/dist/config.d.mts",
-          "sha256": "85323fb2fd4f5c122a4f4427c42de2f4abca598062ae4eddacffbcf4f1553ff2"
+          "sha256": "21f99eb644f67a4fe7442a1275c5caaba2a6a6ed741953eed42e27bbee39a42d"
         },
         {
           "archive_mode": 420,
           "bytes": 267,
           "kind": "file",
           "path": "package/dist/config.mjs",
-          "sha256": "5b1d83412a017755c3c96cb18dc807f1299cec4888ed5a342f8690af1f3f7888"
+          "sha256": "42573b415e8a125c9eb617df21a9a4955465271afdf70267f5c5e6f6b3b55d90"
         },
         {
           "archive_mode": 420,
-          "bytes": 14614,
+          "bytes": 14637,
           "kind": "file",
           "path": "package/dist/experimental-index.d.mts",
-          "sha256": "587e554dc896bdbe12f545854a924d8dd04f23ab44190bc0158c16ee738c42bd"
+          "sha256": "c3d9d6c3ebea07ad0bd71ad33fe93a875945beda5953306168a24b47f54799b4"
         },
         {
           "archive_mode": 420,
           "bytes": 15056,
           "kind": "file",
           "path": "package/dist/experimental-index.mjs",
-          "sha256": "8a54d4313179b1d97c5398db402693b9e37de5436278fb463e0b7c5f03f1e3f4"
+          "sha256": "a95db59f7e181a89a77df7ebb7534f0dd56480abcd5718083ea3682722c715a0"
         },
         {
           "archive_mode": 420,
-          "bytes": 7050,
+          "bytes": 7659,
           "kind": "file",
           "path": "package/dist/experimental-runtime-types.d.ts",
-          "sha256": "33f987557c3b8aef7114c23e9b27ffb8e495b26855312804b57ec6b9a317aefe"
+          "sha256": "2924de7b123d797f79f4134a2ecd219760a2d262c4cb0b4ddbebfeea415085f6"
         },
         {
           "archive_mode": 420,
-          "bytes": 7050,
+          "bytes": 7659,
           "kind": "file",
           "path": "package/dist/experimental-runtime.d.ts",
-          "sha256": "33f987557c3b8aef7114c23e9b27ffb8e495b26855312804b57ec6b9a317aefe"
+          "sha256": "2924de7b123d797f79f4134a2ecd219760a2d262c4cb0b4ddbebfeea415085f6"
         },
         {
           "archive_mode": 420,
-          "bytes": 9100,
+          "bytes": 9790,
           "kind": "file",
           "path": "package/dist/experimental-runtime.mjs",
-          "sha256": "aa38534c23dd0311698d5b79088cd768acd88c7b843b01434910885e1bdbef76"
+          "sha256": "d3098c6b2680735a84ff7d9248def2382f3701b91214c3e4abcf670701aac179"
         },
         {
           "archive_mode": 420,
           "bytes": 6817,
           "kind": "file",
           "path": "package/dist/filter-index.d.mts",
-          "sha256": "82c0d63e80a14ab63bd3e364b6b3d587d3ea4063f2ce7dbe893442c38e91a1db"
+          "sha256": "c58f9217a532106196d1285caea043d39433d256447eafcc764a021e03a9af80"
         },
         {
           "archive_mode": 420,
@@ -75216,14 +75223,14 @@
           "bytes": 5390,
           "kind": "file",
           "path": "package/dist/index.d.mts",
-          "sha256": "7e5a3b2abd748dd0780678920a726ca7c364ecc9e90d3c91f31a3ff502fe9a31"
+          "sha256": "d96488c6351e848999bf757cfb669161f3a46537f662535d7ae9b6e138128ceb"
         },
         {
           "archive_mode": 420,
           "bytes": 1642,
           "kind": "file",
           "path": "package/dist/index.mjs",
-          "sha256": "f45fb44bf19e0c3a5151f8c623055798f72a84388c3faacf813106052bd28156"
+          "sha256": "f4a5b886f95b41dcd4085b203332926c6144636038ed41757a9feab260da1028"
         },
         {
           "archive_mode": 420,
@@ -75237,14 +75244,14 @@
           "bytes": 1113,
           "kind": "file",
           "path": "package/dist/parallel-plugin-worker.mjs",
-          "sha256": "8dca2ded767381f382b8df6659262e7481a6e62bd27ae582042ba6e355316542"
+          "sha256": "54aea3882a98ac0f0f45d1c49fa5474220fc8413faf0476c6a8b5c4e450df66d"
         },
         {
           "archive_mode": 420,
           "bytes": 575,
           "kind": "file",
           "path": "package/dist/parallel-plugin.d.mts",
-          "sha256": "bbd3cec623b0d101d96414880f697c9581b376a6d12625df0251c13f1d8d5e33"
+          "sha256": "e739a13992039a67b71186729560d0bf54248d5297c0b76e2ac88ad3930ad07b"
         },
         {
           "archive_mode": 420,
@@ -75258,70 +75265,77 @@
           "bytes": 1070,
           "kind": "file",
           "path": "package/dist/parse-ast-index.d.mts",
-          "sha256": "f052de6716ff536fdfad7a768797306ac397fb29895898e8132b710dae88d573"
+          "sha256": "ee4a4735e7fa0dbff56f81576c471e2c99afd1efbc4849e451d4b26bc9a57752"
         },
         {
           "archive_mode": 420,
           "bytes": 2148,
           "kind": "file",
           "path": "package/dist/parse-ast-index.mjs",
-          "sha256": "1d60b8f9ed2efe194d24a7a7ea633315ea85257ad71358a3313fcacc8642fdef"
+          "sha256": "9865a65966239c2aeb183c85b84a7155702808e749e0bd1bcf865b1a8209f789"
         },
         {
           "archive_mode": 420,
           "bytes": 992,
           "kind": "file",
           "path": "package/dist/plugins-index.d.mts",
-          "sha256": "cb7977a4a6efee1ee95f567a31326bf0c13d3041ddeb5f868876c8a5ed5eb31b"
+          "sha256": "21eb31c8d4421a2b703240901990a01463555e9dd49213a7f49fc605642b08f8"
         },
         {
           "archive_mode": 420,
           "bytes": 1082,
           "kind": "file",
           "path": "package/dist/plugins-index.mjs",
-          "sha256": "d326dc318de594fa1dd28853687d3670dc71ba09a64aaec52692e6c6de7fc5b3"
+          "sha256": "2b3d459b899561c184cf7cc10445daebcd072e10fc27590e4b9f7085adc5218f"
         },
         {
           "archive_mode": 420,
-          "bytes": 35039,
+          "bytes": 35052,
           "kind": "file",
-          "path": "package/dist/shared/binding-B4m_2rFW.mjs",
-          "sha256": "13e921ba3a7c2addfa2fac691237322ca99dcc1c8e59e082fde357ab95efaadb"
+          "path": "package/dist/shared/binding-CUpfdq6A.mjs",
+          "sha256": "c0bca197e7c7819c84f6b0f1ab5e3923895c5aa140e5243df72ab375554f19a1"
         },
         {
           "archive_mode": 420,
-          "bytes": 69006,
+          "bytes": 69041,
           "kind": "file",
-          "path": "package/dist/shared/binding-tzp6Hc_3.d.mts",
-          "sha256": "ac524e3a45aa716a18154c9f65cb4e0e45cb3862c752d71b3b13b6c0d86a69d8"
+          "path": "package/dist/shared/binding-CwA4xu8x.d.mts",
+          "sha256": "61a7efa5e4ed6ea473d63d7277c9cb4f38f202af99741560af2a2c2dbfac1c4e"
         },
         {
           "archive_mode": 420,
-          "bytes": 104089,
+          "bytes": 105094,
           "kind": "file",
-          "path": "package/dist/shared/bindingify-input-options-DCTviPFW.mjs",
-          "sha256": "24440a76827541433b1d3eae25d2f60ba725587f366b055720504e6591018927"
-        },
-        {
-          "archive_mode": 420,
-          "bytes": 2921,
-          "kind": "file",
-          "path": "package/dist/shared/constructors-CGQ9ItSV.d.mts",
-          "sha256": "d8f1fd662d90057823d59d7e7dbc422ad39860313bf9ea51e8a7ad3d1340328d"
+          "path": "package/dist/shared/bindingify-input-options-UCGox0BH.mjs",
+          "sha256": "607d4481b7d81c1025dd76e7c96433d9843ea40e3bef42f5ddfae5ec0326c325"
         },
         {
           "archive_mode": 420,
           "bytes": 2910,
           "kind": "file",
-          "path": "package/dist/shared/constructors-DDRbtWM1.mjs",
-          "sha256": "be2a1bc055e8fd212361b46b28345d65fdbee552c5e4f514dc9bdadc15e64aac"
+          "path": "package/dist/shared/constructors-BDv3zGhp.mjs",
+          "sha256": "754647cc9449927413bf1ef5e48420b9104bd0fd90363672541507548eb7d17e"
         },
         {
           "archive_mode": 420,
-          "bytes": 158627,
+          "bytes": 2921,
           "kind": "file",
-          "path": "package/dist/shared/create-bundler-option-DLv8UpsD.mjs",
-          "sha256": "680d84cb262ba97c2a1db62f04088c25dc2e9ecdbf1fdbcd069cb740a8174107"
+          "path": "package/dist/shared/constructors-D9cRAoTT.d.mts",
+          "sha256": "d9af08385b3d9f07e03c0b77e236092155998a3dc064e06db7d4fdf81624e956"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 159893,
+          "kind": "file",
+          "path": "package/dist/shared/create-bundler-option-DH74Qvg7.mjs",
+          "sha256": "04dcd1d0ad45a6aacf61de75aea828506ed266af1736f613f6a43e9d5458b912"
+        },
+        {
+          "archive_mode": 420,
+          "bytes": 159942,
+          "kind": "file",
+          "path": "package/dist/shared/define-config-BLptERXo.d.mts",
+          "sha256": "a12d9a918fc92f2dd1eb556af36d40bf464040d238e4b169164ef082d91dccc3"
         },
         {
           "archive_mode": 420,
@@ -75329,13 +75343,6 @@
           "kind": "file",
           "path": "package/dist/shared/define-config-Demdg3_4.mjs",
           "sha256": "e887326cc80caa4248166a9ce863134fc4f7e1314ad9a3d7e380bd1a43f746ab"
-        },
-        {
-          "archive_mode": 420,
-          "bytes": 158223,
-          "kind": "file",
-          "path": "package/dist/shared/define-config-kIZKjX8Q.d.mts",
-          "sha256": "f4bf50a5a9cd1590e8d04f957a30084bdd6314909ba44f61baa293b44dcec5ac"
         },
         {
           "archive_mode": 420,
@@ -75348,8 +75355,8 @@
           "archive_mode": 420,
           "bytes": 2956,
           "kind": "file",
-          "path": "package/dist/shared/error-Bj1xBdEY.mjs",
-          "sha256": "d668c9b65fa5dac37c2b85dbd96f22e705a94f293c0795d07563c81b16ad93df"
+          "path": "package/dist/shared/error-CBG33oNV.mjs",
+          "sha256": "1cf3b632738e0ed2e7a5bbd5787cae36cacf1e2dcc36f2c7d8b62ba08743deb8"
         },
         {
           "archive_mode": 420,
@@ -75362,8 +75369,8 @@
           "archive_mode": 420,
           "bytes": 5241,
           "kind": "file",
-          "path": "package/dist/shared/load-config-B55tUA4L.mjs",
-          "sha256": "c37bd1a625b99d139c8d5f59bd74428254e5dc58c34c144727759a8670dc6193"
+          "path": "package/dist/shared/load-config-BPjzQNro.mjs",
+          "sha256": "b4d71cc05b5372076cdfd267fa8d454261761ca9f7b48b1242dde5af3b400c7e"
         },
         {
           "archive_mode": 420,
@@ -75390,15 +75397,15 @@
           "archive_mode": 420,
           "bytes": 2131,
           "kind": "file",
-          "path": "package/dist/shared/normalize-string-or-regex-xyy0kCQR.mjs",
-          "sha256": "2ea5f29b2a9f5fb509e7f65a9b48a88cd2f179d51adeeeaad7504a84a4ca2886"
+          "path": "package/dist/shared/normalize-string-or-regex-COVDiCTB.mjs",
+          "sha256": "3c21f59d3ef2f7483f150fd2a9c5ed1eb2f9c10cad50bac95bcd4215cdff2e92"
         },
         {
           "archive_mode": 420,
           "bytes": 2628,
           "kind": "file",
-          "path": "package/dist/shared/parse-D5aRkQ8y.mjs",
-          "sha256": "750da23fd90d2d25559f410704c0129646381809b66f8e7b9b0d4fb1127b08e6"
+          "path": "package/dist/shared/parse-BFmj01mi.mjs",
+          "sha256": "68bba770b70cfb7e9f08e23cd8a39b54dc90bb3e251ed7ff7d6ceb70a621da12"
         },
         {
           "archive_mode": 420,
@@ -75411,56 +75418,56 @@
           "archive_mode": 420,
           "bytes": 5024,
           "kind": "file",
-          "path": "package/dist/shared/resolve-tsconfig-DRWFAQ3v.mjs",
-          "sha256": "785652f9d6dd7bf8a18c51e0eec17478e95f8bce487be854d8a7b19d03ee8c57"
+          "path": "package/dist/shared/resolve-tsconfig-CQ3UD0Ax.mjs",
+          "sha256": "66afa07a50a22b9e44a4f1d18b7e49cfe25bc675d421ef0286f259f3efc7b70d"
         },
         {
           "archive_mode": 420,
-          "bytes": 5393,
+          "bytes": 5611,
           "kind": "file",
-          "path": "package/dist/shared/rolldown-jmAeXo_f.mjs",
-          "sha256": "5d9f6687a36efb9153a47b8780bba27a0ccb56e8882d9600354c25cb538f8f41"
+          "path": "package/dist/shared/rolldown-BYX6bV3R.mjs",
+          "sha256": "6b3b761c3d7b8b5d728050929f64bf566ba7ec1322d4d3836320e73b0b59176e"
         },
         {
           "archive_mode": 420,
           "bytes": 6338,
           "kind": "file",
-          "path": "package/dist/shared/transform-D4RDjIPI.d.mts",
-          "sha256": "fe496a9c77ac30b9a9904332f1431bf2a8dab7e0e090edf2da59c9ed9e23f7ca"
+          "path": "package/dist/shared/transform-BH7GdGwN.d.mts",
+          "sha256": "1bab19e9536d0d7576263d98df68f6b0418d0b8caa29801523efe07293be774f"
         },
         {
           "archive_mode": 420,
           "bytes": 12019,
           "kind": "file",
-          "path": "package/dist/shared/watch-DPhTjCBr.mjs",
-          "sha256": "ffbbff11916071d02c3c9d283aff9d467166ccff6ebe20d1efb54eea2f80269e"
+          "path": "package/dist/shared/watch-CILbYpHY.mjs",
+          "sha256": "1543dfc766a4c7556ba3222fc5a1485d2d1c7cbec32eb4ef39905993a3504732"
         },
         {
           "archive_mode": 420,
           "bytes": 24322,
           "kind": "file",
           "path": "package/dist/utils-index.d.mts",
-          "sha256": "56c23d334497b71cb56d7b9a428021073ddad6e77fb47023ccaf03a0928e864d"
+          "sha256": "e2cec44934e910cf2857360f8ecd47fac8ec2a490cf032d4822feabda0eff456"
         },
         {
           "archive_mode": 420,
           "bytes": 70392,
           "kind": "file",
           "path": "package/dist/utils-index.mjs",
-          "sha256": "caa42e141b2597a238783b1a1745d6a1ad55be9861503f90db4d75a41e1881fd"
+          "sha256": "46b33ef522f43f8dea22321961f3adb23bae0c6a10f468ffab91ba146b8735b9"
         },
         {
           "archive_mode": 420,
           "bytes": 6101,
           "kind": "file",
           "path": "package/package.json",
-          "sha256": "6cbb247d5ff8ae3d45cba6af71ab424aa887835d917573ad1bb54ef6b2ff3b0f"
+          "sha256": "f46fa23bccbb2a1ee76a763b02a55853cdfea4aaf8b0f3b82e8d16bad8778020"
         }
       ],
-      "members_sha256": "811ff2598037e48c78c2a5edc0e5b27f24dc801444f68ccaa2ed596dd8cb8107",
+      "members_sha256": "fabe1b229c9a5fbfca83003a10badb715c4e2d3d3da8dd84d8447d10676914c4",
       "name": "rolldown",
       "native_binary_files": [],
-      "package_json_sha256": "6cbb247d5ff8ae3d45cba6af71ab424aa887835d917573ad1bb54ef6b2ff3b0f",
+      "package_json_sha256": "f46fa23bccbb2a1ee76a763b02a55853cdfea4aaf8b0f3b82e8d16bad8778020",
       "provenance_metadata": {
         "homepage": "https://rolldown.rs/",
         "repository": {
@@ -75469,11 +75476,11 @@
           "url": "git+https://github.com/rolldown/rolldown.git"
         }
       },
-      "resolved": "file:../../../source-inputs/npm/archives/9599dfdcee9abe9d1e1209f85d4304d963d6b5c5d39378043460e5847ed3306c.tgz",
+      "resolved": "file:../../../source-inputs/npm/archives/9e213ccc35b52a62154ff99237321d4ae806a5056832c5da6bd6880fc9126183.tgz",
       "upstream_original_sri_recomputed": true,
       "upstream_pin": {
-        "archive_filename": "9599dfdcee9abe9d1e1209f85d4304d963d6b5c5d39378043460e5847ed3306c.tgz",
-        "integrity": "sha512-8wafseiaG80xmXSfqidUNqZcylTlhmPZZt+za2m+js2sFZ8dTNlhIOV2WcbIPx2hgwPBJpEUGFAMZ9bgBBLTSQ==",
+        "archive_filename": "9e213ccc35b52a62154ff99237321d4ae806a5056832c5da6bd6880fc9126183.tgz",
+        "integrity": "sha512-eTBTTqMR6uHKLgcUqpJP8ntzDI6V4LYA8negAMBEI7gkgVvOdrx6VsvS2Ym+83KhOPdLCHWJu0w7UQFJZhHKNw==",
         "lock_paths": [
           "node_modules/rolldown"
         ],
@@ -75485,10 +75492,10 @@
           }
         ],
         "name": "rolldown",
-        "resolved": "https://registry.npmjs.org/rolldown/-/rolldown-1.2.12.tgz",
-        "version": "1.2.12"
+        "resolved": "https://registry.npmjs.org/rolldown/-/rolldown-1.2.14.tgz",
+        "version": "1.2.14"
       },
-      "version": "1.2.12"
+      "version": "1.2.14"
     },
     {
       "archive": {
@@ -91218,7 +91225,7 @@
         }
       },
       "provenance_path": "source-inputs/npm/local-distributions/zod-4.6.7-fixture-sanitized.provenance.json",
-      "provenance_sha256": "4656eae86583557b159d966529252fc092f3d764516f6e7b0a80a475085fff53",
+      "provenance_sha256": "93e84185a18f2a6eecbc594d35565d1c967005bd5c10a971e98fc7db4cfa9f6b",
       "resolved": "file:../../../source-inputs/npm/local-distributions/zod-4.6.7-fixture-sanitized.tgz",
       "upstream_original_sri_recomputed": false,
       "upstream_pin": {
@@ -91428,7 +91435,7 @@
   "provenance_signatures_verified": false,
   "schema": "rootlight.npm-local-archive-bundle/1",
   "source_scope": "retained npm distributions only; preferred native, WASI and bundled transitive sources remain unproven",
-  "upstream_lockfile_sha256": "4144a22a1770d91124d4aa6fb65b56d0add6d003abc3dd55f265a22ad4f0d110",
+  "upstream_lockfile_sha256": "db71da27debac4c0dc91a796999fb46b05e4239fc146a6fc98e83d3a3c359e63",
   "upstream_original_sri_recomputed": false,
   "verification_scope": "exact local lock projection and every retained original or declared modified distribution"
 }

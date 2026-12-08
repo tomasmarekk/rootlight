@@ -1,11 +1,11 @@
 {
   "archive_signatures_verified": false,
   "association": {
-    "canonical_lock_sha256": "4e0b9a30f9b96ea81f816fc034bcd4ca5f6ce1bc91f3df714bd74d3b29a087fb",
+    "canonical_lock_sha256": "7c92fcaf42348dd7869ccd18ab8fc47fc92c83d20d8ff9fa82ce1919396e1108",
     "expected_metadata_url": "https://registry.npmjs.org/lightningcss/1.33.0",
     "git_head": "1d680fa14e9a089c92dc0929f869d6757ae91c30",
     "kind": "caller-supplied publisher metadata matching authenticated local npm pins",
-    "npm_report_sha256": "6715f2780373573cc46fc5b231e5be41e05649a45191991fa33585db23d482ab",
+    "npm_report_sha256": "c7001c48b2d9126c90a34bf7a2b09e4415218e46e4e601394714bcc10df74646",
     "published_main_distribution": {
       "archive": {
         "bytes": 87655,
@@ -462,7 +462,7 @@
     ],
     "related_platform_producer_association_verified": false,
     "source_to_binary_association_attested": false,
-    "upstream_lock_sha256": "4144a22a1770d91124d4aa6fb65b56d0add6d003abc3dd55f265a22ad4f0d110"
+    "upstream_lock_sha256": "db71da27debac4c0dc91a796999fb46b05e4239fc146a6fc98e83d3a3c359e63"
   },
   "build_and_packaging_acceptance_verified": false,
   "frontend_source_complete": false,
@@ -489,7 +489,7 @@
     },
     "producer-inputs.json": {
       "bytes": 234363,
-      "sha256": "2d762df81f97d3bea87d9d24e89b7dd0814b5b00f0e6199bf1d55ee61b61ebdf"
+      "sha256": "aea4997447da3ee404db907288883024c21b0c289713b60460281db0f54c5fa0"
     },
     "publisher-capture.json": {
       "bytes": 609,
