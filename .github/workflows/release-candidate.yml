@@ -814,7 +814,9 @@ jobs:
 
   unsafe-inventory-macos:
     name: unsafe inventory / macos
-    needs: [prepare]
+    # Give the native package and benchmarks first access to the Apple Silicon pool.
+    needs: [prepare, unsafe-inventory-linux]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -1373,6 +1375,7 @@ jobs:
           rustup show active-toolchain
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET_TRIPLE"
       - name: Build release binaries
+        id: release-binaries
         shell: bash
         run: cargo build --release --locked --package rootlight-daemon --package rootlight-mcp
       - name: Observe first bridge process latency
@@ -1383,12 +1386,18 @@ jobs:
           -- --ignored --exact first_bridge_initialization_reports_cold_telemetry --nocapture
       - name: Verify bridge startup latency
         shell: bash
-        run: |
-          cargo test --release --locked --package rootlight-mcp --test startup_process \
-            -- --ignored --exact bridge_initializes_within_release_startup_slo
-          cargo test --release --locked --package rootlight-mcp --test startup_process \
-            -- --ignored --exact daemon_reaches_ready_within_release_startup_slo --show-output
+        run: >-
+          cargo test --release --locked --package rootlight-mcp --test startup_process
+          -- --ignored --exact bridge_initializes_within_release_startup_slo
+      - name: Verify daemon recovery latency
+        if: ${{ !cancelled() && steps.release-binaries.outcome == 'success' }}
+        shell: bash
+        run: >-
+          cargo test --release --locked --package rootlight-mcp --test startup_process
+          -- --ignored --exact daemon_reaches_ready_within_release_startup_slo --show-output
       - name: Verify cold, warm, scale, truncation, reliability, and resources
+        id: tool-performance
+        if: ${{ !cancelled() && steps.release-binaries.outcome == 'success' }}
         shell: bash
         env:
           ROOTLIGHT_PERFORMANCE_EVIDENCE: ${{ github.workspace }}/artifacts/performance/${{ matrix.target }}.json
@@ -1397,6 +1406,7 @@ jobs:
           cargo test --release --locked --package rootlight-mcp --test performance_process \
             -- --ignored --exact real_daemon_mcp_produces_all_tool_performance_evidence
       - name: Upload native release performance evidence
+        if: ${{ !cancelled() && steps.tool-performance.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rootlight-release-performance-${{ matrix.target }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}

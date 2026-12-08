@@ -96,6 +96,21 @@ class WorkflowQualityTests(unittest.TestCase):
         self.assertLess(platform.index(test), platform.index("cargo test --workspace --all-features"))
         self.assertIn("-- --ignored --exact --test-threads=1", platform)
 
+    def test_release_performance_checks_can_report_independent_failures(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "release-candidate.yml").read_text(encoding="utf-8"))
+        performance = jobs["release-performance"]
+        build, daemon = performance.split("name: Verify daemon recovery latency", 1)
+        daemon, tools = daemon.split("name: Verify cold, warm, scale, truncation, reliability, and resources", 1)
+        tools, evidence = tools.split("name: Upload native release performance evidence", 1)
+        self.assertIn("id: release-binaries", build)
+        for step in (daemon, tools):
+            self.assertIn("!cancelled() && steps.release-binaries.outcome == 'success'", step)
+            self.assertNotIn("continue-on-error", step)
+        self.assertIn("id: tool-performance", tools)
+        self.assertIn("steps.tool-performance.outcome == 'success'", evidence)
+        self.assertIn("needs: [prepare, unsafe-inventory-linux]", jobs["unsafe-inventory-macos"])
+        self.assertIn("needs.prepare.result == 'success'", jobs["unsafe-inventory-macos"])
+
     def test_platform_releases_the_completed_grammar_target_before_linking_xtask(self) -> None:
         jobs = workflow_jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
         platform = jobs["platform"]
@@ -225,6 +240,7 @@ class WorkflowQualityTests(unittest.TestCase):
         self.assertIn("if: ${{ !cancelled() && steps.integration-cache.outcome == 'success' }}", vertical)
         self.assertIn("cargo build --locked --package rootlight-daemon --package rootlight-mcp --package xtask", vertical)
         self.assertIn("mcp-vertical-check --bin-dir target/debug", vertical)
+        self.assertIn("-- --ignored --exact startup_fixture_recovers_a_complete_catalog", vertical)
         self.assertIn("if: failure() && steps.vertical-slice.outcome == 'failure'", vertical)
 
     def test_ci_declares_every_python_test_script(self) -> None:
