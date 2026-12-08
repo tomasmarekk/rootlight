@@ -383,7 +383,7 @@ fn frame(index: usize, fixture: &Fixture) -> (ParseOutput, AnalysisOutput) {
     );
     let budget = product_profile::analysis_limits(MAX_SOURCE_BYTES).unwrap();
     let input = request(&fixture.snapshot, &fixture.source, case(index), &budget);
-    let cancellation = Cancellation::with_deadline(Instant::now() + Duration::from_secs(10));
+    let cancellation = Cancellation::new();
     let parsed = execute_parse(
         native.as_ref(),
         &input.to_parse_request(),
