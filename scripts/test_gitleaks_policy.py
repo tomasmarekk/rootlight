@@ -95,7 +95,8 @@ class GitleaksPolicyTests(unittest.TestCase):
                 def run_git(*arguments: str) -> None:
                     result = subprocess.run(
                         ["git", "-c", "core.hooksPath=" + str(base / "no-hooks"),
-                         "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false",
+                         "-c", "core.autocrlf=false", "-c", "core.longpaths=true",
+                         "-c", "commit.gpgSign=false",
                          "-c", "user.name=rootlight-policy-fixture",
                          "-c", "user.email=rootlight-policy-fixture@example.invalid",
                          *arguments],
@@ -424,6 +425,31 @@ class GitleaksPolicyTests(unittest.TestCase):
 
     def test_historical_checksum_evidence_scans_clean(self) -> None:
         self.assertFalse(self.scan({HISTORICAL: (ROOT / HISTORICAL).read_bytes()}, "git"))
+
+    def test_flux_tool_checksums_are_exact_and_path_bound(self) -> None:
+        digest = "b2bcc80fe3760268f82af6e3edec3f66375913d8705d597ace75ad2242ef95e5"
+        name = f"{FLUX_ROOT}/originals/{digest}"
+        original = (ROOT / name).read_bytes()
+        self.assertEqual(hashlib.sha256(original).hexdigest(), digest)
+        lines = original.splitlines(keepends=True)
+        for mode in ("dir", "git"):
+            with self.subTest(mode=mode):
+                self.assertFalse(self.scan({name: original}, mode))
+                relocated = self.scan({"relocated/manifest": original}, mode)
+                self.assertEqual({row["RuleID"] for row in relocated}, {"generic-api-key"})
+                numbers = {row["StartLine"] for row in relocated}
+                self.assertEqual(len(numbers), 13)
+                changed = lines.copy()
+                for number in numbers:
+                    prefix, checksum = lines[number - 1].split(b" h1:")
+                    self.assertEqual(len(base64.b64decode(checksum.strip(), validate=True)), 32)
+                    replacement = base64.b64encode(hashlib.sha256(prefix).digest())
+                    changed[number - 1] = prefix + b" h1:" + replacement + b"\n"
+                findings = self.scan({name: b"".join(changed)}, mode)
+                self.assertEqual({row["StartLine"] for row in findings}, numbers)
+                index = min(numbers) - 1
+                adjacent = lines[index] + changed[index] + lines[index]
+                self.assertEqual([row["StartLine"] for row in self.scan({name: adjacent}, mode)], [2])
 
     def test_every_cargo_digest_path_detects_new_generic_and_typed_credentials(self) -> None:
         synthetic = hashlib.sha256(b"rootlight synthetic checksum negative control").hexdigest()

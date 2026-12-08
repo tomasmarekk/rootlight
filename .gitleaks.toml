@@ -2649,3 +2649,25 @@ regexes = [
   '''^em_password\ \ \ \ \ \ \ =\ "Pa55_Word"$''',
   '''^mysql_password\ =\ "Pa55_Word"$''',
 ]
+
+[[allowlists]]
+description = "Published Go module checksums in the authenticated Flux tools manifest"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/originals/b2bcc80fe3760268f82af6e3edec3f66375913d8705d597ace75ad2242ef95e5$''']
+regexes = [
+  '''(?m)^cloud\.google\.com/go/auth v0\.20\.0 h1:kXTssoVb4azsVDoUiF8KvxAqrsQcQtB53DcSgta74CA=$''',
+  '''(?m)^cloud\.google\.com/go/auth/oauth2adapt v0\.2\.8 h1:keo8NaayQZ6wimpNSmW5OPc283g65QNIiLpZnkHRbnc=$''',
+  '''(?m)^github\.com/Azure/azure-sdk-for-go/sdk/keyvault/azkeys v0\.10\.0 h1:m/sWOGCREuSBqg2htVQTBY8nOZpyajYztF0vUvSZTuM=$''',
+  '''(?m)^github\.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys v1\.5\.0 h1:MaKvxE6D0KkjOg6Wd9M00iqP5PR0kUxCfiezes4JweM=$''',
+  '''(?m)^github\.com/Azure/go-autorest/autorest/azure/auth v0\.5\.12 h1:wkAZRgT/pn8HhFyzfe9UnqOjJYqlembgCTi72Bm/xKk=$''',
+  '''(?m)^github\.com/aws/aws-sdk-go-v2/credentials v1\.19\.16 h1:r3RJBuU7X9ibt8RHbMjWE6y60QbKBiII6wSrXnapxSU=$''',
+  '''(?m)^github\.com/charmbracelet/keygen v0\.5\.0 h1:XY0fsoYiCSM9axkrU\+2ziE6u6YjJulo/b9Dghnw6MZc=$''',
+  '''(?m)^github\.com/dghubble/oauth1 v0\.7\.2 h1:pwcinOZy8z6XkNxvPmUDY52M7RDPxt0Xw1zgZ6Cl5JA=$''',
+  '''(?m)^github\.com/docker/docker-credential-helpers v0\.9\.3 h1:gAm/VtF9wgqJMoxzT3Gj5p4AqIjCBS4wrsOh9yRqcz8=$''',
+  '''(?m)^github\.com/keybase/go-keychain v0\.0\.1 h1:way\+bWYa6lDppZoZcgMbYsvC7GxljxrskdNInRtuthU=$''',
+  '''(?m)^github\.com/moby/moby/api v1\.54\.2 h1:wiat9QAhnDQjA7wk1kh/TqHz2I1uUA7M7t9SAl/JNXg=$''',
+  '''(?m)^golang\.org/x/oauth2 v0\.36\.0 h1:peZ/1z27fi9hUOFCAZaHyrpWG5lwe0RJEEEeH0ThlIs=$''',
+  '''(?m)^google\.golang\.org/api v0\.280\.0 h1:F4OfEHZhZh6a7uTufJAXXVd/2TQ8EjM4vZH\+jX/vFYk=$''',
+]
