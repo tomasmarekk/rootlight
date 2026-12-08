@@ -6170,7 +6170,8 @@ fn validate_repository_operation_contexts(connection: &Connection) -> Result<(),
             "SELECT operations.operation, operations.kind, application_meta.value
              FROM application_meta
              LEFT JOIN operations
-               ON application_meta.key =
+               ON operations.operation = unhex(substr(application_meta.key, length(?1) + 1))
+              AND application_meta.key =
                   ?1 || lower(hex(operations.operation))
              WHERE application_meta.key GLOB ?2",
         )
@@ -6215,7 +6216,8 @@ fn validate_repository_operation_planning_records(
             "SELECT operations.operation, operations.kind, application_meta.value
              FROM application_meta
              LEFT JOIN operations
-               ON application_meta.key =
+               ON operations.operation = unhex(substr(application_meta.key, length(?1) + 1))
+              AND application_meta.key =
                   ?1 || lower(hex(operations.operation))
              WHERE application_meta.key GLOB ?2",
         )
@@ -6270,8 +6272,8 @@ fn reconcile_repository_operation_contexts(connection: &Connection) -> Result<()
              WHERE key GLOB ?1
                AND NOT EXISTS (
                    SELECT 1 FROM operations
-                   WHERE application_meta.key =
-                         ?2 || lower(hex(operations.operation))
+                   WHERE operations.operation = unhex(substr(application_meta.key, length(?2) + 1))
+                     AND application_meta.key = ?2 || lower(hex(operations.operation))
                )",
             params![pattern, REPOSITORY_OPERATION_META_PREFIX],
         )
@@ -6283,8 +6285,8 @@ fn reconcile_repository_operation_contexts(connection: &Connection) -> Result<()
              WHERE key GLOB ?1
                AND NOT EXISTS (
                    SELECT 1 FROM operations
-                   WHERE application_meta.key =
-                         ?2 || lower(hex(operations.operation))
+                   WHERE operations.operation = unhex(substr(application_meta.key, length(?2) + 1))
+                     AND application_meta.key = ?2 || lower(hex(operations.operation))
                )",
             params![planning_pattern, REPOSITORY_OPERATION_PLANNING_META_PREFIX],
         )
@@ -6371,8 +6373,8 @@ fn reconcile_relative_timeout_intents(connection: &Connection) -> Result<(), Ope
              WHERE key GLOB ?1
                AND NOT EXISTS (
                    SELECT 1 FROM operations
-                   WHERE application_meta.key =
-                         ?2 || lower(hex(operations.operation))
+                   WHERE operations.operation = unhex(substr(application_meta.key, length(?2) + 1))
+                     AND application_meta.key = ?2 || lower(hex(operations.operation))
                )",
             params![pattern, RELATIVE_TIMEOUT_META_PREFIX],
         )
@@ -6387,7 +6389,8 @@ fn validate_relative_timeout_intents(connection: &Connection) -> Result<(), Oper
             "SELECT application_meta.key
              FROM application_meta
              LEFT JOIN operations
-               ON application_meta.key =
+               ON operations.operation = unhex(substr(application_meta.key, length(?1) + 1))
+              AND application_meta.key =
                   ?1 || lower(hex(operations.operation))
              WHERE application_meta.key GLOB ?2
                AND (
@@ -8751,7 +8754,7 @@ mod tests {
     fn repository_context_orphans_from_rollback_pruning_are_reconciled() {
         let temporary = tempdir().expect("temporary directory is available");
         let path = temporary.path().join("operations.sqlite");
-        let retained_operation = operation(36);
+        let retained_operation = operation(0xab);
         let pruned_operation = operation(37);
         {
             let journal = OperationJournal::open(&path).expect("journal opens");
@@ -8785,9 +8788,34 @@ mod tests {
             )
             .expect("orphaned sidecar count reads");
         assert_eq!(orphan_count, 1);
+        // A noncanonical key that decodes to a live ID is still an orphan.
+        rollback
+            .execute(
+                "INSERT INTO application_meta(key, value)
+             SELECT ?1 || hex(?2), value FROM application_meta
+             WHERE key = ?1 || lower(hex(?2))",
+                params![
+                    REPOSITORY_OPERATION_META_PREFIX,
+                    retained_operation.as_bytes().as_slice()
+                ],
+            )
+            .expect("legacy sidecar with uppercase identity inserts");
         drop(rollback);
 
         let upgraded = OperationJournal::open(&path).expect("upgraded catalog reconciles");
+        let aliases: i64 = upgraded
+            .lock_connection()
+            .expect("catalog lock")
+            .query_row(
+                "SELECT count(*) FROM application_meta WHERE key = ?1 || hex(?2)",
+                params![
+                    REPOSITORY_OPERATION_META_PREFIX,
+                    retained_operation.as_bytes().as_slice()
+                ],
+                |row| row.get(0),
+            )
+            .expect("uppercase alias count reads");
+        assert_eq!(aliases, 0);
         let retained = upgraded
             .repository_operation_context(retained_operation)
             .expect("retained context survives");
