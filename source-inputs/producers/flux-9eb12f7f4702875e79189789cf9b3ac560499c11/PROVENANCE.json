@@ -1,6 +1,8 @@
 {
   "upstream": "https://github.com/influxdata/flux",
-  "revision": "9eb12f7f4702875e79189789cf9b3ac560499c11",
+  "revision": "e642583cdfc8dd766834cacfc356489af3dcf520",
+  "upstream_git_tree": "45f1918b4a37f13657d07ceba84862a6f487b4a8",
+  "selected_parser_base_revision": "9eb12f7f4702875e79189789cf9b3ac560499c11",
   "license": "LICENSE",
   "source_tree": "upstream",
   "selected_parser": "parser",

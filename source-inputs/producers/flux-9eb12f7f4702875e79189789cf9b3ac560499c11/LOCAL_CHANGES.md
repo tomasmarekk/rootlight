@@ -1,7 +1,11 @@
 # Local parser bridge
 
-The complete upstream tree is retained unchanged at the pinned revision. The
-`parser/` selection preserves the official AST, grammar, scanner actions and
+The directory name identifies the revision used to derive the controlled parser.
+The full upstream tree follows the separately pinned revision in `PROVENANCE.json`.
+Both revisions contain identical bytes for every upstream parser input listed in
+`SELECTED_SOURCE_MAP.json`.
+
+The `parser/` selection preserves the official AST, grammar, scanner actions and
 ordinary syntax diagnostics. The controlled Ragel input and checked generated
 Rust add typed native work/cancellation authority without changing token tables.
 The controlled parser propagates `Result` through scanner/parser/conversion
