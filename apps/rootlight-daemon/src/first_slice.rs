@@ -112,17 +112,17 @@ use rootlight_service::{
     FirstSliceFactWorkDisposition, FirstSliceGenerationContext, FirstSliceGitEvidenceError,
     FirstSliceIndexAdmission, FirstSliceIndexAdmissionMetadata, FirstSliceIndexDiagnostic,
     FirstSliceIndexMode, FirstSliceIndexOperationEvidence, FirstSliceIndexOperationStrategy,
-    FirstSliceIndexOptions, FirstSliceIndexPlanning, FirstSliceIndexProgress,
-    FirstSliceIndexProvider, FirstSliceIndexReceipt, FirstSliceInvalidationTraceView,
-    FirstSliceObservedFreshness, FirstSliceOperationContext, FirstSlicePlanningDependencyKey,
-    FirstSlicePreparationError, FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError,
-    FirstSliceProjectAnalysisProgress, FirstSliceProjectAnalysisRequest, FirstSliceProjectAnalyzer,
-    FirstSliceRecoveryTarget, FirstSliceService, FirstSliceStorageAccountingState,
-    FirstSliceStoragePolicy, FirstSliceSupplementalPrefix, FirstSliceSupportInventory,
-    FirstSliceWorkingTreeSelection, HistoryChangeKind, LosslessTextReadOptions,
-    PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC, PlanChangeObjective, ProjectModuleResolution,
-    SemanticProjectLanguage, SourceEncoding as ServiceSourceEncoding, SourceReadOptions,
-    SourceTextEncoding,
+    FirstSliceIndexOptions, FirstSliceIndexPlanning, FirstSliceIndexPreparation,
+    FirstSliceIndexProgress, FirstSliceIndexProvider, FirstSliceIndexReceipt,
+    FirstSliceInvalidationTraceView, FirstSliceObservedFreshness, FirstSliceOperationContext,
+    FirstSlicePlanningDependencyKey, FirstSlicePreparationError, FirstSliceProjectAnalysis,
+    FirstSliceProjectAnalysisError, FirstSliceProjectAnalysisProgress,
+    FirstSliceProjectAnalysisRequest, FirstSliceProjectAnalyzer, FirstSliceRecoveryTarget,
+    FirstSliceService, FirstSliceStorageAccountingState, FirstSliceStoragePolicy,
+    FirstSliceSupplementalPrefix, FirstSliceSupportInventory, FirstSliceWorkingTreeSelection,
+    HistoryChangeKind, LosslessTextReadOptions, PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC,
+    PlanChangeObjective, ProjectModuleResolution, SemanticProjectLanguage,
+    SourceEncoding as ServiceSourceEncoding, SourceReadOptions, SourceTextEncoding,
     catalog::{
         CATALOG_SORT_VERSION, CatalogError, CatalogInstant, CatalogListFilter, CatalogPageRequest,
         CatalogPageSize, CatalogRepositoryRecord, CatalogRepositoryState, CatalogSnapshotId,
@@ -166,9 +166,8 @@ const RECOVERY_RETRY_RETAINED_MS: u32 = 5_000;
 const MAX_OPERATION_STATUS_WAIT_MS: u32 = 30_000;
 const OPERATION_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const PUBLICATION_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(2);
-// Recovery starts before endpoint discovery and installed MCP initialization.
-// One public request envelope lets the first repository demand arrive before
-// the worker commits to a different non-preemptible restore.
+// Keep one loader available during the first request window while the other
+// loaders restore repositories before endpoint discovery and MCP initialization.
 const INITIAL_RECOVERY_DEMAND_GRACE: Duration = Duration::from_secs(30);
 const INITIAL_RECOVERY_DEMAND_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const MAX_RECOVERY_LOAD_WORKERS: usize = 4;
@@ -4649,6 +4648,7 @@ impl Default for WatcherConfig {
 }
 
 struct WatcherWorkerResources {
+    verify_restored_sources: bool,
     journal: JournalActorHandle,
     metadata: Arc<Mutex<OperationMetadataSet>>,
     runtime: tokio::runtime::Runtime,
@@ -5224,6 +5224,7 @@ impl FirstSliceDaemon {
                 stopping.store(true, Ordering::Release);
                 FirstSliceHostError::Thread(error)
             })?;
+        let verify_restored_sources = deferred_restore.is_some();
         let (watcher_cancellation, watcher_thread) =
             match (watcher_config, watcher_runtime, watcher_nonce) {
                 (Some(config), Some(runtime), Some(nonce)) => {
@@ -5251,6 +5252,7 @@ impl FirstSliceDaemon {
                                 worker_stopping,
                                 worker_cancellation,
                                 WatcherWorkerResources {
+                                    verify_restored_sources,
                                     journal: watcher_journal,
                                     metadata: watcher_metadata,
                                     runtime,
@@ -6264,7 +6266,9 @@ impl<'a> RecoveryOperationGuard<'a> {
         &self,
         runtime: &tokio::runtime::Runtime,
     ) -> Result<(), FirstSliceHostError> {
-        sample_current_process_rss(&self.recovery.peak_rss_bytes, None);
+        if self.recovery.peak_rss_bytes.load(Ordering::Relaxed) == 0 {
+            sample_current_process_rss(&self.recovery.peak_rss_bytes, None);
+        }
         runtime
             .block_on(self.journal.update_resources_until(
                 self.recovery.operation,
@@ -6290,6 +6294,9 @@ impl<'a> RecoveryOperationGuard<'a> {
         files_examined: u64,
         bytes_examined: u64,
     ) -> Result<(), FirstSliceHostError> {
+        if files_examined == 0 && bytes_examined == 0 {
+            return Ok(());
+        }
         self.recovery.files_examined = self
             .recovery
             .files_examined
@@ -6506,12 +6513,15 @@ fn start_recovery_operations(
         )));
     }
 
+    // These operations become running in one transaction. Each records the
+    // process-wide peak up to its own terminal observation.
+    let peak_rss_bytes = Arc::new(AtomicU64::new(0));
     let mut recoveries = Vec::with_capacity(activated.len());
     for ((_, operation, _), (_, cancellation)) in prepared.into_iter().zip(activated) {
         recoveries.push(RecoveryOperation {
             operation,
             cancellation,
-            peak_rss_bytes: Arc::new(AtomicU64::new(0)),
+            peak_rss_bytes: Arc::clone(&peak_rss_bytes),
             files_examined: 0,
             bytes_examined: 0,
         });
@@ -6760,57 +6770,16 @@ fn prioritize_requested_recovery(
     lanes: &FirstSliceServiceLanes,
     recoveries: &mut [RecoveryOperationGuard<'_>],
     start: usize,
-) -> Result<(), FirstSliceHostError> {
+) -> Result<bool, FirstSliceHostError> {
     let mut demand = lanes
         .recovery_demand
         .lock()
         .map_err(|_| FirstSliceHostError::ThreadPanicked)?;
     let Some(position) = demand.take_recovery_position(recoveries, start) else {
-        return Ok(());
+        return Ok(false);
     };
     recoveries.swap(start, position);
-    Ok(())
-}
-
-fn wait_for_initial_recovery_demand(
-    lanes: &FirstSliceServiceLanes,
-    recovery_count: usize,
-    stopping: &AtomicBool,
-    cancellation: &Cancellation,
-    grace: Duration,
-) -> Result<(), FirstSliceHostError> {
-    if recovery_count <= 1 {
-        return Ok(());
-    }
-    let deadline = Instant::now()
-        .checked_add(grace)
-        .ok_or(FirstSliceHostError::Service(FirstSliceError::Limits))?;
-    loop {
-        if stopping.load(Ordering::Acquire) || cancellation.reason().is_some() {
-            return Ok(());
-        }
-        if !lanes
-            .recovery_demand
-            .lock()
-            .map_err(|_| FirstSliceHostError::ThreadPanicked)?
-            .repositories
-            .is_empty()
-        {
-            return Ok(());
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return Ok(());
-        }
-        // The recovery lane is a dedicated blocking thread. A short poll keeps
-        // shutdown responsive while giving the recovering MCP surface time to
-        // register the first interactive repository before non-preemptible work.
-        thread::park_timeout(
-            deadline
-                .saturating_duration_since(now)
-                .min(INITIAL_RECOVERY_DEMAND_POLL_INTERVAL),
-        );
-    }
+    Ok(true)
 }
 
 fn recovery_operation_id(target: FirstSliceRecoveryTarget, started_unix_ms: u64) -> OperationId {
@@ -6973,6 +6942,33 @@ impl<'scope, T: Send + 'scope> RecoveryLoadPool<'scope, T> {
         self.workers.len() < MAX_RECOVERY_LOAD_WORKERS
     }
 
+    fn admit_active_load(
+        &self,
+        demand_deadline: Instant,
+        mut prioritize: impl FnMut() -> Result<bool, FirstSliceHostError>,
+    ) -> Result<bool, FirstSliceHostError> {
+        while self.reason().is_none() {
+            let remaining = demand_deadline.saturating_duration_since(Instant::now());
+            if prioritize()?
+                || self.workers.len() + 1 < MAX_RECOVERY_LOAD_WORKERS
+                || remaining.is_zero()
+            {
+                return Ok(true);
+            }
+            // Publish a finished load and refill its slot even when no client
+            // has yet asked for a particular repository.
+            if self
+                .workers
+                .iter()
+                .any(|worker| worker.handle.is_finished())
+            {
+                break;
+            }
+            thread::park_timeout(remaining.min(INITIAL_RECOVERY_DEMAND_POLL_INTERVAL));
+        }
+        Ok(false)
+    }
+
     fn spawn<'env>(
         &mut self,
         scope: &'scope thread::Scope<'scope, 'env>,
@@ -7116,6 +7112,12 @@ fn durable_recovery_worker(
     } else {
         Vec::new()
     };
+    let _rss_sampler = active_recoveries.first().map(|operation| {
+        ProcessRssSampler::start(
+            Arc::clone(&operation.recovery.peak_rss_bytes),
+            lanes.support_state.clone(),
+        )
+    });
     publish_recovery_operations(&lanes, &active_recoveries)?;
     // The release store makes every recovery operation identity visible before
     // an unrelated repository can publish against the bootstrapped frontiers.
@@ -7132,13 +7134,9 @@ fn durable_recovery_worker(
             return Ok(());
         }
         if deferred.restore_active {
-            wait_for_initial_recovery_demand(
-                &lanes,
-                active_recoveries.len(),
-                stopping.as_ref(),
-                &cancellation,
-                INITIAL_RECOVERY_DEMAND_GRACE,
-            )?;
+            let demand_deadline = Instant::now()
+                .checked_add(INITIAL_RECOVERY_DEMAND_GRACE)
+                .ok_or(FirstSliceHostError::Service(FirstSliceError::Limits))?;
             let restore = &deferred.restore;
             let mut active_interrupted = false;
             thread::scope(|scope| {
@@ -7150,23 +7148,24 @@ fn durable_recovery_worker(
                         // slow sibling. Consume each payload before refilling its slot,
                         // keeping running plus unpublished payloads bounded by four.
                         while pool.has_capacity() && pool.reason().is_none() {
+                            if schedule.next < schedule.total
+                                && !pool.admit_active_load(demand_deadline, || {
+                                    prioritize_requested_recovery(
+                                        &lanes,
+                                        &mut active_recoveries,
+                                        schedule.next,
+                                    )
+                                })?
+                            {
+                                break;
+                            }
                             let Some(index) = schedule.next(pool.workers.is_empty()) else {
                                 break;
                             };
-                            if !schedule.retrying {
-                                prioritize_requested_recovery(
-                                    &lanes,
-                                    &mut active_recoveries,
-                                    index,
-                                )?;
-                            }
                             let recovery = &active_recoveries[index];
                             let target = recovery.target;
                             let child = recovery.cancellation().clone();
-                            let peak = Arc::clone(&recovery.recovery.peak_rss_bytes);
-                            let support = lanes.support_state.as_ref().map(Arc::clone);
                             pool.spawn(scope, index, child.clone(), move || {
-                                let _sampler = ProcessRssSampler::start(peak, support);
                                 restore.restore_active_repository(target.repository(), &child)
                             })?;
                         }
@@ -7339,10 +7338,7 @@ fn durable_recovery_worker(
                         let recovery = &active_recoveries[index];
                         let target = recovery.target;
                         let child = recovery.cancellation().clone();
-                        let peak = Arc::clone(&recovery.recovery.peak_rss_bytes);
-                        let support = lanes.support_state.as_ref().map(Arc::clone);
                         pool.spawn(scope, index, child.clone(), move || {
-                            let _sampler = ProcessRssSampler::start(peak, support);
                             restore.restore_retained_repository(
                                 target.repository(),
                                 installed_generations,
@@ -7644,6 +7640,7 @@ fn watcher_worker(
     resources: WatcherWorkerResources,
 ) -> Result<(), FirstSliceHostError> {
     let WatcherWorkerResources {
+        mut verify_restored_sources,
         journal,
         metadata,
         runtime,
@@ -7664,7 +7661,10 @@ fn watcher_worker(
             return Ok(());
         }
         if !lanes.recovery_complete.load(Ordering::Acquire) {
-            wait_for_watcher_poll(&cancellation, config.poll_interval);
+            wait_for_watcher_poll(
+                &cancellation,
+                config.poll_interval.min(WATCHER_STOP_POLL_INTERVAL),
+            );
             continue;
         }
 
@@ -7688,10 +7688,17 @@ fn watcher_worker(
                         repository.observe(fingerprint, now, config.debounce_interval);
                     }
                     None => {
-                        watched.insert(
-                            target.repository,
-                            WatchedRepository::discovered(fingerprint, now),
-                        );
+                        let mut repository = WatchedRepository::discovered(fingerprint, now);
+                        if verify_restored_sources
+                            && restored_watcher_sources_current(
+                                &lanes.service,
+                                target,
+                                &cancellation,
+                            )?
+                        {
+                            repository.reconciled(now);
+                        }
+                        watched.insert(target.repository, repository);
                     }
                 },
                 Err(WatcherScanError::Cancelled) => {
@@ -7709,6 +7716,7 @@ fn watcher_worker(
             }
         }
 
+        verify_restored_sources = false;
         for target in targets {
             let due = watched.get(&target.repository).is_some_and(|repository| {
                 repository.dirty && repository.next_attempt <= Instant::now()
@@ -7851,6 +7859,49 @@ fn watcher_reconcile_target(
         }
         Err(_) => Ok(WatcherReconcileOutcome::Degraded),
     }
+}
+
+// A restored generation already has a durable publication. Prove its sources still
+// match through the regular indexing plan before recording the watcher baseline.
+// Changed or unverifiable inputs go through the journaled reconciliation path.
+fn restored_watcher_sources_current(
+    service: &RwLock<FirstSliceService>,
+    target: &WatcherTarget,
+    cancellation: &Cancellation,
+) -> Result<bool, FirstSliceHostError> {
+    let service = service
+        .read()
+        .map_err(|_| FirstSliceHostError::ThreadPanicked)?;
+    let Some(active) = service.active_generation_for(target.repository) else {
+        return Ok(false);
+    };
+    let mode = match service.active_generation_is_deep(target.repository) {
+        Ok(true) => FirstSliceIndexMode::Deep,
+        Ok(false) => FirstSliceIndexMode::Structural,
+        Err(_) => return Ok(false),
+    };
+    let Ok(mut admission) = service.admit_repository(&target.root, cancellation) else {
+        return Ok(false);
+    };
+    let current = admission.repository == target.repository
+        && service
+            .prepare_repository_after_admission_with_options_and_observers(
+                &target.root,
+                FirstSliceIndexOptions::incremental(mode),
+                &mut admission,
+                cancellation,
+                |_| {},
+                |plan| {
+                    if plan.strategy() == FirstSliceIndexOperationStrategy::RetainedGeneration {
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                },
+            )
+            .is_ok_and(|prepared| matches!(prepared, FirstSliceIndexPreparation::Retained { receipt, .. } if receipt.generation == active));
+    service.release_index_admission(admission);
+    Ok(current)
 }
 
 fn watcher_targets(
@@ -19244,31 +19295,39 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn watcher_automatically_reconciles_add_edit_and_delete() {
-        assert_watcher_initial_reconciliation(false, FirstSliceIndexMode::Deep);
+        assert_watcher_initial_reconciliation(false, FirstSliceIndexMode::Deep, false);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn watcher_reconciles_edits_before_its_first_observation() {
-        assert_watcher_initial_reconciliation(true, FirstSliceIndexMode::Deep);
+        assert_watcher_initial_reconciliation(true, FirstSliceIndexMode::Deep, false);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn watcher_retains_unchanged_structural_generation_without_refinement() {
-        assert_watcher_initial_reconciliation(false, FirstSliceIndexMode::Structural);
+        assert_watcher_initial_reconciliation(false, FirstSliceIndexMode::Structural, false);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn watcher_refines_changed_structural_generation() {
-        assert_watcher_initial_reconciliation(true, FirstSliceIndexMode::Structural);
+        assert_watcher_initial_reconciliation(true, FirstSliceIndexMode::Structural, false);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn watcher_verifies_restored_sources_before_deciding_to_publish() {
+        assert_watcher_initial_reconciliation(false, FirstSliceIndexMode::Structural, true);
+        assert_watcher_initial_reconciliation(true, FirstSliceIndexMode::Structural, true);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn assert_watcher_initial_reconciliation(
         edit_before_start: bool,
         initial_mode: FirstSliceIndexMode,
+        verify_restored_sources: bool,
     ) {
         let storage = durable_test_tempdir();
         let paths = RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime"))
@@ -19339,6 +19398,7 @@ mod tests {
                 worker_stopping,
                 worker_cancellation,
                 WatcherWorkerResources {
+                    verify_restored_sources,
                     journal: handle,
                     metadata,
                     runtime: tokio::runtime::Builder::new_current_thread()
@@ -19382,6 +19442,15 @@ mod tests {
                 refinement_receiver.try_recv().is_err(),
                 "unchanged watcher reconciliation must not queue a semantic upgrade"
             );
+            if verify_restored_sources {
+                assert!(
+                    journal
+                        .repository_operation_contexts()
+                        .expect("journal contexts read")
+                        .is_empty(),
+                    "verifying an unchanged restored source must not publish another operation"
+                );
+            }
             return;
         }
         if edit_before_start {
@@ -27471,70 +27540,48 @@ mod tests {
     }
 
     #[test]
-    fn initial_recovery_demand_grace_is_bounded_and_skips_single_repository() {
-        let (refinement, _refinement_receiver) = mpsc::sync_channel(1);
-        let lanes = FirstSliceServiceLanes {
-            service: Arc::new(RwLock::new(
-                FirstSliceService::new(1).expect("empty service initializes"),
-            )),
-            index_serialization: Arc::new(Mutex::new(())),
-            semantic_refinements: Arc::new(Mutex::new(BTreeMap::new())),
-            graph_projections: Arc::new(Mutex::new(GraphProjectionRegistry::new())),
-            refinement,
-            recovery_ready: Arc::new(AtomicBool::new(false)),
-            recovery_complete: Arc::new(AtomicBool::new(false)),
-            recovery_admission_ready: Arc::new(AtomicBool::new(true)),
-            recovering_repositories: Arc::new(RwLock::new(BTreeMap::new())),
-            recovery_demand: Arc::new(Mutex::new(RecoveryDemandQueue::default())),
-            support_state: None,
-        };
+    fn initial_recovery_runs_without_demand_and_reserves_a_loader_for_interactive_work() {
         let stopping = AtomicBool::new(false);
         let cancellation = Cancellation::new();
+        thread::scope(|scope| {
+            let mut pool = RecoveryLoadPool::<()>::new(&stopping, &cancellation);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut releases = Vec::new();
+            for index in 0..MAX_RECOVERY_LOAD_WORKERS - 1 {
+                assert!(pool.admit_active_load(deadline, || Ok(false)).unwrap());
+                let (release, resume) = mpsc::channel();
+                releases.push(release);
+                pool.spawn(scope, index, Cancellation::new(), move || {
+                    resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            }
+            assert!(
+                pool.admit_active_load(Instant::now(), || Ok(false))
+                    .unwrap()
+            );
+            let mut polls = 0;
+            assert!(
+                pool.admit_active_load(deadline, || {
+                    polls += 1;
+                    Ok(polls == 2)
+                })
+                .unwrap()
+            );
+            assert_eq!(polls, 2);
 
-        let single_started = Instant::now();
-        wait_for_initial_recovery_demand(
-            &lanes,
-            1,
-            &stopping,
-            &cancellation,
-            Duration::from_secs(5),
-        )
-        .expect("single-repository recovery starts immediately");
-        assert!(single_started.elapsed() < Duration::from_secs(1));
-
-        let multiple_started = Instant::now();
-        wait_for_initial_recovery_demand(
-            &lanes,
-            2,
-            &stopping,
-            &cancellation,
-            Duration::from_millis(50),
-        )
-        .expect("multi-repository demand grace expires cleanly");
-        assert!(multiple_started.elapsed() >= Duration::from_millis(40));
-        assert!(multiple_started.elapsed() < Duration::from_secs(1));
-
-        let demand = Arc::clone(&lanes.recovery_demand);
-        let requested = RepositoryId::from_bytes([17; 16]);
-        let requester = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(50));
-            demand
-                .lock()
-                .expect("recovery demand writes")
-                .insert(requested);
+            releases.remove(0).send(()).unwrap();
+            assert!(!pool.admit_active_load(deadline, || Ok(false)).unwrap());
+            let (index, result) = pool.next_completed().unwrap().unwrap();
+            assert_eq!(index, 0);
+            result.unwrap();
+            assert!(pool.admit_active_load(deadline, || Ok(false)).unwrap());
+            for release in releases {
+                release.send(()).unwrap();
+            }
+            pool.finish().unwrap();
         });
-        let demand_started = Instant::now();
-        wait_for_initial_recovery_demand(
-            &lanes,
-            2,
-            &stopping,
-            &cancellation,
-            Duration::from_secs(5),
-        )
-        .expect("first interactive demand ends the grace");
-        requester.join().expect("demand requester joins");
-        assert!(demand_started.elapsed() >= Duration::from_millis(40));
-        assert!(demand_started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

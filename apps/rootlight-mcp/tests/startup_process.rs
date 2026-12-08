@@ -122,6 +122,9 @@ fn daemon_reaches_ready_within_release_startup_slo() {
     let p95 = percentile(&samples, 95);
     let p99 = percentile(&samples, 99);
     let targets = daemon_recovery_targets();
+    println!(
+        "daemon recovery ({STARTUP_REPOSITORIES} repositories, {MEASURED_SAMPLES} samples): p50={p50}us, p95={p95}us, p99={p99}us"
+    );
     assert!(
         p50 <= targets.p50 && p95 <= targets.p95 && p99 <= targets.p99,
         "daemon active-generation recovery exceeded release budget: \
@@ -245,14 +248,19 @@ fn start_healthy_daemon(state_dir: &Path, runtime_dir: &Path) -> (Child, ChildSt
         .expect("daemon readiness deadline fits Instant");
     let paths = RuntimePaths::new(state_dir.to_path_buf(), runtime_dir.to_path_buf())
         .expect("isolated runtime paths are valid");
+    let mut last_health = None;
     while Instant::now() < deadline {
         if discovery.is_file()
             && let Ok(client) =
                 Client::connect_or_start(&paths, [0x51; 16], ConnectPolicy::ExistingOnly)
-            && client.health().is_ok_and(|health| health.ready)
+            && let Ok(health) = client.health()
         {
-            let elapsed = u64::try_from(started.elapsed().as_micros()).expect("latency fits u64");
-            return (child, input, elapsed, client);
+            if health.ready {
+                let elapsed =
+                    u64::try_from(started.elapsed().as_micros()).expect("latency fits u64");
+                return (child, input, elapsed, client);
+            }
+            last_health = Some(health);
         }
         assert!(
             child
@@ -263,9 +271,13 @@ fn start_healthy_daemon(state_dir: &Path, runtime_dir: &Path) -> (Child, ChildSt
         );
         thread::sleep(EXIT_POLL_INTERVAL);
     }
+    let discovery_published = discovery.is_file();
     child.kill().expect("timed-out daemon terminates");
     let _status = child.wait().expect("timed-out daemon reaps");
-    panic!("daemon did not reach ready within the startup timeout");
+    panic!(
+        "daemon did not reach ready within {:?}: discovery={discovery_published}, last health={last_health:?}",
+        daemon_ready_timeout()
+    );
 }
 
 fn prepare_valid_catalog(
