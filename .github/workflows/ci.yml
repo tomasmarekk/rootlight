@@ -92,6 +92,8 @@ jobs:
         run: cargo check --workspace --all-targets --all-features --locked
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Verify the source-bound budget conformance report
+        run: cargo run --locked --quiet --package xtask -- budget-conformance-check
       - name: Tests
         run: cargo test --workspace --all-features --locked --no-fail-fast
       - name: Durable workspace scale contract
@@ -109,7 +111,6 @@ jobs:
           cargo run --locked --quiet --package xtask -- generate --check
           cargo run --locked --quiet --package xtask -- compatibility-check
           cargo run --locked --quiet --package xtask -- mcp-compatibility-check
-          cargo run --locked --quiet --package xtask -- budget-conformance-check
           cargo run --locked --quiet --package xtask -- policy-check
           cargo run --locked --quiet --package xtask -- license-check
           cargo run --locked --quiet --package xtask -- package-check

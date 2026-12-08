@@ -1235,7 +1235,9 @@ pub(crate) enum BudgetConformanceError {
     #[error("effective budget limits did not reconcile")]
     EffectiveLimits,
     /// A retained report differs from canonical current inputs.
-    #[error("budget-conformance report drifted: expected {expected}, observed {observed}")]
+    #[error(
+        "budget-conformance report drifted: expected {expected}, observed {observed}. Regenerate with `cargo run --locked --package xtask -- budget-conformance-check --refresh` and review the report diff"
+    )]
     ReportDrift {
         /// Retained report digest.
         expected: String,
