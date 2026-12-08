@@ -350,7 +350,7 @@
     },
     {
       "path": "xtask/src/main.rs",
-      "blake3": "e33c29eb0daf50954909e181a166aa1895d81219def98dd00dd87aedc4bed5e2"
+      "blake3": "6503f9638fffcba610cb2f3c3ed19c40bd1905628eec0daa371d525b65cc5100"
     },
     {
       "path": "xtask/src/schemas.rs",
