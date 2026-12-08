@@ -40,7 +40,7 @@ def import_bundle(project: Path, prepared: Path, capture: Path, destination: Pat
 
     Args:
         project: Existing project with independently verified all-local npm inputs.
-        prepared: Exact original three-file output of separate source acquisition.
+        prepared: Original acquisition inputs and the reviewed dependency edits for the revision.
         capture: Caller-observed publisher capture matching retained metadata.
         destination: New source-inputs/producers/lightningcss-<commit> directory;
             its nonlinked parent must already exist. No other output is accepted.

@@ -594,7 +594,7 @@
     },
     "profile.json": {
       "bytes": 5498,
-      "sha256": "0c5182d5312bdc63a9f109f15a69158da0e9494c8642cf88db045909d2ff7dfe"
+      "sha256": "a3bd8cbdd34ef801398c822e30f755c95865d3290172ddce6adb1ffdb674156d"
     },
     "rust-patches/parcel_sourcemap/.cargo_vcs_info.json": {
       "bytes": 110,
@@ -23164,8 +23164,8 @@
     "git_head": "1d680fa14e9a089c92dc0929f869d6757ae91c30",
     "path": "source-inputs/producers/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30",
     "source_tree_report": {
-      "bytes": 235462,
-      "sha256": "0668a1be31bb46fb8615de1cf0de5c34f6e659731aae6b715ff5e49fa0f1f3c3"
+      "bytes": 238915,
+      "sha256": "d9e62e25e28f3dc530b6d7f6f60fa98a85063ba8dbc0a0028fa77ac2106ff4b3"
     }
   },
   "producer_transitive_sources_complete": false,
@@ -23211,7 +23211,7 @@
         "path": "yarn.lock",
         "sha256": "3ff9e4e36efdf1bc464ce373c4823582815f2c4e19aafc263ae4a2a4a94da111",
         "source": "overlays/yarn.lock",
-        "upstream_sha256": "9930d898407018bbe5119271d90bd05c106aa4699081f8108bdc1c1edab82165"
+        "upstream_sha256": "38fcdb264298bee705ec96287b29dbb71d6004c3d8edc521c4a2023e4982c996"
       },
       {
         "path": "rootlight-patches/parcel_sourcemap/.cargo_vcs_info.json",

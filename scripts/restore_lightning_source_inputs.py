@@ -62,7 +62,7 @@ def _producer_hints(report: dict) -> tuple[set[str], dict[str, int]]:
     inventory = report.get("source_inventory")
     _require(isinstance(inventory, dict) and isinstance(inventory.get("members"), list)
              and len(inventory["members"]) <= producer.MAX_MEMBERS, "invalid_producer_member_hints")
-    files = {name: 0o644 for name in producer.STORED_NAMES - {"tree"}}
+    files = {name: 0o644 for name in (producer.STORED_NAMES | producer.maintenance_names()) - {"tree"}}
     directories, aliases, seen = {"tree"}, {}, set()
     for row in inventory["members"]:
         _require(isinstance(row, dict), "invalid_producer_member_hint")

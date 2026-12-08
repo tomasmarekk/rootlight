@@ -40,7 +40,7 @@
       "path": "yarn.lock",
       "sha256": "3ff9e4e36efdf1bc464ce373c4823582815f2c4e19aafc263ae4a2a4a94da111",
       "source": "overlays/yarn.lock",
-      "upstream_sha256": "9930d898407018bbe5119271d90bd05c106aa4699081f8108bdc1c1edab82165"
+      "upstream_sha256": "38fcdb264298bee705ec96287b29dbb71d6004c3d8edc521c4a2023e4982c996"
     },
     {
       "path": "rootlight-patches/parcel_sourcemap/.cargo_vcs_info.json",

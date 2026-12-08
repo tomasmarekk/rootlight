@@ -36,6 +36,11 @@ NPM_REPORT = "source-inputs/npm/npm-source-closure.json"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 PREPARED_NAMES = {ARCHIVE_NAME, "publisher-metadata.json", "producer-inputs.json"}
 STORED_NAMES = PREPARED_NAMES | {"publisher-capture.json", "source-tree.json", "tree"}
+MAINTENANCE_NAME = "dependency-maintenance.json"
+MAINTENANCE_PINS = {
+    "ab377f42f5aa2f7f85058408ab45dbd03caa65fe6c00f4fdc32b9611c4e51bb4":
+        "a8d8fb2064c18ae618477ce80ad36ffacbc5c1cb2f47bd44e34eab2f04f4dd08",
+}
 MAX_COMPRESSED = 64 * 1024 * 1024
 MAX_EXPANDED = 256 * 1024 * 1024
 MAX_MEMBERS = 20000
@@ -303,27 +308,28 @@ def _capture(payload: bytes, publisher: bytes) -> dict:
 def validate_prepared(project: Path, prepared: Path, capture: Path) -> tuple[dict, dict[str, bytes], dict[str, bytes]]:
     """Recompute prepared evidence and return report, retained bytes and tree files.
 
-    Requires exact three-file preparation inventory, the reviewed archive SHA-256
-    pin, canonical npm inputs and separate caller capture. Performs no writes.
+    Requires the revision's exact preparation inventory, the reviewed archive
+    and maintenance pins, canonical npm inputs and separate caller capture.
     Unsupported schemas, mutation, links or changed claims raise typed errors.
     """
     project, prepared = safe_path(project, directory=True), safe_path(prepared, directory=True)
-    _require({entry.name for entry in prepared.iterdir()} == PREPARED_NAMES, "prepared inventory differs")
+    names = PREPARED_NAMES | maintenance_names()
+    _require({entry.name for entry in prepared.iterdir()} == names, "prepared inventory differs")
     blobs = {name: read_bytes(prepared / name, MAX_COMPRESSED if name == ARCHIVE_NAME else MAX_JSON)
-             for name in sorted(PREPARED_NAMES)}
+             for name in sorted(names)}
     blobs["publisher-capture.json"] = read_bytes(capture, MAX_JSON)
     _require(digest(blobs[ARCHIVE_NAME]) == ARCHIVE_SHA256, "source archive differs from reviewed pin")
     inventory, files = _inspect_archive(blobs[ARCHIVE_NAME])
     association = publisher_association(project, blobs["publisher-metadata.json"])
     derived = prepared_report(association, inventory)
     _require(blobs["producer-inputs.json"] == json_bytes(derived), "prepared report differs from rederived inputs")
-    evidence = _tree_report(association, inventory, blobs)
-    for name in PREPARED_NAMES:
+    evidence = _maintained_tree_report(association, inventory, blobs, files)
+    for name in names:
         _require(read_bytes(prepared / name, MAX_COMPRESSED if name == ARCHIVE_NAME else MAX_JSON) == blobs[name],
                  "prepared input changed during verification")
     _require(read_bytes(capture, MAX_JSON) == blobs["publisher-capture.json"], "publisher capture changed")
     _require(publisher_association(project, blobs["publisher-metadata.json"]) == association, "npm association changed")
-    _require({entry.name for entry in prepared.iterdir()} == PREPARED_NAMES, "prepared inventory changed")
+    _require({entry.name for entry in prepared.iterdir()} == names, "prepared inventory changed")
     return evidence, blobs, files
 
 
@@ -336,7 +342,8 @@ def verify_bundle(project: Path, bundle: Path) -> dict:
     Git preserves file executable intent, not directory permissions. No writes occur.
     """
     bundle = safe_path(bundle, directory=True)
-    _require({entry.name for entry in bundle.iterdir()} == STORED_NAMES, "stored producer inventory differs")
+    names = STORED_NAMES | maintenance_names()
+    _require({entry.name for entry in bundle.iterdir()} == names, "stored producer inventory differs")
     evidence, blobs, files = _stored_inputs(project, bundle)
     _require(read_bytes(bundle / "source-tree.json", MAX_JSON) == json_bytes(evidence), "source-tree report differs")
     tree = safe_path(bundle / "tree", directory=True)
@@ -352,7 +359,7 @@ def verify_bundle(project: Path, bundle: Path) -> dict:
         directories.update(str(parent) for parent in PurePosixPath(path).parents if str(parent) != ".")
     _check_tree(tree, files, directories, modes)
     if os.name != "nt":
-        for name in STORED_NAMES - {"tree"}:
+        for name in names - {"tree"}:
             _require(stat.S_IMODE((bundle / name).stat().st_mode) == 0o644, "stored evidence mode differs")
     for name, content in blobs.items():
         _require(read_bytes(bundle / name, MAX_COMPRESSED if name == ARCHIVE_NAME else MAX_JSON) == content,
@@ -361,7 +368,7 @@ def verify_bundle(project: Path, bundle: Path) -> dict:
     _require(publisher_association(project, blobs["publisher-metadata.json"]) == evidence["association"],
              "npm association changed while checking tree")
     _check_tree(tree, files, directories, modes)
-    _require({entry.name for entry in bundle.iterdir()} == STORED_NAMES, "stored producer inventory changed")
+    _require({entry.name for entry in bundle.iterdir()} == names, "stored producer inventory changed")
     return evidence
 
 
@@ -395,15 +402,52 @@ def _tree_report(association: dict, inventory: dict, blobs: dict[str, bytes]) ->
             **{key: False for key in FALSE_CLAIMS}, "path_safety_scope": PATH_SCOPE, "licensing_scope": LICENSE_SCOPE}
 
 
+def maintenance_names() -> set[str]:
+    """Return the reviewed maintenance input required by this archive revision."""
+    return {MAINTENANCE_NAME} if ARCHIVE_SHA256 in MAINTENANCE_PINS else set()
+
+
+def _maintained_tree_report(association: dict, inventory: dict, blobs: dict, files: dict) -> dict:
+    """Project reviewed lock edits onto the producer tree after authenticating the archive."""
+    report = _tree_report(association, inventory, blobs)
+    if not maintenance_names():
+        return report
+    raw = blobs[MAINTENANCE_NAME]
+    _require(digest(raw) == MAINTENANCE_PINS[ARCHIVE_SHA256], "dependency maintenance input differs")
+    maintenance = local.original._parse_json(raw, "producer dependency maintenance")
+    _require(maintenance["schema"] == "rootlight.lightning-dependency-maintenance/1",
+             "unsupported producer dependency maintenance")
+    lock = files["yarn.lock"]
+    change = maintenance["yarn_lock"]
+    _require(digest(lock) == change["upstream_sha256"], "producer lock base differs")
+    for edit in change["edits"]:
+        before = edit["before"].encode()
+        _require(before and lock.count(before) == 1, "ambiguous producer lock edit")
+        lock = lock.replace(before, edit["after"].encode())
+    _require(digest(lock) == change["sha256"], "maintained producer lock differs")
+    files["yarn.lock"] = lock
+    effective = {"sha256": digest(lock), "bytes": len(lock)}
+    for rows in (inventory["members"], inventory["authored_input_inventory"]):
+        for row in rows:
+            if row["path"] == ROOT + "/yarn.lock":
+                row.update(effective)
+    inventory["member_inventory_sha256"] = digest(json_bytes(inventory["members"]))
+    inventory["yarn_lock"].update(effective)
+    report["maintained_files"] = {"yarn.lock": {"upstream_sha256": change["upstream_sha256"], **effective}}
+    report["maintained_package_files"] = maintenance["package_files"]
+    report["development_locks"] = maintenance.get("development_locks", [])
+    return report
+
+
 def _stored_inputs(project: Path, bundle: Path) -> tuple[dict, dict[str, bytes], dict[str, bytes]]:
     blobs = {name: read_bytes(bundle / name, MAX_COMPRESSED if name == ARCHIVE_NAME else MAX_JSON)
-             for name in sorted(PREPARED_NAMES | {"publisher-capture.json"})}
+             for name in sorted(PREPARED_NAMES | {"publisher-capture.json"} | maintenance_names())}
     _require(digest(blobs[ARCHIVE_NAME]) == ARCHIVE_SHA256, "source archive differs from reviewed pin")
     inventory, files = _inspect_archive(blobs[ARCHIVE_NAME])
     association = publisher_association(safe_path(project, directory=True), blobs["publisher-metadata.json"])
     _require(blobs["producer-inputs.json"] == json_bytes(prepared_report(association, inventory)),
              "prepared report differs from rederived inputs")
-    evidence = _tree_report(association, inventory, blobs)
+    evidence = _maintained_tree_report(association, inventory, blobs, files)
     return evidence, blobs, files
 
 

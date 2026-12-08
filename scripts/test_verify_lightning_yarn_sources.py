@@ -131,6 +131,42 @@ class YarnSourceTests(unittest.TestCase):
         with self.assertRaises((ValueError, OSError)):
             (operation or (lambda: verifier.derive_bundle(self.project, self.bundle)))()
 
+    def test_reviewed_package_edits_bind_both_the_original_and_the_expanded_file(self):
+        path = self.rows[0]["target"] / "authored root/package.json"
+        base = path.read_bytes()
+        updated = base + b"\n"
+        relative = path.relative_to(self.bundle).as_posix()
+        change = {"upstream_sha256": verifier._record(base)["sha256"], **verifier._record(updated)}
+        self.evidence["maintained_package_files"] = {relative: change}
+        self.rejection()
+        path.write_bytes(updated)
+        verified = self.publish_report()
+        self.assertEqual(verified["files"][relative]["sha256"], change["sha256"])
+        self.assertEqual(verifier.verify_bundle(self.project), verified)
+        change["upstream_sha256"] = "0" * 64
+        self.rejection()
+
+    def test_development_lock_binds_aliases_to_versioned_local_archives(self):
+        project = self.project
+        directory = project / "docs"
+        archives = directory / "archives"
+        archives.mkdir(parents=True)
+        raw, _members = archive("leaf")
+        filename = verifier.original.archive_filename("https://registry.npmjs.org/leaf/-/leaf-1.0.0.tgz")
+        stored = archives / filename
+        stored.write_bytes(raw)
+        entry = {"name": "leaf", "version": "1.0.0", "resolved": "file:archives/" + filename,
+                 "integrity": "sha512-" + base64.b64encode(hashlib.sha512(raw).digest()).decode()}
+        lock = json.dumps({"lockfileVersion": 3, "packages": {"": {}, "node_modules/alias": entry}}).encode()
+        (directory / "package-lock.json").write_bytes(lock)
+        relative = "docs/package-lock.json"
+        files = {relative: verifier._record(lock)}
+        self.assertEqual(verifier._development_archives(project, [relative], files, set()), 1)
+        self.assertEqual(files["docs/archives/" + filename]["sha256"], verifier._record(raw)["sha256"])
+        stored.write_bytes(raw + b"changed")
+        with self.assertRaisesRegex(ValueError, "integrity_differs"):
+            verifier._development_archives(project, [relative], {relative: files[relative]}, set())
+
     def test_exact_originals_expansion_licenses_modes_and_local_association_reverify(self):
         before = {str(path): path.read_bytes() for path in self.tree.iterdir()}
         report = self.publish_report()

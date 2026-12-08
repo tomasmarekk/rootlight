@@ -129,6 +129,26 @@ class AuthoredFixture:
 
 
 class VerificationTests(AuthoredFixture, unittest.TestCase):
+    def test_reviewed_lock_edits_preserve_the_archive_and_bind_the_working_tree(self):
+        base = self.files[verifier.ROOT + "/yarn.lock"]
+        updated = base.replace(b"1.0.0", b"1.1.0")
+        input_bytes = verifier.json_bytes({
+            "schema": "rootlight.lightning-dependency-maintenance/1",
+            "yarn_lock": {"upstream_sha256": verifier.digest(base), "sha256": verifier.digest(updated),
+                          "edits": [{"before": "1.0.0", "after": "1.1.0"}]},
+            "package_files": {},
+        })
+        maintenance = self.prepared / verifier.MAINTENANCE_NAME
+        maintenance.write_bytes(input_bytes)
+        with patch.dict(verifier.MAINTENANCE_PINS, {verifier.ARCHIVE_SHA256: verifier.digest(input_bytes)}):
+            report, blobs, tree = verifier.validate_prepared(self.project, self.prepared, self.capture)
+            self.assertEqual(tree["yarn.lock"], updated)
+            self.assertEqual(blobs[verifier.ARCHIVE_NAME], self.payload)
+            self.assertEqual(report["source_inventory"]["yarn_lock"]["sha256"], verifier.digest(updated))
+            maintenance.write_bytes(input_bytes + b" ")
+            with self.assertRaisesRegex(ValueError, "maintenance input differs"):
+                verifier.validate_prepared(self.project, self.prepared, self.capture)
+
     def test_rederive_preserves_all_bytes_modes_licenses_and_raw_lock_scope(self):
         evidence, blobs, files = verifier.validate_prepared(self.project, self.prepared, self.capture)
         self.assertEqual(files, {name[len(verifier.ROOT) + 1:]: value for name, value in self.files.items()})

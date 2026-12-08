@@ -1,0 +1,75 @@
+{
+  "development_locks": [
+    "packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package-lock.json"
+  ],
+  "package_files": {
+    "packages/9ca865f47cfc625fd778526fb0e3d42a427d6faf89d9d0b61dec5e4bd3b55d2b/package/package.json": {
+      "bytes": 820,
+      "sha256": "f8cb68586a9715128cdcf5622bb247c823573cedf6972f104f19c21e7d4a16d2",
+      "upstream_sha256": "72a0f0148bd771df8a91b4d2880bb87248313fca5e399a8d3fa69b747c96adfd"
+    },
+    "packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/docusaurus.config.js": {
+      "bytes": 1844,
+      "sha256": "30bf5d3940130ae531deb21a44b3f74bcd4681aabd073a7c156a7eea08950abe",
+      "upstream_sha256": "212e633b61b68f13edaf10cb9c0f86f8f26fb486f6d6a36b6bb35f3efe511c3d"
+    },
+    "packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package-lock.json": {
+      "bytes": 719904,
+      "sha256": "71f1a46f620a88f153106b0e57ac8e25bc68a24b9fec1acdfd0ea9ce79468e98",
+      "upstream_sha256": "731d34a8ef7f119f7d22608df2a9450d4343de869474fd6f86d7599829d9d941"
+    },
+    "packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/package.json": {
+      "bytes": 1200,
+      "sha256": "c618d8893050849963fa7870751dda042c82effce7d6ecc0118a830f9676dcd3",
+      "upstream_sha256": "8585296da543d960d1beecbf245251345a73e0e935aa53914355c73eaabb453c"
+    },
+    "packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/versioned_sidebars/version-1.1.1-sidebars.json": {
+      "bytes": 95,
+      "sha256": "feef9a38d30247f7ef62fc17d1b83284c83949cd646f9b522f905e859f62a0ee",
+      "upstream_sha256": "98873dfeb715e92f6023f8330a5623a57a7eae902c90ce2d912dcdced8112ffb"
+    },
+    "packages/c375dbd8de6abed3c81b8830791ec4fc10616839dbe699c5bd4810c6b07baa15/package/docs/versioned_sidebars/version-2.0.0-sidebars.json": {
+      "bytes": 95,
+      "sha256": "feef9a38d30247f7ef62fc17d1b83284c83949cd646f9b522f905e859f62a0ee",
+      "upstream_sha256": "e6a2696de6b76ae2e88789602fea06247d4d22a7d5483777762bb37b8431c232"
+    },
+    "packages/e8da633f7ff2a1e78dc00213c8d5d89192c84c4afccb70a565e072941cd68a46/package/package.json": {
+      "bytes": 4645,
+      "sha256": "edbc71b0fc53f020625263465a8de739ff0db4daa51813b03a17782087367223",
+      "upstream_sha256": "d67eb92c2fa135fad617d40f5c7ab86a4f7e943205e8bacbcc957c9bb2be9b05"
+    },
+    "packages/f43e572de494e4c5e44b3f45a77b0d44540899ea379636a763b84d2941f61284/package/package.json": {
+      "bytes": 1817,
+      "sha256": "de527887a45ac13b2272ffe294851ddac1d5717d59ca461572c08b4930da14b1",
+      "upstream_sha256": "474e0b6fe5567d3045668ecf06f0be661171b2c589b27dd0e16977bee5090aab"
+    },
+    "packages/f6ceaa15ed008ab00c32da77724a164e294b6cc41be560d20156790ca1344749/package/package.json": {
+      "bytes": 1445,
+      "sha256": "7ce01a660a9365388953123fc4a62a6beb82d8b8572ded0b4e2d19ce195ceca6",
+      "upstream_sha256": "3b1e47918b62551e9b368f82f64e8942d4a67915fd7dbea0a8ed43428aa8e8fc"
+    }
+  },
+  "schema": "rootlight.lightning-dependency-maintenance/1",
+  "yarn_lock": {
+    "edits": [
+      {
+        "after": "\ncross-spawn@^6.0.5:\n  version \"6.0.10\"\n  resolved \"https://registry.yarnpkg.com/cross-spawn/-/cross-spawn-6.0.10.tgz#6e6b54f1a344b0f098b853cd61341266f935b5ec\"\n  integrity sha512-mnRI2snHxN8nPvnqtsrVOngbIkcUnyary9aVcA7+tlvMDPRMo0Uo5zqrQl6AvuIdzlbiXGyOTvQ+meGTYaTi4A==\n  dependencies:\n    nice-try \"^1.0.4\"\n",
+        "before": "\ncross-spawn@^6.0.5:\n  version \"6.0.6\"\n  resolved \"https://registry.yarnpkg.com/cross-spawn/-/cross-spawn-6.0.6.tgz#30d0efa0712ddb7eb5a76e1e8721bffafa6b5d57\"\n  integrity sha512-VqCUuhcd1iB+dsv8gxPttb5iZh/D0iubSP21g36KXdEuf6I5JiioesUVjpCdHV9MZRUfVFlvwtIUyPfxo5trtw==\n  dependencies:\n    nice-try \"^1.0.4\"\n"
+      },
+      {
+        "after": "\npostcss-selector-parser@^6.1.2:\n  version \"6.1.6\"\n  resolved \"https://registry.yarnpkg.com/postcss-selector-parser/-/postcss-selector-parser-6.1.6.tgz#b2dbe250e407e5334ee2e8f0ef8b2e6d164fde7e\"\n  integrity sha512-BK87/Qgti3DIcgS2PaCVoteFIkjIFvCJBizZDIVSjdlFNg4Jv+SRqbN2JONb/qQUH4ZFqfXYF+izg15W2HVRvA==\n  dependencies:\n    util-deprecate \"^1.0.2\"\n\n",
+        "before": "\npostcss-selector-parser@^6.1.2:\n  version \"6.1.2\"\n  resolved \"https://registry.yarnpkg.com/postcss-selector-parser/-/postcss-selector-parser-6.1.2.tgz#27ecb41fb0e3b6ba7a1ec84fff347f734c7929de\"\n  integrity sha512-Q8qQfPiZ+THO/3ZrOrO0cJJKfpYCagtMUkXbnEfmgUjwXg6z/WBeOyS9APBBPCTSiDV+s4SwQGu8yFsiMRIudg==\n  dependencies:\n    cssesc \"^3.0.0\"\n    util-deprecate \"^1.0.2\"\n\n"
+      },
+      {
+        "after": "    tar-fs \"2.1.1\"\n    unbzip2-stream \"1.4.3\"\n    ws \"8.23.1\"\n\nreact-error-overlay@6.0.9:\n",
+        "before": "    tar-fs \"2.1.1\"\n    unbzip2-stream \"1.4.3\"\n    ws \"8.2.3\"\n\nreact-error-overlay@6.0.9:\n"
+      },
+      {
+        "after": "  integrity sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==\n\nws@8.23.1:\n  version \"8.23.1\"\n  resolved \"https://registry.yarnpkg.com/ws/-/ws-8.23.1.tgz#7e32c1948f0a77872fa2fd0580970683986b5fdc\"\n  integrity sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==\n\nyaml@^1.10.2:\n",
+        "before": "  integrity sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==\n\nws@8.2.3:\n  version \"8.2.3\"\n  resolved \"https://registry.yarnpkg.com/ws/-/ws-8.2.3.tgz#63a56456db1b04367d0b721a0b80cae6d8becbba\"\n  integrity sha512-wBuoj1BDpC6ZQ1B7DWQBYVLphPWkm8i9Y0/3YdHjHKHiohOJ1ws+3OccDWtH+PoC9DZD5WOTrJvNbWvjS6JWaA==\n\nyaml@^1.10.2:\n"
+      }
+    ],
+    "sha256": "38fcdb264298bee705ec96287b29dbb71d6004c3d8edc521c4a2023e4982c996",
+    "upstream_sha256": "9930d898407018bbe5119271d90bd05c106aa4699081f8108bdc1c1edab82165"
+  }
+}

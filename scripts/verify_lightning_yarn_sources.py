@@ -168,6 +168,45 @@ def _inputs(project: Path) -> tuple[dict, bytes, bytes, bytes]:
     return evidence, manifest, lock, source_report
 
 
+def _development_archives(bundle: Path, locks: list[str], files: dict, directories: set[str]) -> int:
+    """Authenticate local npm archives selected by reviewed development locks, including aliases."""
+    archive_pins = {}
+    for relative in locks:
+        original._safe_path(relative, "development lock")
+        _require(relative in files and PurePosixPath(relative).name == "package-lock.json",
+                 "unknown_development_lock")
+        raw = producer.read_bytes(bundle / relative, MAX_REPORT)
+        _require(_record(raw)["sha256"] == files[relative]["sha256"], "development_lock_digest_differs")
+        lock = original._parse_json(raw, "development lock")
+        _require(lock.get("lockfileVersion") == 3 and "" in lock["packages"], "unsupported_development_lock")
+        folder = PurePosixPath(relative).parent / "archives"
+        _require(str(folder) not in directories, "development_archive_directory_collision")
+        directories.add(str(folder))
+        for placement, package in lock["packages"].items():
+            if not placement:
+                continue
+            alias = original._name_from_lock_path(placement)
+            name = original._package_name(package.get("name", alias), "development package name")
+            version = original._version(package["version"], "development package version")
+            url = f"{original.REGISTRY_URL}{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
+            filename = original.archive_filename(url)
+            _require(package["resolved"] == "file:archives/" + filename, "nonlocal_development_archive")
+            path = str(folder / filename)
+            integrity = package["integrity"]
+            _require(archive_pins.setdefault(path, integrity) == integrity, "development_archive_pin_conflict")
+    total = 0
+    for path, integrity in archive_pins.items():
+        _require(path not in files, "development_archive_member_collision")
+        raw = producer.read_bytes(bundle / path, MAX_COMPRESSED)
+        total += len(raw)
+        _require(total <= MAX_TOTAL_EXPANDED, "development_archive_byte_limit")
+        hashes = original._integrity(integrity, "development archive")
+        _require(all(hashlib.new(algorithm, raw).digest() == expected for algorithm, expected in hashes.values()),
+                 "development_archive_integrity_differs")
+        files[path] = {**_record(raw), "mode": 0o644}
+    return len(archive_pins)
+
+
 def _derive(project: Path, bundle: Path, *, require_report: bool) -> dict:
     project = producer.safe_path(project, directory=True)
     bundle = producer.safe_path(bundle, directory=True)
@@ -188,6 +227,8 @@ def _derive(project: Path, bundle: Path, *, require_report: bool) -> dict:
     _require({entry.name for entry in (bundle / "packages").iterdir()} == stems,
              "package_inventory_differs")
     files, directories, packages = {}, {"archives", "packages"}, []
+    maintained = evidence.get("maintained_package_files", {})
+    pending = dict(maintained)
     expanded_total = member_total = 0
     for pin in pins:
         archive_path = "archives/" + pin["archive_filename"]
@@ -207,8 +248,15 @@ def _derive(project: Path, bundle: Path, *, require_report: bool) -> dict:
             else:
                 files[path] = {"bytes": member["bytes"], "sha256": member["sha256"],
                                "mode": 0o755 if member["archive_mode"] & 0o111 else 0o644}
+                if path in pending:
+                    replacement = pending.pop(path)
+                    _require(member["sha256"] == replacement["upstream_sha256"],
+                             "maintained_package_base_differs")
+                    files[path].update(bytes=replacement["bytes"], sha256=replacement["sha256"])
         packages.append({"pin": pin, "archive_path": archive_path, "expanded_path": expanded_path,
                          "published_package": proof})
+    _require(not pending, "maintained_package_member_missing")
+    development_count = _development_archives(bundle, evidence.get("development_locks", []), files, directories)
     report = {
         "schema": "rootlight.lightning-yarn-source-closure/1",
         "producer": {"path": PRODUCER_PATH, "git_head": producer.COMMIT,
@@ -218,7 +266,7 @@ def _derive(project: Path, bundle: Path, *, require_report: bool) -> dict:
         "pin_graph": graph, "packages": packages, "archive_count": len(packages),
         "expanded_tar_bytes": expanded_total, "member_count": member_total,
         "files": dict(sorted(files.items())), "directories": sorted(directories),
-        "original_archives_verified": True, "expanded_distribution_bytes_verified": True,
+        "original_archives_verified": True, "expanded_distribution_bytes_verified": not maintained,
         "source_scope": "published Yarn distributions, not complete implementation preferred sources",
         "mode_scope": "archive modes retained; file executable intent755/644; Git does not retain directory modes",
         "path_safety_scope": producer.PATH_SCOPE, "licensing_scope": producer.LICENSE_SCOPE,
@@ -227,6 +275,10 @@ def _derive(project: Path, bundle: Path, *, require_report: bool) -> dict:
                    "members_total": MAX_TOTAL_MEMBERS, "package_json_bytes": MAX_MANIFEST},
         **{key: False for key in FALSE_CLAIMS},
     }
+    if maintained:
+        report["maintained_package_files"] = maintained
+    if development_count:
+        report["development_archive_count"] = development_count
     canonical = producer.json_bytes(report)
     _require(len(canonical) <= MAX_REPORT, "report_byte_limit")
     if REPORT_NAME in names:

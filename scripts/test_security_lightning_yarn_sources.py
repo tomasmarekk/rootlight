@@ -194,7 +194,7 @@ class YarnSecurityPolicyTests(unittest.TestCase):
         self.assertEqual(rule["regexTarget"], "match")
         self.assertEqual(rule["targetRules"], ["generic-api-key"])
         self.assertEqual(len(rule["paths"]), 1)
-        self.assertEqual(len(rule["regexes"]), 24)
+        self.assertEqual(len(rule["regexes"]), 25)
         name = _literal(rule["paths"][0])
         self.assertTrue(name.endswith("/yarn-originals/yarn-source-closure.json"))
         self.assertEqual(rule["paths"][0], "^" + re.escape(name).replace(r"\-", "-") + "$")
@@ -222,11 +222,11 @@ class YarnSecurityPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="rootlight-yarn-inventory-") as temporary:
             path = Path(temporary) / "baseline.toml"
             path.write_text(baseline, encoding="utf-8")
-            self.assertEqual(len(self.scan({name: originals}, path)), 24)
+            self.assertEqual(len(self.scan({name: originals}, path)), 25)
         self.assertFalse(self.scan({name: originals}))
         self.assertFalse(self.scan({name: (ROOT / name).read_bytes()}))
-        self.assertEqual(len(self.scan({"relocated/" + name: originals})), 24)
-        self.assertEqual(len(self.scan({name: originals.replace(b"token", b"Token")})), 24)
+        self.assertEqual(len(self.scan({"relocated/" + name: originals})), 25)
+        self.assertEqual(len(self.scan({name: originals.replace(b"token", b"Token")})), 25)
         synthetic = hashlib.sha256(b"rootlight synthetic yarn inventory credential").hexdigest()
         changed = f'api_key = "{synthetic}"\n'.encode()
         changed += b"token = 'glpat-" + b"0123456789" + b"abcdefghijkl'\n"

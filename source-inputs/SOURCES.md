@@ -141,9 +141,11 @@ acceptance remain unverified.
 ## Native producer inputs
 
 `producers/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/`
-retains the original source archive and complete authored tree associated with
-the exact locked Lightning CSS distribution. Both supplied MPL-2.0 licenses,
-upstream patches, Cargo manifests and lock, and the raw Yarn lock are preserved.
+retains the source archive associated with the locked Lightning CSS distribution.
+The working tree applies the Yarn lock edits in `dependency-maintenance.json`.
+The verifier authenticates that file against the reviewed archive revision and
+checks the base and result of the edits. The archive preserves the original
+lock, both MPL-2.0 licenses, upstream patches and Cargo inputs.
 Upstream ignore files are inert data, not rules for excluding producer sources.
 
 `scripts/import_lightning_producer_sources.py` publishes only already reviewed
@@ -167,11 +169,19 @@ qualify frontend or full-product source completeness.
 
 The separate
 `producer-dependencies/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/yarn-originals/`
-namespace stores original distributions from the producer's authored Yarn lock,
-their complete expanded published inventories, and `yarn-source-closure.json`.
-It is not the consumer npm lock or part of the authored producer archive. Shared
-distribution identities remain separate inputs; optional and other-platform
-archives are retained rather than filtered by the preparation host.
+namespace stores the distributions selected by the maintained Yarn lock and
+their expanded working trees. `yarn-source-closure.json` records each original
+archive member and the effective digest of every working file. For maintained
+package manifests, the htmlnano documentation lock and its Docusaurus config
+and sidebars, `dependency-maintenance.json` binds both versions to the same path.
+The maintained documentation lock resolves each npm placement to a tarball in
+its adjacent `archives/` directory. The verifier derives the registry tarball
+identity from the package name and version, preserves npm aliases, and checks
+the lock's integrity digest against every local archive. Node and npm can build
+the documentation with an empty dependency cache using
+`npm ci --offline --ignore-scripts` followed by `npm run build`.
+The explicit domhandler 5 pin keeps npm's offline resolver on the reviewed
+version. The lock includes optional and other-platform archives.
 
 `scripts/verify_lightning_yarn_sources.py` independently rederives the raw-lock
 selectors, root dependency edges and reachability. Every registry archive must
@@ -299,9 +309,9 @@ broader claims remain false in installation and observation evidence.
 ### Effective native security profile
 
 `producer-security/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/`
-contains the executable profile used by the controlled installer. The complete
-original upstream tree and historical locks remain immutable provenance. They
-are not the installer's fallback when the security profile is absent or invalid.
+contains the executable profile used by the controlled installer. Each native
+overlay's `upstream_sha256` identifies its input in the maintained producer
+tree. The original source archive retains the historical locks.
 The profile supports native binding builds, Flow declarations, TypeScript checks,
 and native binding tests. Website publishing, benchmarks, WASM packaging and AST
 regeneration remain preserved upstream material outside this supported profile.
