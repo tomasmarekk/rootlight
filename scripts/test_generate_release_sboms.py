@@ -4,12 +4,16 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from zipfile import ZipFile
+
+from verify_release_web_sbom import verify_web_inventory
 
 
 MODULE_PATH = Path(__file__).with_name("generate-release-sboms.py")
@@ -20,6 +24,50 @@ SPEC.loader.exec_module(release_sboms)
 
 
 class ReleaseSbomTests(unittest.TestCase):
+    def test_signing_checks_the_lock_and_the_packaged_bytes(self) -> None:
+        lock_path = "node_modules/builder/node_modules/@fixture/view"
+        lock = json.dumps({"packages": {
+            "": {"version": "0.1.0"},
+            lock_path: {"version": "2.0.1", "integrity": _integrity(b"library")},
+        }}).encode()
+        root = {
+            "bom-ref": "urn:rootlight:npm-application:web-ui",
+            "properties": [{"name": "rootlight:npm:package-lock-sha256",
+                            "value": hashlib.sha256(lock).hexdigest()}],
+        }
+        library = {
+            "bom-ref": "fixture",
+            "purl": "pkg:npm/%40fixture/view@2.0.1",
+            "name": "@fixture/view",
+            "version": "2.0.1",
+            "properties": [{"name": "rootlight:npm:lock-path", "value": lock_path}],
+            "hashes": [{"alg": "SHA-512", "content": hashlib.sha512(b"library").hexdigest()}],
+        }
+        name = "share/rootlight/web/assets/app.js"
+        asset = {"type": "file", "name": name, "hashes": [
+            {"alg": "SHA-256", "content": hashlib.sha256(b"asset").hexdigest()},
+        ]}
+        document = {"components": [root, library], "metadata": {"component": {"components": [asset]}}}
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = Path(temporary) / "candidate.zip"
+            with ZipFile(archive, "w") as package:
+                package.writestr(name, b"asset")
+            verify_web_inventory(document, lock, archive)
+            for label, mutate in (
+                ("lock digest", lambda d: d["components"][0]["properties"].clear()),
+                ("missing npm package", lambda d: d["components"].pop()),
+                ("duplicate npm package", lambda d: d["components"].append(library)),
+                ("wrong version", lambda d: d["components"][1].update(version="1.0.0")),
+                ("wrong integrity", lambda d: d["components"][1]["hashes"].clear()),
+                ("missing asset", lambda d: d["metadata"]["component"]["components"].clear()),
+                ("wrong asset hash", lambda d: d["metadata"]["component"]["components"][0]["hashes"].clear()),
+            ):
+                with self.subTest(case=label):
+                    changed = copy.deepcopy(document)
+                    mutate(changed)
+                    with self.assertRaises(ValueError):
+                        verify_web_inventory(changed, lock, archive)
+
     def test_npm_inventory_includes_production_and_build_dependencies(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             workspace = Path(temporary)

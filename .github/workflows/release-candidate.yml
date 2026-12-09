@@ -937,8 +937,11 @@ jobs:
           from pathlib import Path
           import zipfile
 
+          from scripts.verify_release_web_sbom import verify_web_inventory
+
           candidates = Path("artifacts/release-candidates")
           sboms = Path("artifacts/release-sbom")
+          web_lock = Path("apps/rootlight-web/frontend/package-lock.json").read_bytes()
           targets = {
               "aarch64-apple-darwin",
               "aarch64-unknown-linux-gnu",
@@ -1000,23 +1003,7 @@ jobs:
                   or properties != expected_properties
               ):
                   raise SystemExit(f"{target} release SBOM differs")
-              component_names = {
-                  item.get("name") for item in document.get("components", [])
-              } | {
-                  item.get("name")
-                  for item in document.get("metadata", {})
-                  .get("component", {})
-                  .get("components", [])
-              }
-              if not {
-                  "@cosmos.gl/graph",
-                  "@heroui/react",
-                  "react",
-                  "react-dom",
-                  "share/rootlight/web/asset-manifest.json",
-                  "share/rootlight/web/index.html",
-              } <= component_names:
-                  raise SystemExit(f"{target} release SBOM lacks web inventory")
+              verify_web_inventory(document, web_lock, archive)
               relative = path.relative_to(sboms).as_posix()
               checksum_lines.append(
                   f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {relative}\n"
