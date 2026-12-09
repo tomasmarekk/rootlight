@@ -254,6 +254,10 @@ fn real_daemon_mcp_produces_all_tool_performance_evidence() {
             let outcome = response_outcome(&response);
             if !matches!(outcome, PerformanceSampleOutcome::Succeeded) && failure_details.len() < 3
             {
+                eprintln!(
+                    "{} sample {ordinal} ({phase:?}) failed: {response}",
+                    case.tool
+                );
                 failure_details.push(response.clone());
             }
             if case.tool == "repo.index" && matches!(outcome, PerformanceSampleOutcome::Succeeded) {

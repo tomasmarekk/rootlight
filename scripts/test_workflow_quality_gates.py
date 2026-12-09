@@ -107,7 +107,11 @@ class WorkflowQualityTests(unittest.TestCase):
             self.assertIn("!cancelled() && steps.release-binaries.outcome == 'success'", step)
             self.assertNotIn("continue-on-error", step)
         self.assertIn("id: tool-performance", tools)
-        self.assertIn("steps.tool-performance.outcome == 'success'", evidence)
+        passing, blocked = evidence.split("name: Retain blocked tool performance measurements", 1)
+        self.assertIn("steps.tool-performance.outcome == 'success'", passing)
+        self.assertIn("steps.tool-performance.outcome == 'failure'", blocked)
+        self.assertIn("rootlight-blocked-performance-", blocked)
+        self.assertIn("path: artifacts/performance/${{ matrix.target }}.json", blocked)
         self.assertIn("needs: [prepare, unsafe-inventory-linux]", jobs["unsafe-inventory-macos"])
         self.assertIn("needs.prepare.result == 'success'", jobs["unsafe-inventory-macos"])
 
