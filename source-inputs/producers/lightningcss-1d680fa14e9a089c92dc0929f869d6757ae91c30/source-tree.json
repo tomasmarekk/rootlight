@@ -490,6 +490,11 @@
       "sha256": "2fed6e2836a597a18d6e8b3814165cbb14b97e867ab84db39f75b2e65ae675df",
       "upstream_sha256": "1e5d40b696de1fcf894f4790dd75790ab147a9a06c3e57ee5010b3e8bb649511"
     },
+    "packages/9478190e5de777b718014eeb6b52aa9e70873269da6170cc3ec41560b345e3b4/package/package.json": {
+      "bytes": 2135,
+      "sha256": "5776dccfb4628c8144c5cedd33538665d6c61a80f82fc9312a2f4fa5c2ceafc0",
+      "upstream_sha256": "2a705e90f585b4be8de1b3c5cd15a6fd40151f6242bf94f1da095eef2fe56302"
+    },
     "packages/9ca865f47cfc625fd778526fb0e3d42a427d6faf89d9d0b61dec5e4bd3b55d2b/package/package.json": {
       "bytes": 820,
       "sha256": "f8cb68586a9715128cdcf5622bb247c823573cedf6972f104f19c21e7d4a16d2",
@@ -551,8 +556,8 @@
   },
   "retained_inputs": {
     "dependency-maintenance.json": {
-      "bytes": 6502,
-      "sha256": "ce25af4b97caef24c31210080d579f72aeef7d7cd23c588cccd84ec3fae4b2d8"
+      "bytes": 6810,
+      "sha256": "aaf8473d177587ed51802e8b740d8dc865dc01f6a3c51aea571fd379f9d34c4f"
     },
     "lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30.tar.gz": {
       "bytes": 7575823,
