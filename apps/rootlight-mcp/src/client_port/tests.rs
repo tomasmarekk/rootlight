@@ -9,6 +9,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use rootlight_client::{
@@ -224,6 +225,7 @@ enum Call {
 #[derive(Clone, Default)]
 struct FakeAsyncClient {
     calls: Arc<Mutex<Vec<Call>>>,
+    index_error: Arc<Mutex<Option<ClientError>>>,
     index_state: Option<OperationState>,
     deep_rebuild: bool,
     resolve_symbols: bool,
@@ -288,6 +290,9 @@ impl AsyncFirstSliceClient for FakeAsyncClient {
             mode,
             timeout,
         });
+        if let Some(error) = self.index_error.lock().expect("index error locks").take() {
+            return Box::pin(async move { Err(error) });
+        }
         let selected_mode = match mode {
             RepositoryIndexMode::Auto => RepositoryIndexMode::Structural,
             RepositoryIndexMode::Structural => RepositoryIndexMode::Structural,
@@ -1597,6 +1602,96 @@ async fn native_port_forwards_test_filters_and_change_impact_policy_options() {
     assert_eq!(*max_depth, Some(4));
     assert_eq!(*min_confidence, Some(650));
     assert_eq!(*include_tests, Some(true));
+}
+
+#[tokio::test]
+async fn repository_index_replays_transient_contention_with_the_same_identity_and_budget() {
+    let fixture = tempfile::tempdir().expect("repository fixture is available");
+    let fake = FakeAsyncClient::default();
+    let busy = PublicError::builder(ErrorCode::Busy, "repository index is still running")
+        .retryable()
+        .build()
+        .expect("retryable admission");
+    *fake.index_error.lock().expect("index error locks") =
+        Some(ClientError::Public(Box::new(busy)));
+    let calls = Arc::clone(&fake.calls);
+    let executor = FirstSliceToolExecutor::new(NativeFirstSliceClientPort::with_client(
+        fake,
+        authorized_root(fixture.path()),
+    ))
+    .expect("executor initializes");
+    let output: RepoIndexOutput = execute(
+        &executor,
+        VerticalTool::RepoIndex,
+        json!({"root": path_argument(fixture.path()), "mode": "deep", "detached": true}),
+    )
+    .await;
+    assert!(matches!(output, OperationToolResponse::Success(_)));
+    let calls = calls.lock().expect("calls lock");
+    assert!(matches!(calls.as_slice(), [
+        Call::RepositoryIndex { root, operation, detached: true, mode: RepositoryIndexMode::Deep, timeout },
+        Call::RepositoryIndex { root: retry_root, operation: retry_operation, detached: true, mode: RepositoryIndexMode::Deep, timeout: retry_timeout }
+    ] if root == retry_root && operation == retry_operation && retry_timeout.duration() < timeout.duration()));
+}
+
+#[tokio::test]
+async fn repository_index_preserves_persistent_busy_cancellation_and_deadline() {
+    let timeout = RequestTimeout::new(Duration::from_secs(5)).expect("valid timeout");
+    for (delay_ms, cancelled, expected_attempts) in [(1, false, 2), (1, true, 1), (5_000, false, 1)]
+    {
+        let attempts = AtomicUsize::new(0);
+        let (_sender, receiver) = watch::channel(cancelled);
+        let error =
+            super::submit_index_with_retry(timeout, RequestCancellation { receiver }, |_| {
+                attempts.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async move {
+                    let error =
+                        PublicError::builder(ErrorCode::Busy, "repository index is still running")
+                            .retry_after(Duration::from_millis(delay_ms))
+                            .operation(operation())
+                            .build()
+                            .expect("busy response");
+                    Err(ClientError::Public(Box::new(error)))
+                })
+            })
+            .await
+            .expect_err("persistent contention stays visible");
+        assert_eq!(attempts.load(Ordering::Relaxed), expected_attempts);
+        let public = error.as_public_error().expect("public error is preserved");
+        assert_eq!(public.operation(), Some(operation()));
+        assert_eq!(public.retry_after_ms(), Some(delay_ms));
+    }
+}
+
+#[tokio::test]
+async fn repository_index_does_not_replay_transport_timeouts_or_permanent_errors() {
+    let invalid = PublicError::builder(ErrorCode::InvalidArgument, "invalid argument")
+        .build()
+        .expect("public error");
+    for error in [
+        ClientError::RequestTimedOut,
+        ClientError::Public(Box::new(invalid)),
+    ] {
+        let expected_kind = std::mem::discriminant(&error);
+        let expected_public = error.as_public_error().cloned();
+        let reply = Mutex::new(Some(error));
+        let result = super::submit_index_with_retry(
+            super::request_timeout().expect("valid timeout"),
+            cancellation(),
+            |_| {
+                let error = reply
+                    .lock()
+                    .expect("reply locks")
+                    .take()
+                    .expect("a single submission");
+                Box::pin(async move { Err(error) })
+            },
+        )
+        .await
+        .expect_err("the original error remains visible");
+        assert_eq!(std::mem::discriminant(&result), expected_kind);
+        assert_eq!(result.as_public_error(), expected_public.as_ref());
+    }
 }
 
 #[tokio::test]

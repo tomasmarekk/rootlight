@@ -57,6 +57,7 @@ use crate::{
 };
 
 const CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const INDEX_RETRY_FALLBACK: Duration = Duration::from_millis(25);
 
 const fn provenance_label(
     level: rootlight_mcp_contract::vertical::ProvenanceLevel,
@@ -1193,7 +1194,7 @@ impl FirstSliceClientPort for NativeFirstSliceClientPort {
     fn repository_index(
         &self,
         request: RepositoryIndexPortRequest,
-        _cancellation: RequestCancellation,
+        cancellation: RequestCancellation,
     ) -> ClientPortFuture<RepositoryIndexPortResponse> {
         let root = match self.repository_root.authorize(request.root()) {
             Ok(root) => root,
@@ -1209,10 +1210,17 @@ impl FirstSliceClientPort for NativeFirstSliceClientPort {
                 IndexMode::Deep => ClientRepositoryIndexMode::Deep,
                 IndexMode::Rebuild => ClientRepositoryIndexMode::Rebuild,
             };
-            let mut result = client
-                .repository_index(root, operation, request.detached(), requested_mode, timeout)
-                .await
-                .map_err(|error| map_operation_client_error(error, operation))?;
+            let mut result = submit_index_with_retry(timeout, cancellation, |remaining| {
+                client.repository_index(
+                    root.clone(),
+                    operation,
+                    request.detached(),
+                    requested_mode,
+                    remaining,
+                )
+            })
+            .await
+            .map_err(|error| map_operation_client_error(error, operation))?;
             if let Some(wait_ms) = request.wait_ms()
                 && !matches!(
                     result.state,
@@ -1999,6 +2007,45 @@ fn unavailable<T>() -> ClientPortFuture<T> {
 
 fn request_timeout() -> Result<RequestTimeout, ClientPortError> {
     RequestTimeout::new(CLIENT_REQUEST_TIMEOUT).map_err(|_| ClientPortError::Executor)
+}
+
+// MCP callers cannot supply the daemon's operation ID. Replay the same submission
+// once when the daemon explicitly asks for a retry, within the original deadline.
+async fn submit_index_with_retry(
+    timeout: RequestTimeout,
+    mut cancellation: RequestCancellation,
+    submit: impl Fn(RequestTimeout) -> AsyncClientFuture<RepositoryIndex>,
+) -> Result<RepositoryIndex, ClientError> {
+    let deadline = tokio::time::Instant::now() + timeout.duration();
+    let error = match submit(timeout).await {
+        Ok(index) => return Ok(index),
+        Err(error) => error,
+    };
+    let Some(busy) = error
+        .as_public_error()
+        .filter(|public| public.code() == ErrorCode::Busy && public.retryable())
+    else {
+        return Err(error);
+    };
+    let delay = busy
+        .retry_after_ms()
+        .map_or(INDEX_RETRY_FALLBACK, Duration::from_millis);
+    if delay.saturating_add(RequestTimeout::MINIMUM)
+        >= deadline.saturating_duration_since(tokio::time::Instant::now())
+    {
+        return Err(error);
+    }
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return Err(error),
+        () = tokio::time::sleep(delay) => {}
+    }
+    let Ok(remaining) =
+        RequestTimeout::new(deadline.saturating_duration_since(tokio::time::Instant::now()))
+    else {
+        return Err(error);
+    };
+    submit(remaining).await
 }
 
 fn random_operation_id() -> Result<OperationId, ClientPortError> {
