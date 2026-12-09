@@ -491,11 +491,25 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rootlight-release-candidate-${{ matrix.target }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/release-candidate-first
+          path: |
+            artifacts/release-candidate-first/rootlight-${{ inputs.release_version }}-${{ matrix.target }}.zip
+            artifacts/release-candidate-first/rootlight-${{ inputs.release_version }}-${{ matrix.target }}.zip.sha256
+            artifacts/release-candidate-first/rootlight-${{ inputs.release_version }}-${{ matrix.target }}.zip.blake3
+            artifacts/release-candidate-first/${{ matrix.target }}.candidate.json
+            artifacts/release-candidate-first/${{ matrix.target }}.lifecycle.json
+            artifacts/release-candidate-first/${{ matrix.target }}.web-smoke.json
           if-no-files-found: error
           retention-days: 90
           overwrite: false
           include-hidden-files: false
+      - name: Retain installed MCP diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rootlight-installed-mcp-diagnostics-${{ matrix.target }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/release-candidate-first/${{ matrix.target }}.lifecycle.mcp-vertical
+          if-no-files-found: ignore
+          retention-days: 7
 
   release-candidate-evidence:
     name: release package reproducibility / linux

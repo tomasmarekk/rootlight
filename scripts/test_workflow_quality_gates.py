@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import textwrap
 import unittest
 from unittest.mock import patch
@@ -36,6 +37,36 @@ def required_jobs(workflow: str, aggregate: str) -> set[str]:
 
 
 class WorkflowQualityTests(unittest.TestCase):
+    def test_candidate_upload_selects_only_release_files(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "release-candidate.yml").read_text(encoding="utf-8"))
+        upload = jobs["release-package-candidate"].split("name: Upload immutable release candidate\n", 1)[1]
+        upload, diagnostics = upload.split("name: Retain installed MCP diagnostics\n", 1)
+        paths = re.search(r"(?m)^          path: \|\n((?:            [^\n]+\n)+)", upload)
+        self.assertIsNotNone(paths)
+        version, target = "1.2.3", "x86_64-apple-darwin"
+        archive = f"rootlight-{version}-{target}.zip"
+        expected = {
+            archive, f"{archive}.sha256", f"{archive}.blake3",
+            f"{target}.candidate.json", f"{target}.lifecycle.json", f"{target}.web-smoke.json",
+        }
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stage = root / "artifacts/release-candidate-first"
+            evidence = stage / f"{target}.lifecycle.mcp-vertical"
+            evidence.mkdir(parents=True)
+            (evidence / "transcript.json").touch()
+            for name in expected | {"unexpected.json", "other.zip"}:
+                (stage / name).touch()
+            selected = {
+                path.relative_to(stage).as_posix()
+                for pattern in paths.group(1).splitlines()
+                for path in root.glob(pattern.strip().replace("${{ inputs.release_version }}", version)
+                                      .replace("${{ matrix.target }}", target))
+            }
+            self.assertEqual(selected, expected)
+            self.assertIn(f"path: {evidence.relative_to(root).as_posix()}\n",
+                          diagnostics.replace("${{ matrix.target }}", target))
+
     def test_required_jobs_match_the_workflow_and_fail_closed(self) -> None:
         for filename, aggregate in (
             ("ci.yml", "ci-required"),
