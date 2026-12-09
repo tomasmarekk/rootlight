@@ -7,8 +7,66 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import publish_npm_packages
+
+
+class RegistryVisibilityTests(unittest.TestCase):
+    packed = {"integrity": "sha512-test", "shasum": "1" * 40, "path": Path("native.tgz")}
+
+    def setUp(self) -> None:
+        self.registry = self.enterContext(patch.object(publish_npm_packages, "registry_metadata"))
+        self.publish = self.enterContext(patch.object(publish_npm_packages, "publish_tarball"))
+        self.sleep = self.enterContext(patch.object(publish_npm_packages.time, "sleep"))
+
+    def publish_and_verify(self) -> str:
+        return publish_npm_packages.publish_and_verify("native", "0.3.0", "latest", self.packed)
+
+    def test_slow_version_and_tag_propagation_publishes_once(self) -> None:
+        elapsed = 0.0
+
+        def advance(seconds: float) -> None:
+            nonlocal elapsed
+            elapsed += seconds
+
+        def metadata(spec: str) -> dict | None:
+            self.assertEqual(spec, "native@0.3.0")
+            if elapsed < 420:
+                return None
+            version = "0.3.0" if elapsed >= 450 else "0.2.0"
+            return {"dist": self.packed, "dist-tags": {"latest": version}}
+
+        self.registry.side_effect = metadata
+        self.sleep.side_effect = advance
+        with patch.object(publish_npm_packages.time, "monotonic", side_effect=lambda: elapsed):
+            self.assertEqual(self.publish_and_verify(), "published")
+        self.publish.assert_called_once_with(self.packed["path"], "latest")
+
+    def test_existing_version_is_reused(self) -> None:
+        self.registry.return_value = {"dist": self.packed, "dist-tags": {"latest": "0.3.0"}}
+        self.assertEqual(self.publish_and_verify(), "existing")
+        self.publish.assert_not_called()
+        self.sleep.assert_not_called()
+
+    def test_existing_version_with_different_bytes_fails_immediately(self) -> None:
+        self.registry.return_value = {
+            "dist": {**self.packed, "shasum": "0" * 40},
+            "dist-tags": {"latest": "0.2.0"},
+        }
+        with self.assertRaisesRegex(publish_npm_packages.NpmPublicationError, "identity differs"):
+            self.publish_and_verify()
+        self.publish.assert_not_called()
+        self.sleep.assert_not_called()
+
+    def test_timeout_identifies_which_version_is_still_absent(self) -> None:
+        self.registry.return_value = None
+        with (
+            patch.object(publish_npm_packages.time, "monotonic", side_effect=[0, 0, 900]),
+            self.assertRaisesRegex(publish_npm_packages.NpmPublicationError, "native@0.3.0 package version"),
+        ):
+            self.publish_and_verify()
+        self.publish.assert_called_once()
 
 
 class PublicationTests(unittest.TestCase):

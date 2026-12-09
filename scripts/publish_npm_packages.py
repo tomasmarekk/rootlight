@@ -35,7 +35,8 @@ SOURCE_REVISION_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 INTEGRITY_PATTERN = re.compile(r"^sha512-[A-Za-z0-9+/]+={0,2}$")
 SHASUM_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 MAX_COMMAND_OUTPUT_BYTES = 1024 * 1024
-REGISTRY_PROPAGATION_SECONDS = 120
+REGISTRY_PROPAGATION_SECONDS = 15 * 60
+REGISTRY_POLL_SECONDS = 15
 
 
 class NpmPublicationError(RuntimeError):
@@ -105,15 +106,7 @@ def publish_packages(
         package = read_json_regular(package_dir / "package.json", 128 * 1024)
         validate_package_json(package, expected_name, version, source_revision)
         packed = pack_package(package_dir, tarballs)
-        package_spec = f"{expected_name}@{version}"
-        registry = registry_dist(package_spec)
-        status = "existing"
-        if registry is None:
-            publish_tarball(packed["path"], tag)
-            registry = wait_for_registry(package_spec)
-            status = "published"
-        require_matching_dist(registry, packed)
-        require_distribution_tag(expected_name, tag, version)
+        status = publish_and_verify(expected_name, version, tag, packed)
         audit_packages.append(
             {
                 "integrity": packed["integrity"],
@@ -243,19 +236,27 @@ def pack_package(package_dir: Path, tarballs: Path) -> dict[str, Any]:
     }
 
 
-def registry_dist(package_spec: str) -> dict[str, Any] | None:
-    completed = run_command(["npm", "view", package_spec, "dist", "--json"])
+def registry_metadata(package_spec: str) -> dict[str, Any] | None:
+    completed = run_command(
+        ["npm", "view", package_spec, "dist", "dist-tags", "--json", "--prefer-online"]
+    )
     if completed.returncode == 0:
         try:
             value = json.loads(completed.stdout)
         except json.JSONDecodeError as error:
             raise NpmPublicationError("npm registry returned invalid JSON") from error
-        if not isinstance(value, dict):
-            raise NpmPublicationError("npm registry returned an unexpected dist document")
+        if (
+            not isinstance(value, dict)
+            or not isinstance(value.get("dist"), dict)
+            or not isinstance(value.get("dist-tags"), dict)
+        ):
+            raise NpmPublicationError(
+                f"npm registry returned invalid metadata for {package_spec}"
+            )
         return value
     if "E404" in completed.stderr or "404 Not Found" in completed.stderr:
         return None
-    raise NpmPublicationError("npm registry lookup failed")
+    raise NpmPublicationError(f"npm registry lookup failed for {package_spec}")
 
 
 def publish_tarball(path: Path, tag: str) -> None:
@@ -276,28 +277,45 @@ def publish_tarball(path: Path, tag: str) -> None:
         raise NpmPublicationError("npm trusted publication failed")
 
 
-def wait_for_registry(package_spec: str) -> dict[str, Any]:
-    deadline = time.monotonic() + REGISTRY_PROPAGATION_SECONDS
-    while time.monotonic() < deadline:
-        dist = registry_dist(package_spec)
-        if dist is not None:
-            return dist
-        time.sleep(5)
-    raise NpmPublicationError("published npm package did not become visible")
+def publish_and_verify(name: str, version: str, tag: str, packed: dict[str, Any]) -> str:
+    spec = f"{name}@{version}"
+    metadata = registry_metadata(spec)
+    status = "existing"
+    if metadata is None:
+        print(f"Publishing {spec} with tag {tag}", flush=True)
+        publish_tarball(packed["path"], tag)
+        status = "published"
+        metadata = registry_metadata(spec)
+    started = time.monotonic()
+    next_report = started
+    while True:
+        if metadata is not None:
+            require_matching_dist(spec, metadata["dist"], packed)
+            if metadata["dist-tags"].get(tag) == version:
+                print(f"Verified {spec} and tag {tag} ({status})", flush=True)
+                return status
+        now = time.monotonic()
+        remaining = started + REGISTRY_PROPAGATION_SECONDS - now
+        waiting_for = f"tag {tag}" if metadata is not None else "package version"
+        if remaining <= 0:
+            raise NpmPublicationError(
+                f"timed out waiting for {spec} {waiting_for} after {now - started:.0f}s"
+            )
+        if now >= next_report:
+            print(f"Waiting for {spec} {waiting_for} ({now - started:.0f}s)", flush=True)
+            next_report = now + 60
+        time.sleep(min(REGISTRY_POLL_SECONDS, remaining))
+        metadata = registry_metadata(spec)
 
 
-def require_matching_dist(registry: dict[str, Any], packed: dict[str, Any]) -> None:
+def require_matching_dist(
+    spec: str, registry: dict[str, Any], packed: dict[str, Any]
+) -> None:
     if (
         registry.get("integrity") != packed["integrity"]
         or registry.get("shasum") != packed["shasum"]
     ):
-        raise NpmPublicationError("npm registry tarball identity differs")
-
-
-def require_distribution_tag(name: str, tag: str, version: str) -> None:
-    value = command_json(["npm", "view", name, "dist-tags", "--json"])
-    if not isinstance(value, dict) or value.get(tag) != version:
-        raise NpmPublicationError("npm distribution tag differs after publication")
+        raise NpmPublicationError(f"npm registry tarball identity differs for {spec}")
 
 
 def command_output(command: list[str]) -> str:
