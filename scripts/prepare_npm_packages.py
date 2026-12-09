@@ -158,8 +158,8 @@ def prepare_release(
         archive = candidates_dir / f"rootlight-{version}-{target.triple}.zip"
         verify_archive_digest(archive)
         extract_candidate(archive, package_dir, target, version, source_revision)
-        write_json_new(
-            package_dir / "package.json",
+        write_package_metadata(
+            workspace, package_dir,
             platform_package_json(target, version, source_revision),
         )
         published.append(publication_record(target.package_name, package_dir.name))
@@ -200,8 +200,8 @@ def prepare_host(
     package_dir.mkdir()
     verify_archive_digest(archive)
     extract_candidate(archive, package_dir, target, version, source_revision)
-    write_json_new(
-        package_dir / "package.json",
+    write_package_metadata(
+        workspace, package_dir,
         platform_package_json(target, version, source_revision),
     )
 
@@ -235,8 +235,7 @@ def prepare_bootstrap(workspace: Path, version: str, output_dir: Path) -> None:
         package_dir = output_dir / target.directory_name
         package_dir.mkdir()
         package = platform_package_json(target, version, None)
-        package["description"] = "Rootlight npm trusted-publisher security bootstrap"
-        write_json_new(package_dir / "package.json", package)
+        write_package_metadata(workspace, package_dir, package)
         write_text_new(
             package_dir / "SECURITY-BOOTSTRAP.txt",
             "This deprecated version exists only to establish npm trusted publishing.\n",
@@ -397,7 +396,6 @@ def platform_package_json(
     package: dict[str, object] = common_package_json(
         target.package_name,
         version,
-        f"Native Rootlight distribution for {target.triple}",
         source_revision,
     )
     package["os"] = [target.os_name]
@@ -412,6 +410,7 @@ def platform_package_json(
         "share",
         "LICENSE",
         "NOTICE",
+        "README.md",
         "package-manifest.json",
         "SECURITY-BOOTSTRAP.txt",
     ]
@@ -430,7 +429,6 @@ def write_root_package(
     package = common_package_json(
         ROOT_PACKAGE,
         version,
-        "Official native Rootlight CLI and MCP distribution",
         source_revision,
     )
     if include_runtime:
@@ -459,24 +457,26 @@ def write_root_package(
             output_dir / "SECURITY-BOOTSTRAP.txt",
             "This deprecated version exists only to establish npm trusted publishing.\n",
         )
-    write_json_new(output_dir / "package.json", package)
+    write_package_metadata(workspace, output_dir, package)
     copy_regular(workspace / "LICENSE", output_dir / "LICENSE", 1024 * 1024)
-    copy_regular(
-        workspace / "packaging/npm/README.md", output_dir / "README.md", 256 * 1024
-    )
+
+
+def write_package_metadata(workspace: Path, output_dir: Path, package: dict[str, object]) -> None:
+    readme = output_dir / "README.md"
+    copy_regular(workspace / "packaging/npm/README.md", readme, 256 * 1024)
+    description = readme.read_text(encoding="utf-8").splitlines()[0]
+    write_json_new(output_dir / "package.json", {**package, "description": description})
 
 
 def common_package_json(
     name: str,
     version: str,
-    description: str,
     source_revision: str | None,
 ) -> dict[str, object]:
     tag = f"v{version}"
     package: dict[str, object] = {
         "name": name,
         "version": version,
-        "description": description,
         "license": PACKAGE_LICENSE,
         "type": "module",
         "engines": {"node": ">=22.14.0"},

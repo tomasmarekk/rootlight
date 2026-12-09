@@ -53,17 +53,12 @@ class PackagePreparationTests(unittest.TestCase):
                     "preuninstall": "node ./bin/preuninstall.mjs",
                 },
             )
-            readme = (output / "rootlight/README.md").read_text(encoding="utf-8")
-            self.assertIn("rootlight web", readme)
-            self.assertIn("http://127.0.0.1:43127/", readme)
-            self.assertIn(
-                "npm update --global @tomasmarekk/rootlight",
-                readme,
-            )
-            self.assertIn(
-                "npm uninstall --global @tomasmarekk/rootlight",
-                readme,
-            )
+            public_text = "This project is currently in the development phase."
+            for record in order:
+                directory = output / record["directory"]
+                self.assertEqual((directory / "README.md").read_text(encoding="utf-8"), public_text + "\n")
+                manifest = json.loads((directory / "package.json").read_bytes())
+                self.assertEqual(manifest["description"], public_text)
             for runtime_file in (
                 "rootlight.mjs",
                 "rootlight-mcp.mjs",
