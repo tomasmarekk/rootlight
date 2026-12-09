@@ -383,18 +383,13 @@ pub(super) fn exercise(
         })?;
     let input = arguments(&cancel_source)?;
     catalog.validate_input(TOOL, &input)?;
-    let id = process.begin_tool_request(
+    process.begin_tool_request(
         transcript,
         "occurrences.cancellable-request",
         TOOL,
         catalog.contract_version(TOOL)?,
         input,
-    )?;
-    process.notification(
-        transcript,
-        "occurrences.cancel".to_owned(),
-        "notifications/cancelled",
-        json!({"requestId": id, "reason": "cancel exact occurrence read"}),
+        Some(("occurrences.cancel", "cancel exact occurrence read")),
     )?;
     let ping = process.request(
         transcript,

@@ -791,18 +791,13 @@ fn cancel_find(
     let literal = format!("{}z", "x".repeat(60 * 1024 - 1));
     let input = arguments(index, reference, &literal);
     catalog.validate_input("source.find", &input)?;
-    let id = process.begin_tool_request(
+    process.begin_tool_request(
         transcript,
         "literal.cancellable-request",
         "source.find",
         catalog.contract_version("source.find")?,
         input,
-    )?;
-    process.notification(
-        transcript,
-        "literal.cancel".to_owned(),
-        "notifications/cancelled",
-        json!({"requestId":id,"reason":"cancel literal scan"}),
+        Some(("literal.cancel", "cancel literal scan")),
     )?;
     let ping = process.request(
         transcript,

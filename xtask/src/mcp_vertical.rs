@@ -1038,6 +1038,7 @@ fn exercise_attached_cancellation(
         "repo.index",
         catalog.contract_version("repo.index")?,
         arguments,
+        None,
     )?;
     let (durable_admission_latency_us, durable_admission_counts) =
         wait_until_operation_admitted(operation_journal, admission_started)?;
@@ -5145,6 +5146,7 @@ impl McpProcess {
         tool: &str,
         contract_version: &str,
         arguments: Value,
+        immediate_cancel: Option<(&str, &str)>,
     ) -> Result<u64, VerticalError> {
         let id = self.next_request_id;
         self.next_request_id = self
@@ -5169,17 +5171,43 @@ impl McpProcess {
                 source,
             })?;
         request_bytes.push(b'\n');
+        let request_end = request_bytes.len();
+        if let Some((_, reason)) = immediate_cancel {
+            // Write the adjacent frames before transcript accounting can let a fast read finish.
+            let cancel = json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {"requestId": id, "reason": reason}
+            });
+            serde_json::to_writer(&mut request_bytes, &cancel).map_err(|source| {
+                VerticalError::Json {
+                    action: "serialize MCP cancellation",
+                    source,
+                }
+            })?;
+            request_bytes.push(b'\n');
+        }
         let started = Instant::now();
         self.write(&request_bytes)?;
         let elapsed = started.elapsed();
         transcript.record(
             self.session,
             request_label.to_owned(),
-            &request_bytes,
+            &request_bytes[..request_end],
             None,
             elapsed,
             true,
         )?;
+        if let Some((label, _)) = immediate_cancel {
+            transcript.record(
+                self.session,
+                label.to_owned(),
+                &request_bytes[request_end..],
+                None,
+                elapsed,
+                false,
+            )?;
+        }
         Ok(id)
     }
 
@@ -5246,7 +5274,7 @@ impl McpProcess {
             })?;
         transcript.record(
             self.session,
-            label,
+            label.clone(),
             request,
             Some((&response_bytes, &response)),
             elapsed,
@@ -5256,9 +5284,11 @@ impl McpProcess {
             Some(expected) if response["id"].as_u64() == Some(expected) => {}
             None if response["id"].is_null() => {}
             _ => {
-                return Err(VerticalError::Invariant(
-                    "MCP response did not preserve the request identity",
-                ));
+                return Err(VerticalError::ResponseIdentity {
+                    label,
+                    expected: expected_id,
+                    received: response["id"].as_u64(),
+                });
             }
         }
         Ok(Exchange { response, elapsed })
@@ -7058,6 +7088,14 @@ pub(crate) enum VerticalError {
     UnexpectedChildEof,
     #[error("MCP child emitted an oversized JSONL record")]
     McpOutputTooLarge,
+    #[error(
+        "MCP response identity mismatch for {label} (expected {expected:?}, received {received:?})"
+    )]
+    ResponseIdentity {
+        label: String,
+        expected: Option<u64>,
+        received: Option<u64>,
+    },
     #[error("MCP reader thread panicked")]
     ReaderThreadPanicked,
     #[error("{name} failed with {status}: {stderr}")]
@@ -7091,7 +7129,9 @@ impl VerticalError {
             Self::OperationJournal(_) => "operation_journal_probe",
             Self::Io { .. } => "io",
             Self::Json { .. } | Self::Utf8 { .. } | Self::OwnedUtf8 { .. } => "encoding",
-            Self::Invariant(_) | Self::CheckedToolDomain { .. } => "invariant",
+            Self::Invariant(_) | Self::CheckedToolDomain { .. } | Self::ResponseIdentity { .. } => {
+                "invariant"
+            }
             Self::RequestTimedOut => "request_timeout",
             Self::DaemonReadyTimedOut { .. } => "daemon_ready_timeout",
             Self::DaemonAdmissionTimedOut => "daemon_admission_timeout",
