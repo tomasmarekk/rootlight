@@ -177,7 +177,7 @@ impl Fixture {
 
 fn provider() -> Arc<TreeSitterProvider> {
     Arc::new(
-        TreeSitterProvider::new(
+        TreeSitterProvider::new_deferred(
             RuntimeConfig::new(
                 16 * 1024,
                 4096,
