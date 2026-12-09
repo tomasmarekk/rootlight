@@ -171,11 +171,11 @@ impl<'generation> LexicalProjectionBuilder<'generation> {
             document.entities.iter().map(|entity| entity.id),
             document.entities.len(),
         )?;
-        for envelope in &document.extensions {
+        for ordinal in 0..document.extensions.len() {
             cancellation
                 .check()
                 .map_err(|cancelled| QueryError::Cancelled(cancelled.reason()))?;
-            signatures.observe_with_checkpoint(envelope, || {
+            signatures.observe_with_checkpoint(generation, ordinal, || {
                 cancellation
                     .check()
                     .map_err(|cancelled| QueryError::Cancelled(cancelled.reason()))
@@ -952,14 +952,14 @@ fn project_scoped_source_documents(
         observation.as_deref_mut(),
         |observation| &mut observation.signature_observation_micros,
         |mut observation| {
-            for envelope in &document.extensions {
+            for ordinal in 0..document.extensions.len() {
                 cancellation
                     .check()
                     .map_err(|cancelled| QueryError::Cancelled(cancelled.reason()))?;
                 if let Some(observation) = observation.as_deref_mut() {
                     observation.observed_envelopes += 1;
                 }
-                signatures.observe_with_checkpoint(envelope, || {
+                signatures.observe_with_checkpoint(generation, ordinal, || {
                     cancellation
                         .check()
                         .map_err(|cancelled| QueryError::Cancelled(cancelled.reason()))
@@ -1237,16 +1237,23 @@ impl<'document> RetainedSignatureIndex<'document> {
 
     pub(super) fn observe_with_checkpoint(
         &mut self,
-        envelope: &'document rootlight_ir::ExtensionEnvelope,
+        generation: &'document GenerationSnapshot,
+        ordinal: usize,
         mut checkpoint: impl FnMut() -> Result<(), QueryError>,
     ) -> Result<(), QueryError> {
         checkpoint()?;
+        let envelope = generation
+            .document()
+            .extensions
+            .get(ordinal)
+            .ok_or(QueryError::IndexDrift)?;
         if !self.candidate(envelope) {
             return Ok(());
         }
         if envelope.version == rootlight_ir::LEXICAL_SIGNATURE_BATCH_VERSION {
-            let batch =
-                rootlight_ir::VerifiedSignatureBatch::read(envelope, || checkpoint().is_ok());
+            let batch = generation
+                .canonical_document()
+                .read_signature_batch(ordinal, || checkpoint().is_ok());
             checkpoint()?;
             let (batch, members) = batch.map_err(|_| QueryError::IndexDrift)?;
             for (position, (symbol, payload_hash)) in members.into_iter().enumerate() {

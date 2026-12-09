@@ -1110,12 +1110,56 @@ impl<'a> VerifiedSignatureBatch<'a> {
         Ok((Self(envelope), members))
     }
 
+    // The immutable document must have authenticated this exact envelope in full.
+    pub(crate) fn read_prevalidated(
+        envelope: &'a ExtensionEnvelope,
+        mut checkpoint: impl FnMut() -> bool,
+    ) -> Result<(Self, Vec<(SymbolId, ContentHash)>), LexicalExtensionError> {
+        #[derive(Deserialize)]
+        struct Subject {
+            subject: FactRef,
+        }
+
+        if !checkpoint() {
+            return Err(LexicalExtensionError::Interrupted);
+        }
+        let batch = Self(envelope);
+        let payloads = batch.payloads()?;
+        let mut members = Vec::with_capacity(payloads.len());
+        for payload in payloads {
+            if !checkpoint() {
+                return Err(LexicalExtensionError::Interrupted);
+            }
+            let Subject { subject } = serde_json::from_str(&payload)
+                .map_err(|_| LexicalExtensionError::MalformedPayload)?;
+            let FactRef::Entity(symbol) = subject else {
+                return Err(LexicalExtensionError::IncompatibleFormat);
+            };
+            members.push((symbol, content_hash(payload.as_bytes())));
+        }
+        if !checkpoint() {
+            return Err(LexicalExtensionError::Interrupted);
+        }
+        Ok((batch, members))
+    }
+
     /// Returns the canonical payloads in the same order as the authenticated members.
     ///
     /// # Errors
     /// Returns a decoding error if the bounded payload cannot be read.
     pub fn payloads(self) -> Result<Vec<String>, LexicalExtensionError> {
-        let payload: LexicalSignatureBatchPayload = serde_json::from_str(&self.0.payload)
+        #[derive(Deserialize)]
+        struct Member {
+            payload: String,
+        }
+        #[derive(Deserialize)]
+        struct Batch {
+            entries: Vec<Member>,
+        }
+
+        // Full validation bounded the entries and authenticated their source
+        // records. Reading the same immutable bytes needs only the payloads.
+        let payload: Batch = serde_json::from_str(&self.0.payload)
             .map_err(|_| LexicalExtensionError::MalformedPayload)?;
         Ok(payload
             .entries

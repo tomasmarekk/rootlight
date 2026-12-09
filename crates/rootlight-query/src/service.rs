@@ -685,7 +685,7 @@ where
             None
         } else {
             collect_symbol_signature(
-                document,
+                self.generation,
                 plan.symbol,
                 self.generation.lexical_ordinals_for_symbol(plan.symbol),
                 &mut tracker,
@@ -3112,7 +3112,7 @@ fn hydrate_locate_signatures(
             return Ok(true);
         }
         tracker.add_rows(rows)?;
-        signatures.observe_with_checkpoint(envelope, || control.check())?;
+        signatures.observe_with_checkpoint(generation, ordinal, || control.check())?;
     }
     // No hit receives evidence until the whole candidate scan has completed,
     // so later conflicting declarations cannot invalidate a published prefix.
@@ -3249,7 +3249,7 @@ fn signature_source_bytes(
 }
 
 fn collect_symbol_signature(
-    document: &NormalizedIrDocument,
+    generation: &GenerationSnapshot,
     symbol: SymbolId,
     ordinals: &[usize],
     tracker: &mut UsageTracker,
@@ -3268,7 +3268,8 @@ fn collect_symbol_signature(
     let mut scratch_high_water = 0;
     for &ordinal in ordinals {
         control.check()?;
-        let envelope = document
+        let envelope = generation
+            .document()
             .extensions
             .get(ordinal)
             .ok_or(QueryError::IndexDrift)?;
@@ -3293,7 +3294,7 @@ fn collect_symbol_signature(
             return Ok(None);
         }
         tracker.add_rows(rows)?;
-        signatures.observe_with_checkpoint(envelope, || control.check())?;
+        signatures.observe_with_checkpoint(generation, ordinal, || control.check())?;
     }
     let mut signature = None;
     let complete = signatures.visit_with_checkpoint(

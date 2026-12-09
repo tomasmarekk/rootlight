@@ -447,6 +447,12 @@ impl GenerationSnapshot {
         self.document.document()
     }
 
+    /// Returns the immutable owner of this snapshot's validated normalized IR.
+    #[must_use]
+    pub const fn canonical_document(&self) -> &CanonicalNormalizedIrDocument {
+        &self.document
+    }
+
     /// Reports whether mappings or extensions may record extraction origins.
     ///
     /// A false result proves that neither extraction-origin mechanism is present.

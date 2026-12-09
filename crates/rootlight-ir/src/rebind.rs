@@ -6,11 +6,14 @@
 
 #[cfg(test)]
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rootlight_ids::{ContentHash, FactId, FileId, GenerationId};
+use rootlight_ids::{ContentHash, FactId, FileId, GenerationId, SymbolId};
 use serde::Serialize;
 
-use crate::lexical::rebind_lexical_evidence_subject;
+use crate::lexical::{
+    LexicalExtensionError, VerifiedSignatureBatch, rebind_lexical_evidence_subject,
+};
 use crate::validation::{canonicalize_ir_document_ref, validate_canonical_ir_document};
 use crate::{
     CODEOWNERS_PROGRAM_NAMESPACE, decode_codeowners_program_envelope,
@@ -99,10 +102,28 @@ struct CanonicalGenerationNeutralDocument {
 }
 
 /// Owned canonical IR carrying the validation proof required by fast projection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct CanonicalNormalizedIrDocument {
     document: NormalizedIrDocument,
+    last_verified_signature_batch: AtomicUsize,
 }
+
+impl Clone for CanonicalNormalizedIrDocument {
+    fn clone(&self) -> Self {
+        Self {
+            document: self.document.clone(),
+            last_verified_signature_batch: AtomicUsize::new(usize::MAX),
+        }
+    }
+}
+
+impl PartialEq for CanonicalNormalizedIrDocument {
+    fn eq(&self, other: &Self) -> bool {
+        self.document == other.document
+    }
+}
+
+impl Eq for CanonicalNormalizedIrDocument {}
 
 impl CanonicalNormalizedIrDocument {
     /// Validates and canonicalizes one normalized document.
@@ -117,13 +138,42 @@ impl CanonicalNormalizedIrDocument {
         limits: &IrLimits,
         extensions: &ExtensionSupport,
     ) -> Result<Self, IrDocumentValidationError> {
-        canonicalize_ir_document(document, limits, extensions).map(|document| Self { document })
+        Ok(Self {
+            document: canonicalize_ir_document(document, limits, extensions)?,
+            last_verified_signature_batch: AtomicUsize::new(usize::MAX),
+        })
     }
 
     /// Returns the canonical validated document.
     #[must_use]
     pub const fn document(&self) -> &NormalizedIrDocument {
         &self.document
+    }
+
+    /// Reads the members of a signature batch from this immutable document.
+    ///
+    /// # Errors
+    /// Rejects missing or invalid envelopes and interrupted reads.
+    pub fn read_signature_batch(
+        &self,
+        ordinal: usize,
+        checkpoint: impl FnMut() -> bool,
+    ) -> Result<(VerifiedSignatureBatch<'_>, Vec<(SymbolId, ContentHash)>), LexicalExtensionError>
+    {
+        let envelope = self
+            .document
+            .extensions
+            .get(ordinal)
+            .ok_or(LexicalExtensionError::MalformedPayload)?;
+        // An ordinal identifies immutable bytes only within this document. A
+        // concurrent replacement of the hint can only require another validation.
+        if self.last_verified_signature_batch.load(Ordering::Relaxed) == ordinal {
+            return VerifiedSignatureBatch::read_prevalidated(envelope, checkpoint);
+        }
+        let result = VerifiedSignatureBatch::read(envelope, checkpoint)?;
+        self.last_verified_signature_batch
+            .store(ordinal, Ordering::Relaxed);
+        Ok(result)
     }
 
     /// Consumes the proof wrapper into its canonical document.
@@ -5644,8 +5694,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn signature_batch_rebinds_every_child_and_preserves_generation_neutral_digest() {
+    fn document_with_signature_batch() -> NormalizedIrDocument {
         let mut original = fixture_with_lexical_extension();
         let entity = &original.entities[0];
         let children = ["fn first(value: usize)", "fn second(value: usize)"]
@@ -5669,6 +5718,59 @@ mod tests {
             })
             .collect::<Vec<_>>();
         original.extensions = vec![crate::new_lexical_signature_batch_envelope(&children).unwrap()];
+        original
+    }
+
+    #[test]
+    fn signature_batch_verification_is_bound_to_the_immutable_document() {
+        let support = ExtensionSupport {
+            unknown_noncritical: UnknownNoncriticalExtensionPolicy::Preserve,
+            ..ExtensionSupport::default()
+        };
+        let original = document_with_signature_batch();
+        let document =
+            CanonicalNormalizedIrDocument::new(original.clone(), &IrLimits::default(), &support)
+                .unwrap();
+        let envelope = &original.extensions[0];
+        let (expected, members) = crate::VerifiedSignatureBatch::read(envelope, || true).unwrap();
+        let payloads = expected.payloads().unwrap();
+        let mut checkpoints = 0;
+        assert!(matches!(
+            document.read_signature_batch(0, || {
+                checkpoints += 1;
+                checkpoints < 3
+            }),
+            Err(crate::LexicalExtensionError::Interrupted)
+        ));
+        assert_eq!(
+            document
+                .last_verified_signature_batch
+                .load(Ordering::Relaxed),
+            usize::MAX
+        );
+        for _ in 0..2 {
+            let (batch, observed) = document.read_signature_batch(0, || true).unwrap();
+            assert_eq!(observed, members);
+            assert_eq!(batch.payloads().unwrap(), payloads);
+        }
+        assert!(matches!(
+            document.read_signature_batch(0, || false),
+            Err(crate::LexicalExtensionError::Interrupted)
+        ));
+        assert_eq!(document.clone(), document);
+
+        let mut changed = original;
+        changed.extensions[0].payload = changed.extensions[0]
+            .payload
+            .replace("fn first", "fn other");
+        let changed =
+            CanonicalNormalizedIrDocument::new(changed, &IrLimits::default(), &support).unwrap();
+        assert!(changed.read_signature_batch(0, || true).is_err());
+    }
+
+    #[test]
+    fn signature_batch_rebinds_every_child_and_preserves_generation_neutral_digest() {
+        let original = document_with_signature_batch();
         let original = canonical_preserving_extensions(
             original,
             &IrLimits::default(),
