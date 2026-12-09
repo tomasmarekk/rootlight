@@ -970,10 +970,7 @@ where
                     let (id, encoded) = completed
                         .ok_or(SessionError::RequestTaskFailed)?
                         .map_err(|_| SessionError::RequestTaskFailed)?;
-                    in_flight.remove(&id);
-                    if let Some(encoded) = encoded? {
-                        enqueue_response(&response_tx, encoded)?;
-                    }
+                    finish_request(&mut in_flight, &response_tx, &id, encoded)?;
                 }
                 frame = frames.read_next() => {
                     let frame = frame?;
@@ -1008,9 +1005,7 @@ where
                             processed.invalid
                         }
                         Dispatch::Cancel(request_id) => {
-                            if let Some(sender) = request_id.and_then(|id| in_flight.get(&id)) {
-                                let _ignored = sender.send(true);
-                            }
+                            cancel_request(&in_flight, request_id.as_ref());
                             false
                         }
                         Dispatch::Start(request) => {
@@ -1686,6 +1681,31 @@ async fn write_responses(
         output.flush().await.map_err(SessionError::Io)?;
     }
     output.flush().await.map_err(SessionError::Io)
+}
+
+fn cancel_request(in_flight: &BTreeMap<RequestId, watch::Sender<bool>>, id: Option<&RequestId>) {
+    if let Some(sender) = id.and_then(|id| in_flight.get(id)) {
+        // The encoder may already have dropped its receiver.
+        sender.send_replace(true);
+    }
+}
+
+fn finish_request(
+    in_flight: &mut BTreeMap<RequestId, watch::Sender<bool>>,
+    responses: &mpsc::Sender<Vec<u8>>,
+    id: &RequestId,
+    encoded: Result<Option<Vec<u8>>, SessionError>,
+) -> Result<(), SessionError> {
+    let cancellation = in_flight
+        .remove(id)
+        .ok_or(SessionError::RequestTaskFailed)?;
+    // The reader can accept cancellation after the worker finishes encoding.
+    if let Some(bytes) = encoded?
+        && !*cancellation.borrow()
+    {
+        enqueue_response(responses, bytes)?;
+    }
+    Ok(())
 }
 
 fn enqueue_response(sender: &mpsc::Sender<Vec<u8>>, response: Vec<u8>) -> Result<(), SessionError> {

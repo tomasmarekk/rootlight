@@ -15,6 +15,39 @@ use tokio::{
 
 use super::*;
 
+#[test]
+fn accepted_cancellation_suppresses_an_encoded_response_before_enqueue() {
+    let (responses, mut output) = mpsc::channel(1);
+    for cancelled in [false, true] {
+        let id = RequestId::String("completed".into());
+        let (cancellation, receiver) = watch::channel(false);
+        let mut in_flight = BTreeMap::from([(id.clone(), cancellation)]);
+        let encoder = RequestCancellation { receiver };
+        let encoded = encode_handler_response(
+            &id,
+            HandlerResponse::Success(serde_json::Map::new()),
+            StdioLimits::default(),
+            &encoder,
+        )
+        .unwrap()
+        .unwrap();
+        drop(encoder);
+        if cancelled {
+            cancel_request(&in_flight, Some(&id));
+        }
+        finish_request(&mut in_flight, &responses, &id, Ok(Some(encoded.clone()))).unwrap();
+        assert!(in_flight.is_empty());
+        if cancelled {
+            assert!(matches!(
+                output.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+        } else {
+            assert_eq!(output.try_recv().unwrap(), encoded);
+        }
+    }
+}
+
 struct PendingWriter {
     polled: watch::Sender<bool>,
     dropped: watch::Sender<bool>,
