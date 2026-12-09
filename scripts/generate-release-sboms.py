@@ -17,6 +17,8 @@ import subprocess
 from urllib.parse import quote
 import uuid
 
+from prepare_npm_packages import validate_release_version
+
 
 PACKAGES = (
     ("rootlight", Path("apps/rootlight/Cargo.toml")),
@@ -88,12 +90,16 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--source-revision", required=True)
+    parser.add_argument("--release-version")
     parser.add_argument("--web-assets-dir", required=True, type=Path)
     parser.add_argument("--web-notices", required=True, type=Path)
     return parser.parse_args()
 
 
-def workspace_version(workspace: Path) -> str:
+def distribution_version(workspace: Path, release_version: str | None) -> str:
+    if release_version is not None:
+        validate_release_version(release_version)
+        return release_version
     result = subprocess.run(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
         cwd=workspace,
@@ -719,7 +725,7 @@ def merge_release_sbom(
     }
     serial = uuid.uuid5(
         uuid.NAMESPACE_URL,
-        f"https://github.com/tomasmarekk/rootlight/{source_revision}/{target}",
+        f"https://github.com/tomasmarekk/rootlight/{source_revision}/{version}/{target}",
     )
     return {
         "bomFormat": "CycloneDX",
@@ -820,6 +826,7 @@ def main() -> None:
     workspace = Path.cwd().resolve(strict=True)
     if not (workspace / "Cargo.toml").is_file():
         raise ValueError("run release SBOM generation from the workspace root")
+    version = distribution_version(workspace, args.release_version)
     output = require_safe_output(workspace, args.output)
     web_assets_dir = require_workspace_input(
         workspace, args.web_assets_dir, "web asset directory"
@@ -840,7 +847,6 @@ def main() -> None:
     ).stdout.strip()
     if not version_output.endswith(" 0.5.9"):
         raise ValueError(f"unsupported cargo-cyclonedx version: {version_output}")
-    version = workspace_version(workspace)
     for target in TARGETS:
         documents = [
             generate_package_sbom(workspace, package_name, manifest, target)

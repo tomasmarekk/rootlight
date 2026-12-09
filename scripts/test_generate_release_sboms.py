@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from verify_release_web_sbom import verify_web_inventory
@@ -24,6 +25,16 @@ SPEC.loader.exec_module(release_sboms)
 
 
 class ReleaseSbomTests(unittest.TestCase):
+    def test_release_identity_is_independent_of_workspace_package_versions(self) -> None:
+        with patch.object(release_sboms.subprocess, "run") as cargo:
+            for version in ("0.3.1", "0.4.0-alpha.1"):
+                self.assertEqual(release_sboms.distribution_version(Path.cwd(), version), version)
+            cargo.assert_not_called()
+            cargo.return_value.stdout = json.dumps({
+                "packages": [{"name": "rootlight", "version": "0.1.0"}],
+            })
+            self.assertEqual(release_sboms.distribution_version(Path.cwd(), None), "0.1.0")
+
     def test_signing_checks_the_lock_and_the_packaged_bytes(self) -> None:
         lock_path = "node_modules/builder/node_modules/@fixture/view"
         lock = json.dumps({"packages": {

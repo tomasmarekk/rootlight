@@ -715,17 +715,20 @@ jobs:
       - name: Generate deterministic SBOM inputs
         env:
           SOURCE_REVISION: ${{ github.sha }}
+          VERSION: ${{ inputs.release_version }}
         run: |
           bash scripts/generate-sbom.sh artifacts/sbom-first
           bash scripts/generate-sbom.sh artifacts/sbom-second
           diff -ru artifacts/sbom-first artifacts/sbom-second
           python scripts/generate-release-sboms.py \
             --output artifacts/release-sbom-first \
+            --release-version "$VERSION" \
             --source-revision "$SOURCE_REVISION" \
             --web-assets-dir artifacts/web-release/dist \
             --web-notices artifacts/web-release/rootlight-web-third-party-notices.txt
           python scripts/generate-release-sboms.py \
             --output artifacts/release-sbom-second \
+            --release-version "$VERSION" \
             --source-revision "$SOURCE_REVISION" \
             --web-assets-dir artifacts/web-release/dist \
             --web-notices artifacts/web-release/rootlight-web-third-party-notices.txt
@@ -1001,6 +1004,9 @@ jobs:
                   or document.get("specVersion") != "1.5"
                   or not str(document.get("serialNumber", "")).startswith("urn:uuid:")
                   or properties != expected_properties
+                  or component.get("name") != "rootlight-distribution"
+                  or component.get("version") != version
+                  or package_manifest.get("version") != version
               ):
                   raise SystemExit(f"{target} release SBOM differs")
               verify_web_inventory(document, web_lock, archive)

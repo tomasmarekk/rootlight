@@ -41,6 +41,12 @@ class ReleaseSigningWorkflowTests(unittest.TestCase):
         for flag in ("--catalog-schema", "--protocol-major", "--protocol-minor"):
             self.assertNotIn(flag, prepare)
 
+    def test_publisher_verifies_the_signed_updates_before_writing_to_npm(self) -> None:
+        publish = workflow_job(self.workflow, "publish")
+        verifier = publish.index("python scripts/verify_signed_update_set.py")
+        self.assertLess(publish.index("needs.sign-update-metadata.outputs.signed_update_id"), verifier)
+        self.assertLess(verifier, publish.index("python scripts/publish_npm_packages.py"))
+
     def test_signing_job_uses_only_the_protected_environment_secret(self) -> None:
         self.assertIn("    environment: release-signing\n", self.signing_job)
         self.assertEqual(

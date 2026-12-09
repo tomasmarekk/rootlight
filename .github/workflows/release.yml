@@ -585,6 +585,14 @@ jobs:
           artifact-ids: ${{ needs.sign-update-metadata.outputs.signed_update_id }}
           digest-mismatch: error
           path: artifacts/update-release
+      - name: Verify protected updates with the release client
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          client="$RUNNER_TEMP/rootlight-update-verifier"
+          unzip -p "artifacts/release-candidates/rootlight-$VERSION-x86_64-unknown-linux-gnu.zip" bin/rootlight > "$client"
+          chmod 700 "$client"
+          python scripts/verify_signed_update_set.py --artifacts artifacts --version "$VERSION" --client "$client"
       - name: Publish exact native packages through npm trusted publishing
         env:
           NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
