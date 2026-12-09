@@ -19,7 +19,7 @@ const GRAMMAR_LOCK_PATH: &str = "adapters/grammars.lock";
 const CARGO_LOCK_PATH: &str = "Cargo.lock";
 const ADAPTER_PACKAGE: &str = "rootlight-adapter-treesitter";
 const GRAMMAR_LOCK_SHA256: &str =
-    "faa4afb8ad697829257eff5e3c5657845b1a51d546a07f6973c59da84fbf6005";
+    "c948d753a0f17e933f5da1d3f33881eb6497ef7369081fe5fff4ce9a7a2444d6";
 const JAVA_LICENSE_PATH: &str = "adapters/licenses/tree-sitter-java-0.23.5-LICENSE";
 const JAVA_LICENSE_SHA256: &str =
     "52ed137b039cd9c46409bc22e89938af911c95b157feae2d040b51e6084369a7";
@@ -262,85 +262,85 @@ const EXPECTED_LOCAL_PACKAGES: [(&str, &str, &str, &str); 83] = [
         "tree-sitter-hack",
         "0.0.4",
         "third_party/tree-sitter-hack-0.0.4",
-        "4b25ce9be2c99e229994f1d25085aca457482b84895ae298f9cd4363dc6c2d9a",
+        "059fcd27fbca565b08adb061b5586fa5c18f2d922947db711370cfe7e3cdd0cd",
     ),
     (
         "tree-sitter-actionscript",
         "0.1.0",
         "third_party/tree-sitter-actionscript-0.1.0",
-        "ed6d82800eeb27dd38dc68760125cf9a7c9ef7a40e569a39f67458b3244008ef",
+        "7749067bc51afe3b90c2119a42e0d82fd006cd726d5de2e3c324ba10683a25e4",
     ),
     (
         "tree-sitter-vbnet",
         "0.3.0",
         "third_party/tree-sitter-vbnet-0.3.0",
-        "540edf7fee54a9455237d6b2693fe405a42d69410c433f2685c88ebcc71ee35d",
+        "71b42f95ba509af533f70675226159e7fa2ce6a2e8fe5dcf8d9c7ff1f2801f48",
     ),
     (
         "tree-sitter-abap",
         "0.1.0",
         "third_party/tree-sitter-abap-0.1.0",
-        "bf01b588cb9bb316f4659129e910f36889737d2ad105a163b5d0c7786cf4ceb2",
+        "64268d03b2ad1b713654eecc1f41dd404345d2620139234d8e2d7dfb24e70635",
     ),
     (
         "tree-sitter-vento",
         "0.21.0",
         "third_party/tree-sitter-vento-0.21.0",
-        "e60fffdf5c269b17061b6bdc2f2421c944c7769a2b4f9803b1cadba419b1f088",
+        "0ade0c264396a889d217bf619c3555a2632484c18cae8ef1a9b7879dd633ee33",
     ),
     (
         "rootlight-tree-sitter-dql",
         "0.1.0",
         "native-grammars/dql",
-        "e2cc3e0a1fe58bb4eb778df636d81e1ca18044ef7f9d384c6d00eb2d1d630bda",
+        "95fd83e5c8af5ff49bb969599eaf2d8e9346bbfb12d500651fd510742f7ee5d3",
     ),
     (
         "rootlight-tree-sitter-nquads-dgraph",
         "0.1.0",
         "native-grammars/nquads-dgraph",
-        "e995cacf76c5045138fdfb948e62796772c8a149d9fa09b3500944cb5561c758",
+        "3b64d31d19429d5fe6be5bc975ad285336f94cb428239673c26c7132afc583f1",
     ),
     (
         "rootlight-tree-sitter-nquads",
         "0.1.0",
         "native-grammars/nquads",
-        "8199a8155100ca98dca441fe173bd56c3e2c382bea1d6ce92f3731496a22ac17",
+        "7714eb8d79ee4804b3c3bb4f08e13df704892a95beda9f31753fb29b081727d5",
     ),
     (
         "rootlight-tree-sitter-ntriples",
         "0.1.0",
         "native-grammars/ntriples",
-        "58f0eb18638475ef695648c7450345b79124fb082bdb10dd9d797a03a36d80b6",
+        "2478a7f135014a7e2b60a236f9c860f64f840b4997a99cf147844dfa7a193a32",
     ),
     (
         "tree-sitter-turtle",
         "0.2.0",
         "third_party/tree-sitter-turtle-0.2.0",
-        "788e4915876fc1541928aaecbc40de8c678fe819e04f1f8619c296f24da687a0",
+        "f3fbfbc056ca279da9b00a1f8bd4c0dc0eee4bcf4412625e328f76452b39a1fb",
     ),
     (
         "tree-sitter-typespec",
         "0.0.1",
         "third_party/tree-sitter-typespec-0.0.1",
-        "3fee2e85621c3613e57d035411c685bd1b70adfe0623a754eab388c4fb6bbbfe",
+        "924bce9949688491aeb081a303e1c64389b083b1d9408a204c08a81e728b20ec",
     ),
     (
         "tree-sitter-n3",
         "0.1.0",
         "third_party/tree-sitter-n3-0.1.0",
-        "1af5b38bcf68e39511130e3603b9c2eeae1f860af0ccd70375374912dd295ff1",
+        "d15e76808ae65bc0021f18c33a85e9f6c44c156c9abb8793922b4ad35fc1e81d",
     ),
     (
         "tree-sitter-sparql",
         "0.1.0",
         "third_party/tree-sitter-sparql-0.1.0",
-        "0c17d0beed92c348bdeba51499fbcdc2390c179621f00cd2e974b6e6e18d351d",
+        "7eb82733496a1605dec0fbc50092deca80df671c886c1d4761d31556bc2a7d47",
     ),
     (
         "tree-sitter-ron",
         "0.2.0",
         "third_party/tree-sitter-ron-0.2.0",
-        "ae70c4d5ba6744a31342eeab2e7f9656be75f00638d92bbc3f5d14047a3cfb14",
+        "3ef37b09d54cc9f4e7e177439c6e707810e57c30588f1823cfc4e684a396abb4",
     ),
     (
         "tree-sitter-wesl",

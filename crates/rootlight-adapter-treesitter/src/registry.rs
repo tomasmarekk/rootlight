@@ -820,7 +820,7 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
         GrammarFamily::NTriples => GrammarIdentity {
             language_id: "ntriples",
             grammar_version: "0.1.0",
-            source_package_sha256: "58f0eb18638475ef695648c7450345b79124fb082bdb10dd9d797a03a36d80b6",
+            source_package_sha256: "2478a7f135014a7e2b60a236f9c860f64f840b4997a99cf147844dfa7a193a32",
             parser_sha256: "e0e1564bd634125332170c9f4dde1d186f7becfe4ac458baa23429e08e7e5981",
             scanner_sha256: Some(
                 "e2a23b0c6e64929cf5243eb2846f64f30a6f0c3f5458061c08fdcf5324fc9789",
@@ -829,7 +829,7 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
         GrammarFamily::NQuads => GrammarIdentity {
             language_id: "nquads",
             grammar_version: "0.1.0",
-            source_package_sha256: "8199a8155100ca98dca441fe173bd56c3e2c382bea1d6ce92f3731496a22ac17",
+            source_package_sha256: "7714eb8d79ee4804b3c3bb4f08e13df704892a95beda9f31753fb29b081727d5",
             parser_sha256: "ac05831209cb07be7cf3e21c349f3a585b5502cc978de4c0458fb2cbde37da87",
             scanner_sha256: Some(
                 "c19fbdb075f255928cb105291e1fe1ad9bee896bd2c0d0d9c634ab7914a349cb",
@@ -838,7 +838,7 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
         GrammarFamily::Dql => GrammarIdentity {
             language_id: "dql",
             grammar_version: "0.1.0",
-            source_package_sha256: "e2cc3e0a1fe58bb4eb778df636d81e1ca18044ef7f9d384c6d00eb2d1d630bda",
+            source_package_sha256: "95fd83e5c8af5ff49bb969599eaf2d8e9346bbfb12d500651fd510742f7ee5d3",
             parser_sha256: "f19eef4ed5d0d5a6fa25ea32c76791464090d0dc2d51d14419848310c38ff477",
             scanner_sha256: Some(
                 "e0468515bfc343765c349fe59f9447614cb3fa4edfee0856750eeda1e5ac43d1",
@@ -847,7 +847,7 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
         GrammarFamily::NQuadsDgraph => GrammarIdentity {
             language_id: "nquads-dgraph",
             grammar_version: "0.1.0",
-            source_package_sha256: "e995cacf76c5045138fdfb948e62796772c8a149d9fa09b3500944cb5561c758",
+            source_package_sha256: "3b64d31d19429d5fe6be5bc975ad285336f94cb428239673c26c7132afc583f1",
             parser_sha256: "e39ff6358d3f7c74835e0fd778071ec715f8740e08819a99f98cc8d0655b5dfe",
             scanner_sha256: Some(
                 "9c771ecb90f23e6c1a164df4a1e2570f61d181658f947b380bd3ed1fd67ddda7",
@@ -856,21 +856,21 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
         GrammarFamily::Sparql => GrammarIdentity {
             language_id: "sparql",
             grammar_version: "0.1.0",
-            source_package_sha256: "0c17d0beed92c348bdeba51499fbcdc2390c179621f00cd2e974b6e6e18d351d",
+            source_package_sha256: "7eb82733496a1605dec0fbc50092deca80df671c886c1d4761d31556bc2a7d47",
             parser_sha256: "c5a21950820f3a167f32ac61d0b710da163fa30290a134770d4fc95904e7a18d",
             scanner_sha256: None,
         },
         GrammarFamily::N3 => GrammarIdentity {
             language_id: "n3",
             grammar_version: "0.1.0",
-            source_package_sha256: "1af5b38bcf68e39511130e3603b9c2eeae1f860af0ccd70375374912dd295ff1",
+            source_package_sha256: "d15e76808ae65bc0021f18c33a85e9f6c44c156c9abb8793922b4ad35fc1e81d",
             parser_sha256: "bc6ae706653aa9f154a6c719c37baf3406c59278be59cdc1c4ffefb75ad2a1d8",
             scanner_sha256: None,
         },
         GrammarFamily::Trig => GrammarIdentity {
             language_id: "trig",
             grammar_version: "0.2.0",
-            source_package_sha256: "788e4915876fc1541928aaecbc40de8c678fe819e04f1f8619c296f24da687a0",
+            source_package_sha256: "f3fbfbc056ca279da9b00a1f8bd4c0dc0eee4bcf4412625e328f76452b39a1fb",
             parser_sha256: "f7b89111c15b46cacfb8335706b11085efd0d5b0eb9f4a895c285b4464b06af7",
             scanner_sha256: Some(
                 "4c5b4edeb9cc9bb40ff49b4285b256ca04e1d32553daff49efe79b9e0655dc9e",
@@ -879,7 +879,7 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
         GrammarFamily::Turtle => GrammarIdentity {
             language_id: "turtle",
             grammar_version: "0.2.0",
-            source_package_sha256: "788e4915876fc1541928aaecbc40de8c678fe819e04f1f8619c296f24da687a0",
+            source_package_sha256: "f3fbfbc056ca279da9b00a1f8bd4c0dc0eee4bcf4412625e328f76452b39a1fb",
             parser_sha256: "f7b89111c15b46cacfb8335706b11085efd0d5b0eb9f4a895c285b4464b06af7",
             scanner_sha256: Some(
                 "4c5b4edeb9cc9bb40ff49b4285b256ca04e1d32553daff49efe79b9e0655dc9e",
@@ -895,14 +895,14 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
         GrammarFamily::TypeSpec => GrammarIdentity {
             language_id: "typespec",
             grammar_version: "0.0.1",
-            source_package_sha256: "3fee2e85621c3613e57d035411c685bd1b70adfe0623a754eab388c4fb6bbbfe",
+            source_package_sha256: "924bce9949688491aeb081a303e1c64389b083b1d9408a204c08a81e728b20ec",
             parser_sha256: "3cd651682b278e8eb1688d9163e3b612f612cab649178d9d0391822addf1848c",
             scanner_sha256: None,
         },
         GrammarFamily::Ron => GrammarIdentity {
             language_id: "ron",
             grammar_version: "0.2.0",
-            source_package_sha256: "ae70c4d5ba6744a31342eeab2e7f9656be75f00638d92bbc3f5d14047a3cfb14",
+            source_package_sha256: "3ef37b09d54cc9f4e7e177439c6e707810e57c30588f1823cfc4e684a396abb4",
             parser_sha256: "7da2fa169ebeb4e5a0be62feda374536e7bbc8ce031db901613e980d409307f7",
             scanner_sha256: Some(
                 "5863e811087bcc0c3fa9d975642c4871528fa3655a87b361de56b239769a2985",
@@ -1613,7 +1613,7 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
         GrammarFamily::Abap => GrammarIdentity {
             language_id: "abap",
             grammar_version: "0.1.0",
-            source_package_sha256: "bf01b588cb9bb316f4659129e910f36889737d2ad105a163b5d0c7786cf4ceb2",
+            source_package_sha256: "64268d03b2ad1b713654eecc1f41dd404345d2620139234d8e2d7dfb24e70635",
             parser_sha256: "9a0a63e49ad1d51f22ff77aab77736fb715f9fb844e032f5b32ad0245a78219b",
             scanner_sha256: Some(
                 "521500b65097deab41f8a29e387296e245f9ffa1167ad593105b8a75b454a087",
@@ -1622,14 +1622,14 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
         GrammarFamily::ActionScript => GrammarIdentity {
             language_id: "actionscript",
             grammar_version: "0.1.0",
-            source_package_sha256: "ed6d82800eeb27dd38dc68760125cf9a7c9ef7a40e569a39f67458b3244008ef",
+            source_package_sha256: "7749067bc51afe3b90c2119a42e0d82fd006cd726d5de2e3c324ba10683a25e4",
             parser_sha256: "f4b778c44dfaa3e05fe4681afb527ffb23ae3531de7954183a598f121523b70e",
             scanner_sha256: None,
         },
         GrammarFamily::Hack => GrammarIdentity {
             language_id: "hack",
             grammar_version: "0.0.4",
-            source_package_sha256: "4b25ce9be2c99e229994f1d25085aca457482b84895ae298f9cd4363dc6c2d9a",
+            source_package_sha256: "059fcd27fbca565b08adb061b5586fa5c18f2d922947db711370cfe7e3cdd0cd",
             parser_sha256: "d3c9389eb2ccaf13de95c0465e71306a187886300507c8812bf69101978aba5a",
             scanner_sha256: Some(
                 "6d003ff56371b4ee31252ecfab216dccd2ce22ddcbafb482ca167fca77d5b199",
@@ -1683,14 +1683,14 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
         GrammarFamily::VbNet => GrammarIdentity {
             language_id: "visual-basic-dotnet",
             grammar_version: "0.3.0",
-            source_package_sha256: "540edf7fee54a9455237d6b2693fe405a42d69410c433f2685c88ebcc71ee35d",
+            source_package_sha256: "71b42f95ba509af533f70675226159e7fa2ce6a2e8fe5dcf8d9c7ff1f2801f48",
             parser_sha256: "b5ef8f3545cd756754f30d1fa4b075baf89622c4d398eb8a2f525fbb4e09dea4",
             scanner_sha256: None,
         },
         GrammarFamily::Vento => GrammarIdentity {
             language_id: "vento",
             grammar_version: "0.21.0",
-            source_package_sha256: "e60fffdf5c269b17061b6bdc2f2421c944c7769a2b4f9803b1cadba419b1f088",
+            source_package_sha256: "0ade0c264396a889d217bf619c3555a2632484c18cae8ef1a9b7879dd633ee33",
             parser_sha256: "c78e775f442ddbc529405f61ac90e7bc5be9199ab262473547997c708d945840",
             scanner_sha256: Some(
                 "6c137960d69d7f10c128758039cf540a1ac35d471242e85ef6239795e997ede6",

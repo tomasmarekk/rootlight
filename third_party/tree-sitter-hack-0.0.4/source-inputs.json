@@ -91,8 +91,8 @@
     "patch_sha256": "5dcbf54d216c9cfb3c9ac8865f559288a5d4c07fe100a7a3e55bcd9a74a4a5cd",
     "standalone_lock": {
       "path": "Cargo.lock",
-      "sha256": "cbf6a03df4bb60b1bb1cc37a32cb23d7807ec167ce78de1cbbba28752dd3d69b",
-      "preparation": "Existing authenticated ActionScript standalone dependency graph with only local package identity adapted; Cargo resolution validation pending"
+      "sha256": "b7ac8514c1783a035d5c7a7c54380e74e04a7d8b1406898df2cc9fed255d6068",
+      "preparation": "Resolved offline by Cargo using the same reviewed Serde sources as the production workspace."
     }
   },
   "original_witness": {

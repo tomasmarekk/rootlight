@@ -393,8 +393,8 @@
     },
     {
       "path": "Cargo.lock",
-      "bytes": 5621,
-      "sha256": "30d848a2c159127bf30b2e2b450f42e8181871cd6b2214f8c10a7fd7e5472339"
+      "bytes": 5623,
+      "sha256": "4511d6227ea7c266f5bcc0fcc67130d8e82ed8bd883545f9a651d957c4734a29"
     },
     {
       "path": "Cargo.toml",

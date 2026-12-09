@@ -1289,7 +1289,7 @@ fn n3_authenticated_source_correction_invalidates_same_analyzer_parser_artifacts
     );
     assert_eq!(
         descriptor.grammar_source_sha256(),
-        "1af5b38bcf68e39511130e3603b9c2eeae1f860af0ccd70375374912dd295ff1"
+        "d15e76808ae65bc0021f18c33a85e9f6c44c156c9abb8793922b4ad35fc1e81d"
     );
     let previous = hash_static_components(&[
         ANALYZER_BINARY_SEED,
