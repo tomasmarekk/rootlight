@@ -34,11 +34,11 @@
     },
     {
       "path": "crates/rootlight-ir/src/lexical.rs",
-      "blake3": "bd26052cb9928df3e4b9b2c515c418b6e239d27c6d48e1c43506e40548ea83f5"
+      "blake3": "4896f7781833ac22b09dbc03c6c0a003947d264fdfb0476cbce9019b9ba9bf98"
     },
     {
       "path": "crates/rootlight-ir/src/lib.rs",
-      "blake3": "8fecadd6b125f2efb008a3e52e1f7afb460158a2d0f10be063b2a047d6f7849c"
+      "blake3": "78014d929173c64e8de0587f2b60cca09a25012c100eba4c99d5e4db84d1eef0"
     },
     {
       "path": "crates/rootlight-ir/src/normalized.rs",

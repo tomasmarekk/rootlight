@@ -1169,7 +1169,7 @@ fn project_entity_document(
 }
 
 /// One bounded extension pass selects references, not a generation-wide header
-/// expansion. A second grouped pass decodes each chosen batch only once.
+/// expansion. The grouped read then materializes only the selected evidence.
 pub(super) struct RetainedSignatureIndex<'document> {
     candidates: Vec<(SymbolId, Option<SignatureReference<'document>>, bool)>,
 }
@@ -1177,7 +1177,7 @@ pub(super) struct RetainedSignatureIndex<'document> {
 #[derive(Clone, Copy)]
 struct SignatureReference<'document> {
     envelope: &'document rootlight_ir::ExtensionEnvelope,
-    child: Option<usize>,
+    child: Option<(usize, rootlight_ir::VerifiedSignatureBatch<'document>)>,
     payload_hash: rootlight_ids::ContentHash,
 }
 
@@ -1245,25 +1245,18 @@ impl<'document> RetainedSignatureIndex<'document> {
             return Ok(());
         }
         if envelope.version == rootlight_ir::LEXICAL_SIGNATURE_BATCH_VERSION {
-            let children = rootlight_ir::decode_lexical_signature_batch_envelope_with_checkpoint(
-                envelope,
-                || checkpoint().is_ok(),
-            );
+            let batch =
+                rootlight_ir::VerifiedSignatureBatch::read(envelope, || checkpoint().is_ok());
             checkpoint()?;
-            let children = children.map_err(|_| QueryError::IndexDrift)?;
-            for (position, child) in children.iter().enumerate() {
+            let (batch, members) = batch.map_err(|_| QueryError::IndexDrift)?;
+            for (position, (symbol, payload_hash)) in members.into_iter().enumerate() {
                 checkpoint()?;
-                let evidence = rootlight_ir::decode_lexical_evidence_envelope(child)
-                    .map_err(|_| QueryError::IndexDrift)?;
-                let rootlight_ir::FactRef::Entity(symbol) = evidence.subject() else {
-                    return Err(QueryError::IndexDrift);
-                };
                 self.observe_reference(
                     symbol,
                     SignatureReference {
                         envelope,
-                        child: Some(position),
-                        payload_hash: rootlight_ids::content_hash(child.payload.as_bytes()),
+                        child: Some((position, batch)),
+                        payload_hash,
                     },
                 );
             }
@@ -1333,7 +1326,7 @@ impl<'document> RetainedSignatureIndex<'document> {
                     reference
                         .filter(|_| !conflicting)
                         .map(|reference| reference.envelope.id),
-                    reference.and_then(|reference| reference.child),
+                    reference.and_then(|reference| reference.child.map(|(position, _)| position)),
                     *symbol,
                 )
             });
@@ -1358,29 +1351,22 @@ impl<'document> RetainedSignatureIndex<'document> {
                     !conflict
                         && candidate.is_some_and(|candidate| candidate.envelope.id == envelope.id)
                 });
-            let children = if envelope.version == rootlight_ir::LEXICAL_SIGNATURE_BATCH_VERSION {
-                let children =
-                    rootlight_ir::decode_lexical_signature_batch_envelope_with_checkpoint(
-                        envelope,
-                        || checkpoint().is_ok(),
-                    );
-                checkpoint()?;
-                Some(children.map_err(|_| QueryError::IndexDrift)?)
-            } else {
-                None
-            };
+            let payloads = reference
+                .child
+                .map(|(_, batch)| batch.payloads())
+                .transpose()
+                .map_err(|_| QueryError::IndexDrift)?;
             for &(symbol, reference, _) in &self.candidates[offset..end] {
                 checkpoint()?;
                 let reference = reference.ok_or(QueryError::IndexDrift)?;
-                let child = match (reference.child, &children) {
-                    (Some(position), Some(children)) => {
-                        children.get(position).ok_or(QueryError::IndexDrift)?
-                    }
-                    (None, None) => envelope,
+                let evidence = match (reference.child, &payloads) {
+                    (Some((position, _)), Some(payloads)) => rootlight_ir::decode_lexical_evidence(
+                        payloads.get(position).ok_or(QueryError::IndexDrift)?,
+                    ),
+                    (None, None) => rootlight_ir::decode_lexical_evidence_envelope(envelope),
                     _ => return Err(QueryError::IndexDrift),
-                };
-                let evidence = rootlight_ir::decode_lexical_evidence_envelope(child)
-                    .map_err(|_| QueryError::IndexDrift)?;
+                }
+                .map_err(|_| QueryError::IndexDrift)?;
                 if evidence.subject() != rootlight_ir::FactRef::Entity(symbol) {
                     return Err(QueryError::IndexDrift);
                 }

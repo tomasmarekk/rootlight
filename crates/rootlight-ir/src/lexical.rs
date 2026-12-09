@@ -583,6 +583,12 @@ pub fn encode_lexical_evidence(
     evidence: &LexicalEvidenceV1,
 ) -> Result<String, LexicalExtensionError> {
     evidence.validate()?;
+    encode_validated_lexical_evidence(evidence)
+}
+
+fn encode_validated_lexical_evidence(
+    evidence: &LexicalEvidenceV1,
+) -> Result<String, LexicalExtensionError> {
     let payload =
         serde_json::to_string(evidence).map_err(|_| LexicalExtensionError::PayloadEncoding)?;
     require_payload_bound(&payload)?;
@@ -618,7 +624,7 @@ pub fn decode_lexical_evidence(payload: &str) -> Result<LexicalEvidenceV1, Lexic
     let wire: WireLexicalEvidenceV1 =
         serde_json::from_str(payload).map_err(|_| LexicalExtensionError::MalformedPayload)?;
     let evidence = LexicalEvidenceV1::from_wire(wire)?;
-    if encode_lexical_evidence(&evidence)? != payload {
+    if encode_validated_lexical_evidence(&evidence)? != payload {
         return Err(LexicalExtensionError::NoncanonicalPayload);
     }
     Ok(evidence)
@@ -1011,22 +1017,12 @@ pub fn new_lexical_signature_batch_envelope(
             return Err(LexicalExtensionError::EnvelopeIdentityMismatch);
         }
         let evidence = decode_lexical_evidence_envelope(entry)?;
-        if evidence.kind() != LexicalEvidenceKind::Signature
-            || evidence.is_truncated()
-            || !matches!(evidence.subject(), FactRef::Entity(_))
-        {
-            return Err(LexicalExtensionError::IncompatibleFormat);
-        }
         let source = entry
             .evidence
             .source
             .as_ref()
             .ok_or(LexicalExtensionError::MissingDirectSourceEvidence)?;
-        if source.span().file() != first_source.span().file()
-            || source.content_hash() != first_source.content_hash()
-        {
-            return Err(LexicalExtensionError::FileSubjectSourceMismatch);
-        }
+        signature_batch_subject(&evidence, source, first_source)?;
         payload_entries.push(LexicalSummaryBatchEntry {
             source: source.clone(),
             payload: entry.payload.clone(),
@@ -1045,15 +1041,7 @@ pub fn new_lexical_signature_batch_envelope(
             limit: MAX_LEXICAL_SIGNATURE_BATCH_PAYLOAD_BYTES,
         });
     }
-    let identity = LexicalSummaryBatchIdentity {
-        repository: first.repository,
-        generation: first.generation,
-        provenance: first.provenance,
-        payload: &payload,
-    };
-    let bytes =
-        serde_json::to_vec(&identity).map_err(|_| LexicalExtensionError::PayloadEncoding)?;
-    let id = derive_fact(LEXICAL_SIGNATURE_BATCH_DOMAIN, &bytes).id();
+    let id = signature_batch_id(first, &payload)?;
     Ok(ExtensionEnvelope {
         id,
         repository: first.repository,
@@ -1068,6 +1056,73 @@ pub fn new_lexical_signature_batch_envelope(
             derivation,
         },
     })
+}
+
+fn signature_batch_subject(
+    evidence: &LexicalEvidence,
+    source: &SourceRef,
+    first_source: &SourceRef,
+) -> Result<SymbolId, LexicalExtensionError> {
+    let FactRef::Entity(symbol) = evidence.subject() else {
+        return Err(LexicalExtensionError::IncompatibleFormat);
+    };
+    if evidence.kind() != LexicalEvidenceKind::Signature || evidence.is_truncated() {
+        return Err(LexicalExtensionError::IncompatibleFormat);
+    }
+    if source.span().file() != first_source.span().file()
+        || source.content_hash() != first_source.content_hash()
+    {
+        return Err(LexicalExtensionError::FileSubjectSourceMismatch);
+    }
+    Ok(symbol)
+}
+
+fn signature_batch_id(
+    owner: &ExtensionEnvelope,
+    payload: &str,
+) -> Result<FactId, LexicalExtensionError> {
+    let bytes = serde_json::to_vec(&LexicalSummaryBatchIdentity {
+        repository: owner.repository,
+        generation: owner.generation,
+        provenance: owner.provenance,
+        payload,
+    })
+    .map_err(|_| LexicalExtensionError::PayloadEncoding)?;
+    Ok(derive_fact(LEXICAL_SIGNATURE_BATCH_DOMAIN, &bytes).id())
+}
+
+/// A checked signature batch borrowed from its immutable source envelope.
+#[derive(Clone, Copy)]
+pub struct VerifiedSignatureBatch<'a>(&'a ExtensionEnvelope);
+
+impl<'a> VerifiedSignatureBatch<'a> {
+    /// Authenticates every child and returns its entity and canonical payload hash in batch order.
+    ///
+    /// # Errors
+    /// Rejects invalid batches and interruptions before returning any references.
+    pub fn read(
+        envelope: &'a ExtensionEnvelope,
+        checkpoint: impl FnMut() -> bool,
+    ) -> Result<(Self, Vec<(SymbolId, ContentHash)>), LexicalExtensionError> {
+        let members = read_signature_batch(envelope, checkpoint, |entry, _, symbol, _| {
+            (symbol, content_hash(entry.payload.as_bytes()))
+        })?;
+        Ok((Self(envelope), members))
+    }
+
+    /// Returns the canonical payloads in the same order as the authenticated members.
+    ///
+    /// # Errors
+    /// Returns a decoding error if the bounded payload cannot be read.
+    pub fn payloads(self) -> Result<Vec<String>, LexicalExtensionError> {
+        let payload: LexicalSignatureBatchPayload = serde_json::from_str(&self.0.payload)
+            .map_err(|_| LexicalExtensionError::MalformedPayload)?;
+        Ok(payload
+            .entries
+            .into_iter()
+            .map(|entry| entry.payload)
+            .collect())
+    }
 }
 
 /// Reconstructs every signature child and authenticates the entire batch.
@@ -1088,8 +1143,31 @@ pub fn decode_lexical_signature_batch_envelope(
 /// when the caller stops decoding. No prefix is published.
 pub fn decode_lexical_signature_batch_envelope_with_checkpoint(
     envelope: &ExtensionEnvelope,
-    mut checkpoint: impl FnMut() -> bool,
+    checkpoint: impl FnMut() -> bool,
 ) -> Result<Vec<ExtensionEnvelope>, LexicalExtensionError> {
+    read_signature_batch(envelope, checkpoint, |entry, evidence, _, id| {
+        ExtensionEnvelope {
+            id,
+            repository: envelope.repository,
+            generation: envelope.generation,
+            provenance: envelope.provenance,
+            namespace: LEXICAL_EXTENSION_NAMESPACE.to_owned(),
+            version: evidence.envelope_version().to_owned(),
+            criticality: ExtensionCriticality::Noncritical,
+            evidence: FactEvidence {
+                source: Some(entry.source),
+                derivation: vec![evidence.subject()],
+            },
+            payload: entry.payload,
+        }
+    })
+}
+
+fn read_signature_batch<T>(
+    envelope: &ExtensionEnvelope,
+    mut checkpoint: impl FnMut() -> bool,
+    mut member: impl FnMut(LexicalSummaryBatchEntry, &LexicalEvidence, SymbolId, FactId) -> T,
+) -> Result<Vec<T>, LexicalExtensionError> {
     if !checkpoint() {
         return Err(LexicalExtensionError::Interrupted);
     }
@@ -1110,6 +1188,21 @@ pub fn decode_lexical_signature_batch_envelope_with_checkpoint(
     }
     let payload: LexicalSignatureBatchPayload = serde_json::from_str(&envelope.payload)
         .map_err(|_| LexicalExtensionError::MalformedPayload)?;
+    // The batch identity covers the exact encoding, including source records and child order.
+    if serde_json::to_string(&payload).map_err(|_| LexicalExtensionError::PayloadEncoding)?
+        != envelope.payload
+        || signature_batch_id(envelope, &envelope.payload)? != envelope.id
+        || payload.entries.first().map(|entry| &entry.source) != envelope.evidence.source.as_ref()
+    {
+        return Err(LexicalExtensionError::EnvelopeIdentityMismatch);
+    }
+    let source = envelope
+        .evidence
+        .source
+        .as_ref()
+        .ok_or(LexicalExtensionError::MissingDirectSourceEvidence)?;
+    let mut previous = None;
+    let mut subjects = Vec::with_capacity(payload.entries.len());
     let mut entries = Vec::with_capacity(payload.entries.len());
     for entry in payload.entries {
         if !checkpoint() {
@@ -1117,19 +1210,29 @@ pub fn decode_lexical_signature_batch_envelope_with_checkpoint(
         }
         validate_source_owner(envelope.repository, envelope.generation, &entry.source)?;
         let evidence = decode_lexical_evidence(&entry.payload)?;
-        entries.push(new_lexical_evidence_envelope(
+        let symbol = signature_batch_subject(&evidence, &entry.source, source)?;
+        validate_projection_source(&evidence, &entry.source)?;
+        let id = derive_envelope_id(
             envelope.repository,
             envelope.generation,
+            evidence.subject(),
+            &entry.source,
             envelope.provenance,
-            entry.source,
-            &evidence,
-        )?);
+            &entry.payload,
+            evidence.envelope_version(),
+        )?;
+        if previous.replace(id).is_some_and(|prior| prior >= id) {
+            return Err(LexicalExtensionError::EnvelopeIdentityMismatch);
+        }
+        subjects.push(evidence.subject());
+        entries.push(member(entry, &evidence, symbol, id));
     }
     if !checkpoint() {
         return Err(LexicalExtensionError::Interrupted);
     }
-    let canonical = new_lexical_signature_batch_envelope(&entries)?;
-    if canonical != *envelope {
+    subjects.sort_unstable();
+    subjects.dedup();
+    if subjects != envelope.evidence.derivation {
         return Err(LexicalExtensionError::EnvelopeIdentityMismatch);
     }
     if !checkpoint() {
@@ -1606,6 +1709,37 @@ mod tests {
             decode_lexical_signature_batch_envelope(&batch).unwrap(),
             expected
         );
+        let (verified, members) = VerifiedSignatureBatch::read(&batch, || true).unwrap();
+        let payloads = verified.payloads().unwrap();
+        assert_eq!(members.len(), expected.len());
+        assert_eq!(payloads.len(), expected.len());
+        for ((payload, (symbol, hash)), child) in payloads.iter().zip(members).zip(&expected) {
+            assert_eq!(payload, &child.payload);
+            assert_eq!(hash, content_hash(child.payload.as_bytes()));
+            assert_eq!(
+                child.evidence.derivation.as_slice(),
+                &[FactRef::Entity(symbol)]
+            );
+        }
+        // A matching outer digest cannot excuse invalid hidden children or noncanonical order.
+        for mutation in 0..4 {
+            let mut changed = batch.clone();
+            let mut payload: LexicalSignatureBatchPayload =
+                serde_json::from_str(&batch.payload).unwrap();
+            match mutation {
+                0 => payload.entries.swap(0, 1),
+                1 => payload.entries[1].payload = payload.entries[0].payload.clone(),
+                2 => payload.entries[1].payload.push(' '),
+                3 => {
+                    changed.evidence.derivation.pop().unwrap();
+                }
+                _ => unreachable!(),
+            };
+            changed.payload = serde_json::to_string(&payload).unwrap();
+            changed.id = signature_batch_id(&changed, &changed.payload).unwrap();
+            assert!(VerifiedSignatureBatch::read(&changed, || true).is_err());
+            assert!(decode_lexical_signature_batch_envelope(&changed).is_err());
+        }
         let mut reordered = children.clone();
         reordered.reverse();
         assert_eq!(
