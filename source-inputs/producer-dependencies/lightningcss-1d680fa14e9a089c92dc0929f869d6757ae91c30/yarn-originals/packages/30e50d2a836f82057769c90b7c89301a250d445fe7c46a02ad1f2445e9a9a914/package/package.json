@@ -16,7 +16,7 @@
     "del-cli": "^5.0.0",
     "eslint": "^8.28.0",
     "eslint-plugin-import": "^2.26.0",
-    "glob": "14.0.8",
+    "glob": "15.0.14",
     "minimist": "^1.2.5",
     "nyc": "^15.1.0",
     "postcss": "^8.4.31",
